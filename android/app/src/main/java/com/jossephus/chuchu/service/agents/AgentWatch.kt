@@ -3,10 +3,12 @@ package com.jossephus.chuchu.service.agents
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.app.Application
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.service.push.KohiFcm
+import com.jossephus.chuchu.service.terminal.TerminalSessionRepository
 import com.jossephus.chuchu.ui.screens.Queue.QueueClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -107,6 +109,15 @@ object AgentWatch {
         if (!settings.agentAlertsEnabled.value ||
             !NotificationManagerCompat.from(app).areNotificationsEnabled()
         ) {
+            return
+        }
+        // App đang hiện trước mặt user: UI đầy đủ đã có trạng thái agent, và mọi thứ
+        // đang nằm trong tầm mắt. Post alert lúc này chỉ dựng thêm một đầu bubble đè
+        // lên chính app — đúng lỗi "vào trong app rồi mà bubble vẫn hiện" (20/10).
+        // Không resume vòng trực luôn: ON_START vừa stop() nó, resume ở đây là bật
+        // lại polling nền trong lúc user đang xem.
+        if (TerminalSessionRepository.getInstance(app as Application).isForeground()) {
+            Log.d(TAG, "push bỏ qua: app đang foreground")
             return
         }
         resume(app)

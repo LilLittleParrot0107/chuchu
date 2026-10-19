@@ -126,7 +126,8 @@ class TerminalSessionRepository private constructor(application: Application) {
     private var attachedClients = 0
     // App có đang ở foreground không (nav báo qua ON_START/ON_STOP). TerminalScreen
     // vẫn attached khi màn tắt nên attachedClients một mình không đủ để tắt vẽ.
-    private var foreground = true
+    // @Volatile: đọc từ thread FCM (xem AgentWatch.onPush), ghi từ main.
+    @Volatile private var foreground = true
     private var foregroundServiceRunning = false
     private var foregroundNotificationLabel: String? = null
 
@@ -168,6 +169,9 @@ class TerminalSessionRepository private constructor(application: Application) {
         foreground = value
         syncRenderGates()
     }
+
+    /** App đang hiện trước mặt user (không phải chỉ tiến trình còn sống). */
+    fun isForeground(): Boolean = foreground
 
     /**
      * Chỉ tab ĐANG HIỆN được dựng snapshot; tab nền và lúc màn tắt thì engine chỉ
