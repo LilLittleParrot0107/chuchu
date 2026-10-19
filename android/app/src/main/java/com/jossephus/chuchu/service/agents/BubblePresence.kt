@@ -63,6 +63,23 @@ internal object BubblePresence {
 
     fun isVisible(pane: String): Boolean = synchronized(lock) { visible[pane]?.isNotEmpty() == true }
 
+    /**
+     * Quên MỌI cửa sổ ngay lập tức, trả về các pane vừa bị quên (20/10).
+     *
+     * Dùng đúng một chỗ: app về foreground thì cửa sổ bubble phải đóng — user đang ở
+     * trong app, không cần một cửa sổ chat nổi đè lên nữa. `finish()` là bất đồng bộ:
+     * `onDestroy` còn chưa chạy khi [AgentNotifier.cancelAll] tới lượt, nên nếu chỉ dựa
+     * vào [closed] thì lúc cancelAll chạy sổ presence VẪN báo "đang mở" → alert bị hạ
+     * thành neo thay vì xoá → đầu bubble nằm lại vĩnh viễn. Quên trước, đóng cửa sổ
+     * sau: hai việc không còn phụ thuộc thứ tự thread.
+     */
+    fun closeAll(): Set<String> = synchronized(lock) {
+        val panes = open.keys.toSet()
+        open.clear()
+        visible.clear()
+        panes
+    }
+
     fun reset() {
         synchronized(lock) {
             open.clear()

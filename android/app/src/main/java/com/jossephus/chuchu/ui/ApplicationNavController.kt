@@ -131,8 +131,19 @@ fun ApplicationNavController() {
                 sessions.setForeground(true)
                 // Về app: UI đầy đủ đã hiện trạng thái agent — tắt vòng trực nền và
                 // dọn alert (alert trùng với những gì user đang nhìn).
+                //
+                // 20/10 (user: "vào trong app thì bubble vẫn hiện"): đóng cửa sổ bubble
+                // TRƯỚC. Cửa sổ là surface của lúc app ở nền; user đã vào app thì nó
+                // thành một cửa sổ chat nổi đè lên chính app — hai bề mặt cho cùng một
+                // hội thoại, và cái nổi là cái không có ngữ cảnh (không tab, không
+                // terminal). Đóng cửa sổ đồng thời trả notification về cho
+                // [AgentNotifier.cancelAll] — trừ đúng các pane vừa đóng, vì
+                // notification của chúng do chính cửa sổ dọn lúc onDestroy.
+                val closedBubbles = com.jossephus.chuchu.ui.bubble.AgentBubbleActivity
+                    .closeAllWindows()
                 com.jossephus.chuchu.service.agents.AgentWatch.stop(application)
-                com.jossephus.chuchu.service.agents.AgentNotifier.cancelAll(application)
+                com.jossephus.chuchu.service.agents.AgentNotifier
+                    .cancelAll(application, except = closedBubbles)
             }
             if (event == Lifecycle.Event.ON_STOP) {
                 sessions.setForeground(false)

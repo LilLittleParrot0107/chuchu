@@ -3,11 +3,15 @@ package com.jossephus.chuchu.ui.bubble
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -47,6 +51,7 @@ import com.jossephus.chuchu.ui.theme.ChuTypography
 import com.jossephus.chuchu.ui.theme.GhosttyThemeRegistry
 import com.jossephus.chuchu.ui.theme.resolveActiveThemeName
 import java.util.UUID
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.launch
 
 /**
@@ -87,8 +92,66 @@ class AgentBubbleActivity : FragmentActivity() {
     private var queueVm: QueueViewModel? = null
 
     /** Token của cửa sổ này; xem [BubbleWindowToken]. */
-    private val windowToken: String
-        get() = ViewModelProvider(this)[BubbleWindowToken::class.java].id
+    private val windowToken: String by lazy {
+        ViewModelProvider(this)[BubbleWindowToken::class.java].id
+    }
+
+    /** Pane của cửa sổ này, cho sổ đăng ký instance (xem [companion]). */
+    internal val windowPane: String? get() = pane
+
+    /**
+     * Sổ các cửa sổ bubble ĐANG SỐNG trong tiến trình, để giữ luật "một pane = một
+     * cửa sổ" và để app về foreground đóng được hết (20/10).
+     *
+     * Vì sao phải có: `documentLaunchMode="always"` + `taskAffinity=""` (manifest) là
+     * cấu hình đúng cho bubble, nhưng nó cho phép hệ thống tạo một task MỚI cho mỗi
+     * lần launch. Mỗi lần SystemUI nở lại bubble (hoặc một đường khác start activity
+     * này) là có thêm một instance song song: hai cửa sổ cùng một hội thoại, cửa sổ
+     * cũ không còn ai điều khiển (bấm vào không ăn), và cửa sổ mới có thể chưa kịp
+     * vẽ → "bảng trong suốt không có gì". Không thể sửa bằng manifest: phải tự đếm
+     * instance. Token (từ ViewModel) phân biệt "instance thật sự mới" với "activity
+     * dựng lại do config change" — config change thì token y nguyên, không đụng.
+     */
+    companion object {
+        private const val TAG = "KohiBubble"
+
+        private val live = mutableListOf<WeakReference<AgentBubbleActivity>>()
+
+        private fun register(activity: AgentBubbleActivity) = synchronized(live) {
+            live.removeAll { it.get() == null }
+            live += WeakReference(activity)
+        }
+
+        private fun unregister(activity: AgentBubbleActivity) = synchronized(live) {
+            live.removeAll { it.get() == null || it.get() === activity }
+        }
+
+        /**
+         * Đóng mọi cửa sổ bubble đang sống (app vừa về foreground) và trả về các pane
+         * vừa đóng.
+         *
+         * Presence được quên NGAY (đồng bộ) rồi mới `finish` — xem
+         * [BubblePresence.closeAll]. Danh sách trả về là các pane THẬT SỰ có cửa sổ,
+         * để [AgentNotifier.cancelAll] bỏ qua chúng: notification của chúng do chính
+         * cửa sổ dọn lúc `onDestroy`, huỷ sớm hơn là tạo đầu bubble mồ côi.
+         */
+        fun closeAllWindows(): Set<String> {
+            val targets = synchronized(live) {
+                live.mapNotNull { it.get() }.also { live.clear() }
+            }
+            BubblePresence.closeAll()
+            val panes = targets.mapNotNull { it.windowPane }.toSet()
+            if (targets.isNotEmpty()) {
+                Log.d(TAG, "closeAllWindows panes=$panes")
+                Handler(Looper.getMainLooper()).post {
+                    for (activity in targets) {
+                        runCatching { activity.finishAndRemoveTask() }
+                    }
+                }
+            }
+            return panes
+        }
+    }
 
     /** Hết khoá chưa. Đọc trong composition nên đổi là UI đổi ngay. */
     private var unlocked by mutableStateOf(true)
@@ -138,6 +201,27 @@ class AgentBubbleActivity : FragmentActivity() {
         // Đăng ký TRƯỚC khi dựng UI: từ giây phút này notification là neo, mọi
         // nhịp poll (Blocked→Working sau khi user trả lời…) phải giữ nó lại.
         resolvedPane?.let { BubblePresence.opened(it, windowToken) }
+        register(this)
+        Log.d(TAG, "onCreate pane=$resolvedPane token=${windowToken.take(8)}")
+        // Một pane chỉ được có MỘT cửa sổ: instance cũ cùng pane (token khác — tức là
+        // lần launch mới, không phải config change) bị đóng ngay. Giữ cửa sổ MỚI, vì
+        // đó là cửa sổ SystemUI vừa nở và đang hiện trước mặt user; cửa sổ cũ chỉ là
+        // cái xác nằm dưới, bấm không ăn.
+        resolvedPane?.let { currentPane ->
+            val duplicate = synchronized(live) {
+                live.mapNotNull { it.get() }.firstOrNull { other ->
+                    other !== this &&
+                        other.windowPane == currentPane &&
+                        other.windowToken != windowToken &&
+                        !other.isFinishing &&
+                        !other.isChangingConfigurations
+                }
+            }
+            if (duplicate != null) {
+                Log.d(TAG, "đóng cửa sổ trùng pane=$currentPane")
+                runCatching { duplicate.finishAndRemoveTask() }
+            }
+        }
 
         val appLock = SettingsRepository.getInstance(this).appLockEnabled.value
         unlocked = !appLock
@@ -200,6 +284,8 @@ class AgentBubbleActivity : FragmentActivity() {
     override fun onDestroy() {
         val closing = pane
         pane = null
+        unregister(this)
+        Log.d(TAG, "onDestroy pane=$closing config=$isChangingConfigurations")
         // Config change: cửa sổ VẪN CÒN (activity mới dựng lại ngay, cùng token) — báo
         // đóng ở đây là tự tay dỡ cái neo đang giữ cửa sổ. 19/10: trước đây chỉ
         // onBubbleClosed được bảo vệ, còn presence thì bị đóng vô điều kiện, nên giữa hai
@@ -238,6 +324,12 @@ class AgentBubbleActivity : FragmentActivity() {
     }
 
     private fun showBubble() {
+        // Pane giả của nút "test bubble": mở hội thoại "kohi:test" không có thật thì
+        // chỉ ra một cửa sổ trống — bấm vào tưởng app hỏng. Vẽ thẳng màn giải thích.
+        if (pane == AgentNotifier.TEST_PANE) {
+            setContent { BubbleTestScreen(onClose = { finishAndRemoveTask() }) }
+            return
+        }
         val vm = ViewModelProvider(this, QueueViewModel.factory(application))
             .get(QueueViewModel::class.java)
         queueVm = vm
@@ -315,6 +407,52 @@ private fun BubbleRoot(
                     onRetry = onRetryUnlock,
                     onOpenApp = onOpenApp,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Màn của bong bóng THỬ (Settings → send test bubble). Chỉ để user xác nhận đầu
+ * bubble nổi + cửa sổ nở ra được, và luôn có đường đóng — trước 20/10 bong bóng thử
+ * mượn một pane trông như thật, mở ra trống rỗng và không có nút nào.
+ */
+@Composable
+private fun BubbleTestScreen(onClose: () -> Unit) {
+    val context = LocalContext.current
+    val settings = SettingsRepository.getInstance(context)
+    val fontName by settings.fontName.collectAsStateWithLifecycle()
+    val themeName by settings.themeName.collectAsStateWithLifecycle()
+    val themeMode by settings.themeMode.collectAsStateWithLifecycle()
+    val lightThemeName by settings.lightThemeName.collectAsStateWithLifecycle()
+    ChuTheme(
+        themeName = resolveActiveThemeName(
+            themeMode = themeMode,
+            darkThemeName = themeName,
+            lightThemeName = lightThemeName,
+        ),
+        fontName = fontName,
+    ) {
+        val colors = ChuColors.current
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            ChuText("● BONG BÓNG THỬ", color = colors.accent)
+            Spacer(Modifier.height(10.dp))
+            ChuText(
+                "Cửa sổ đang chạy đúng. Đóng bằng nút dưới, hoặc vuốt đầu bong bóng xuống.",
+                style = ChuTypography.current.labelSmall,
+                color = colors.textSecondary,
+            )
+            Spacer(Modifier.height(16.dp))
+            ChuButton(onClick = onClose, bracketed = true) {
+                ChuText("Đóng", color = colors.onAccent)
             }
         }
     }

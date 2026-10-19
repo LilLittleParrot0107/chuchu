@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -35,6 +37,15 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object AgentNotifier {
     const val EXTRA_PANE = "com.jossephus.chuchu.extra.AGENT_PANE"
+
+    /**
+     * Pane GIẢ của nút "send test bubble" (Settings). Trước 20/10 nó mượn tạm
+     * `w9:p9` — một pane trông như thật. Hậu quả: bong bóng thử mở ra một hội thoại
+     * không tồn tại (bấm vào chỉ thấy trống), và nếu user có phiên đúng mã đó thì
+     * notification thử ghi đè lên alert thật của phiên ấy. Pane giả phải tự khai là
+     * giả, và cửa sổ bubble nhận ra nó để vẽ màn "đây là bong bóng thử".
+     */
+    const val TEST_PANE = "kohi:test"
 
     private const val CHANNEL_ALERTS = "agent_alerts"
     private const val ALERT_ID = 4101
@@ -71,7 +82,26 @@ object AgentNotifier {
         val body: String,
         /** Thời điểm post alert gốc — neo giữ nguyên mốc này, không tự nhận "tin mới". */
         val at: Long,
+        /** Danh tính của lần post; dùng để biết "đã có alert MỚI" lúc dọn trễ. */
+        val id: Long = 0,
     )
+
+    /** Cấp số cho [AlertSnapshot.id]. */
+    private val snapshotSeq = java.util.concurrent.atomic.AtomicLong()
+
+    /**
+     * Nhịp chờ trước khi dọn notification sau khi cửa sổ bubble đóng.
+     *
+     * `finish` → `onDestroy` KHÔNG có nghĩa là "user đã đóng bubble": hệ thống cũng
+     * huỷ activity khi nó nở lại (SystemUI relaunch intent, task cũ bị thay). Nếu huỷ
+     * notification ngay trong onDestroy thì cửa sổ MỚI vừa được tạo có thể chưa kịp
+     * đăng ký vào [BubblePresence] — notification biến mất → SystemUI dỡ luôn bubble
+     * đang nở: đúng kiểu "bấm vào thấy trống rồi mất". Chờ một nhịp, rồi hỏi lại sổ
+     * presence: có cửa sổ mới thì thôi, không thì mới dọn.
+     */
+    private const val CLOSE_GRACE_MS = 400L
+
+    private val main = Handler(Looper.getMainLooper())
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -112,7 +142,7 @@ object AgentNotifier {
         postAlert(
             context,
             AgentAlertKind.Done,
-            "w9:p9",
+            TEST_PANE,
             "kohi · test",
             "Bong bóng thử nghiệm — nếu anh thấy nó nổi ở cạnh màn hình, mọi thứ đã chạy.",
         )
@@ -133,6 +163,7 @@ object AgentNotifier {
                 if (kind == AgentAlertKind.NeedsYou) "Waiting for your answer" else "Finished"
             },
             at = System.currentTimeMillis(),
+            id = snapshotSeq.incrementAndGet(),
         )
         // Alert thật: nội dung mới thay hẳn nội dung cũ, notification trở lại là alert
         // chứ không còn là cái neo im lặng nữa (bookkeeping nằm trong [show]).
@@ -321,19 +352,49 @@ object AgentNotifier {
 
     /**
      * Cửa sổ bubble của [pane] vừa đóng hẳn (gọi từ `AgentBubbleActivity.onDestroy`).
-     * Notification chỉ còn là neo thì dọn luôn — hết lý do tồn tại. Còn alert thật
-     * (agent vẫn đang chờ / vừa xong) thì để nguyên cho user thấy.
+     *
+     * 20/10 — đảo lại luật sở hữu: TRƯỚC đây notification chỉ bị xoá khi nó đang là
+     * neo, còn alert thật thì để lại "cho user thấy". Sai cả hai chiều: (a) alert
+     * user vừa đọc trong bubble vẫn treo trong shade (đọc rồi mà vẫn báo), (b) xoá
+     * notification trong lúc cửa sổ đang đóng/đang mở là SystemUI dỡ cửa sổ hoặc để
+     * lại một đầu bubble mồ côi — bấm vào không ra gì. Giờ cửa sổ là chủ sở hữu:
+     * cửa sổ CUỐI CÙNG của pane đóng thì notification của pane đi theo, không phân
+     * biệt alert hay neo. Alert mới (agent còn chờ) sẽ tự post lại notification mới.
      */
-    fun onBubbleClosed(context: Context, pane: String) = synchronized(lock) {
-        if (BubblePresence.isOpen(pane)) return@synchronized
-        if (!anchoredPanes.remove(pane)) return@synchronized
-        lastAlerts -= pane
-        runCatching { NotificationManagerCompat.from(context).cancel(pane, ALERT_ID) }
+    fun onBubbleClosed(context: Context, pane: String) {
+        val app = context.applicationContext
+        val postedId = synchronized(lock) { lastAlerts[pane]?.id }
+        // Không dọn ngay trong onDestroy — xem [CLOSE_GRACE_MS].
+        main.postDelayed({ clearIfStillClosed(app, pane, postedId) }, CLOSE_GRACE_MS)
     }
 
-    /** Dọn mọi alert của agent (user về app — UI đầy đủ đã hiện trạng thái). */
-    fun cancelAll(context: Context) = synchronized(lock) {
+    /**
+     * Dọn notification của [pane] SAU khi cửa sổ đóng, nếu tới lúc đó vẫn không có
+     * cửa sổ nào cho pane này và cũng chưa có alert mới hơn [postedId].
+     */
+    private fun clearIfStillClosed(context: Context, pane: String, postedId: Long?) = synchronized(lock) {
+        if (BubblePresence.isOpen(pane)) {
+            Log.d("AgentNotifier", "bubble đóng nhưng cửa sổ mới đã mở lại pane=$pane")
+            return@synchronized
+        }
+        if (postedId != null && lastAlerts[pane]?.id != postedId) {
+            // Alert mới tới trong nhịp chờ: nó là thông báo mới, không phải thứ user vừa đóng.
+            return@synchronized
+        }
+        clear(context, pane)
+    }
+
+    /**
+     * Dọn mọi alert của agent (user về app — UI đầy đủ đã hiện trạng thái).
+     *
+     * [except]: các pane vừa bị đóng cửa sổ bubble trong cùng nhịp (xem
+     * `AgentBubbleActivity.closeAllWindows`). Không đụng tới chúng: notification của
+     * chúng đang được `onBubbleClosed` dọn, và huỷ notification ngay dưới một cửa sổ
+     * còn đang chạy animation đóng là đúng đường tạo ra đầu bubble mồ côi.
+     */
+    fun cancelAll(context: Context, except: Set<String> = emptySet()) = synchronized(lock) {
         for (pane in alertedPanes.toList()) {
+            if (pane in except) continue
             // 19/10 (rà soát bubble): KHÔNG còn bỏ qua pane đang hiện. Bản trước miễn cho
             // pane đang nở trong bubble, nên alert user đã đọc trong đó vẫn treo
             // "● NEEDS YOU" trong shade, và không đường nào dọn nốt: đóng cửa sổ cũng
@@ -351,6 +412,7 @@ object AgentNotifier {
             for (status in manager.activeNotifications) {
                 if (status.notification.channelId != CHANNEL_ALERTS) continue
                 val tag = status.tag ?: continue
+                if (tag in except) continue
                 cancel(context, tag)
             }
         }.onFailure { Log.w("AgentNotifier", "cancelAll active scan failed", it) }

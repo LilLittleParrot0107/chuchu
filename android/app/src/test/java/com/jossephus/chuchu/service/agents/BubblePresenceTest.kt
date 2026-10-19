@@ -100,4 +100,23 @@ class BubblePresenceTest {
         // t2 vẫn đang mở VÀ đang hiện: alert mới của pane này phải im tiếng.
         assertTrue(BubblePresence.isVisible("w1:p1"))
     }
+
+    @Test
+    fun `closeAll tra ve dung cac pane dang mo va quen sach`() {
+        BubblePresence.opened("w1:p1", "t1")
+        BubblePresence.opened("w2:p2", "t2")
+        BubblePresence.shown("w1:p1", "t1")
+        val closed = BubblePresence.closeAll()
+        // Danh sách trả về là các pane PHẢI có cửa sổ thật (để cancelAll bỏ qua
+        // notification của chúng) — không phải "mọi pane từng xuất hiện".
+        assertTrue(closed.containsAll(setOf("w1:p1", "w2:p2")))
+        assertFalse(BubblePresence.isOpen("w1:p1"))
+        assertFalse(BubblePresence.isOpen("w2:p2"))
+        assertFalse(BubblePresence.isVisible("w1:p1"))
+    }
+
+    @Test
+    fun `closeAll khi khong co cua so nao thi rong`() {
+        assertTrue(BubblePresence.closeAll().isEmpty())
+    }
 }
