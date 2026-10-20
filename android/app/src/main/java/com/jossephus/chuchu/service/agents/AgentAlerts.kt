@@ -153,6 +153,38 @@ internal fun refineAlertText(raw: String, limit: Int = 140): String {
     return t.trim()
 }
 
+/**
+ * Hai alert GIỐNG HỆT nhau trong khoảng này là MỘT lần (20/10).
+ *
+ * Log thật: pane w1A:p1 post 2 alert trong cùng một giây — FCM gửi trùng, hoặc push
+ * tới đúng lúc vòng guard cũng vừa tick. Mỗi lần post là một notification đẩy vào
+ * SystemUI, và trên máy OEM mỗi lần đẩy có thể đẻ thêm một đầu bubble: user thấy
+ * "2 bubble, một cái không bấm được". Nội dung giống hệt + trong 5 giây thì không có
+ * thông tin mới nào để báo.
+ */
+internal const val DUPLICATE_ALERT_MS = 5_000L
+
+/**
+ * Alert mới có trùng với alert đang sống của cùng pane không.
+ *
+ * Hàm thuần để test được: luật này sai thì hoặc nuốt mất báo thật (agent chờ mà không
+ * ai biết), hoặc bắn hai bubble cho một chuyển trạng thái.
+ */
+internal fun isDuplicateAlert(
+    prevKind: AgentAlertKind?,
+    prevBody: String?,
+    prevAt: Long,
+    kind: AgentAlertKind,
+    body: String,
+    now: Long,
+    windowMs: Long = DUPLICATE_ALERT_MS,
+): Boolean {
+    if (prevKind == null || prevAt <= 0L) return false
+    if (prevKind != kind || prevBody != body) return false
+    val age = now - prevAt
+    return age in 0..windowMs
+}
+
 /** Xử lý notification khi alert của một pane hết hiệu lực. */
 enum class AlertExit {
     /** Không còn gì để giữ — xoá hẳn notification. */

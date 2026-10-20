@@ -174,6 +174,23 @@ object AgentNotifier {
         // Alert thật: nội dung mới thay hẳn nội dung cũ, notification trở lại là alert
         // chứ không còn là cái neo im lặng nữa (bookkeeping nằm trong [show]).
         synchronized(lock) {
+            val prev = lastAlerts[pane]
+            // FCM trùng / push trùng nhịp với guard: cùng pane, cùng nội dung, trong
+            // 5 giây là một lần báo. Không chặn là mỗi lần post đẩy thêm một delivery
+            // vào SystemUI — nguồn của "2 đầu bubble" trên máy OEM.
+            if (isDuplicateAlert(
+                    prevKind = prev?.kind,
+                    prevBody = prev?.body,
+                    prevAt = prev?.at ?: 0L,
+                    kind = kind,
+                    body = snapshot.body,
+                    now = snapshot.at,
+                ) && pane in alertedPanes
+            ) {
+                Log.d(TAG, "bỏ qua alert trùng pane=$pane")
+                BubbleDiag.report(context, "alert-dup", pane)
+                return
+            }
             lastAlerts[pane] = snapshot
             show(context, pane, snapshot, anchored = false)
         }
@@ -321,11 +338,28 @@ object AgentNotifier {
             // vết trong logcat, đừng câm như đã từng (mutable PendingIntent, 13/10).
             Log.w(TAG, "notify failed pane=$pane", it)
         }
+        // Chẩn đoán: notification ĐÃ nằm trong shade chưa, và BubbleMetadata mà hệ
+        // thống thật sự nhận có mang shortcut id không. Đọc lại từ NotificationManager
+        // chứ không tin builder: nếu compat không đẩy được shortcut id xuống thì đây
+        // là chỗ duy nhất thấy được (máy user không có adb).
+        val posted = runCatching {
+            NotificationManagerCompat.from(context).activeNotifications
+                .firstOrNull { it.tag == pane && it.id == ALERT_ID }
+                ?.notification
+        }.getOrNull()
+        val bubbleInfo = when {
+            posted == null -> "no-notification"
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> "pre-q"
+            posted.bubbleMetadata == null -> "no-meta"
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                if (posted.bubbleMetadata!!.shortcutId != null) "meta-sid" else "meta-no-sid"
+            else -> "meta-q"
+        }
         BubbleDiag.report(
             context,
             if (anchored) "alert-anchor" else "alert",
             pane,
-            "shortcut=${shortcutExists(context, shortcutId)}",
+            "shortcut=${shortcutExists(context, shortcutId)} bubble=$bubbleInfo",
         )
     }
 

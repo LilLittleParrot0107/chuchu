@@ -118,6 +118,10 @@ class MainActivity : FragmentActivity() {
         val pane = intent?.getStringExtra(com.jossephus.chuchu.service.agents.AgentNotifier.EXTRA_PANE)
             ?.trim()?.ifEmpty { null } ?: return
         if (!PANE_RE.matches(pane)) return
+        // Chẩn đoán: nếu bấm bubble mà lại thấy dòng này, SystemUI đã rơi về content
+        // intent thay vì mở AgentBubbleActivity (xem BubbleDiag).
+        com.jossephus.chuchu.service.agents.BubbleDiag
+            .report(this, "open-app", pane, "action=${intent?.action}")
         DeepLinkBus.pendingChatPane.value = pane
     }
 
