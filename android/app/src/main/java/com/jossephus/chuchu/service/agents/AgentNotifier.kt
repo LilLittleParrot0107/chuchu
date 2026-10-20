@@ -295,33 +295,21 @@ object AgentNotifier {
                     NotificationCompat.VISIBILITY_PRIVATE
                 },
             )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // 20/10: API 30+ dựng bubble bằng SHORTCUT ID — đây là đường chuẩn của
-            // conversation bubble, và cũng là đường SystemUI thật sự dùng để nở:
-            // `BubbleTaskViewHelper` gọi `startShortcutActivity(getShortcutInfo())`.
-            // Bản cũ dùng constructor (PendingIntent, icon) đời cũ: metadata KHÔNG mang
-            // shortcut id, nên phía hệ thống chỉ còn PendingIntent để bám vào — trên
-            // máy user nó không bao giờ được gọi (log 20/10: alert có shortcut=true,
-            // không có bubble-create nào). Đặt shortcut id vào metadata là để hệ thống
-            // có đúng thứ nó cần.
-            // 17/10 (user: "bubble quá bé để dùng"): desiredHeight 600dp.
-            builder.setBubbleMetadata(
-                NotificationCompat.BubbleMetadata.Builder(shortcutId)
-                    .setDesiredHeight(600)
-                    .build(),
-            )
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // Android 10: BubbleMetadata(shortcutId) chưa có — chỉ còn đường
-            // PendingIntent + icon.
-            builder.setBubbleMetadata(
-                NotificationCompat.BubbleMetadata.Builder(
-                    bubblePending,
-                    IconCompat.createWithResource(context, R.drawable.ic_notification),
+        val bubbleMetadata = runCatching { buildBubbleMetadata(context, pane, shortcutId, bubblePending) }
+            .onFailure { error ->
+                // Dựng metadata ném lỗi (shortcut không long-lived, id lạ…) thì đường
+                // ALERT vẫn phải chạy: notification không có bubble còn hơn không có
+                // notification. Đồng thời báo về server vì chỉ ở đây thấy được.
+                Log.w(TAG, "bubble metadata lỗi pane=$pane", error)
+                BubbleDiag.report(
+                    context,
+                    "bubble-meta-error",
+                    pane,
+                    error.javaClass.simpleName + ": " + (error.message ?: ""),
                 )
-                    .setDesiredHeight(600)
-                    .build(),
-            )
-        }
+            }
+            .getOrNull()
+        if (bubbleMetadata != null) builder.setBubbleMetadata(bubbleMetadata)
         runCatching {
             NotificationManagerCompat.from(context).notify(pane, ALERT_ID, builder.build())
             // Neo và alert loại trừ nhau: một pane hoặc đang báo, hoặc chỉ còn giữ cửa
@@ -512,6 +500,43 @@ object AgentNotifier {
     private val shortcutPushedAt = ConcurrentHashMap<String, Long>()
 
     /**
+     * Metadata bubble của notification.
+     *
+     * API 30+ dùng [ShortcutInfoCompat]-based builder (`Builder(shortcutId)`) — đường
+     * CHUẨN của conversation bubble, và cũng là đường SystemUI thật sự dùng để nở
+     * cửa sổ (AOSP `BubbleTaskViewHelper` chỉ đi nhánh shortcut khi metadata CÓ
+     * shortcut id; còn lại bám vào PendingIntent, mà trên máy user đường đó không
+     * được gọi — log 20/10: alert có shortcut=true mà không có bubble-create nào).
+     * API 29 chưa có builder đó nên vẫn dùng (PendingIntent, icon).
+     *
+     * desiredHeight 600dp: 17/10 user "bubble quá bé để dùng" — không set thì hệ thống
+     * nở theo mặc định thấp.
+     */
+    private fun buildBubbleMetadata(
+        context: Context,
+        pane: String,
+        shortcutId: String,
+        bubblePending: PendingIntent,
+    ): NotificationCompat.BubbleMetadata? = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+            if (!shortcutExists(context, shortcutId)) {
+                // Shortcut chưa sẵn sàng: dựng bubble bằng shortcut id lúc này vẫn được,
+                // nhưng SystemUI sẽ không nở được. Ghi lại để biết vì sao, rồi vẫn đưa
+                // metadata vào — notification hiện đúng, bubble có thể chết.
+                BubbleDiag.report(context, "bubble-no-shortcut", pane)
+            }
+            NotificationCompat.BubbleMetadata.Builder(shortcutId)
+                .setDesiredHeight(600)
+                .build()
+        }
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> NotificationCompat.BubbleMetadata
+            .Builder(bubblePending, IconCompat.createWithResource(context, R.drawable.ic_notification))
+            .setDesiredHeight(600)
+            .build()
+        else -> null
+    }
+
+    /**
      * Bảo đảm shortcut của [pane] TỒN TẠI và đúng nhãn. Đây là đường sống của bubble.
      *
      * AOSP nở bubble bằng **intent của shortcut**, không dùng PendingIntent trong
@@ -604,6 +629,8 @@ object AgentNotifier {
     private fun shortcutExists(context: Context, shortcutId: String): Boolean = runCatching {
         context.getSystemService(ShortcutManager::class.java)
             ?.dynamicShortcuts
+            // Shortcut do [buildShortcut] tạo luôn có setLongLived(true) (bắt buộc cho
+            // bubble), nên chỉ cần biết id có tồn tại — SDK không phơi isLongLived().
             ?.any { it.id == shortcutId } == true
     }.getOrDefault(false)
 
