@@ -652,6 +652,9 @@ object AgentNotifier {
 
     /** Shortcut dynamic của app còn không (không đọc được thì coi như THIẾU để push lại). */
     private fun shortcutExists(context: Context, shortcutId: String): Boolean = runCatching {
+        // ShortcutManager là API 25; minSdk 24. Dưới 25 thì không có shortcut nào để
+        // kiểm (và cũng không có bubble — BubbleMetadata là API 29).
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return@runCatching false
         context.getSystemService(ShortcutManager::class.java)
             ?.dynamicShortcuts
             // Shortcut do [buildShortcut] tạo luôn có setLongLived(true) (bắt buộc cho
@@ -666,6 +669,7 @@ object AgentNotifier {
      * notification nào trước, cũ nhất trước.
      */
     private fun makeRoomForShortcut(context: Context, keepId: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return
         val manager = context.getSystemService(ShortcutManager::class.java) ?: return
         val max = runCatching { manager.maxShortcutCountPerActivity }.getOrDefault(0)
         if (max <= 1) return
@@ -686,6 +690,9 @@ object AgentNotifier {
 
     /** Shortcut id của các pane đang có notification sống (không được dọn). */
     private fun liveShortcutIds(context: Context): Set<String> = runCatching {
+        // Notification.getChannelId là API 26 (bubble cũng chỉ có từ 29) — dưới 26
+        // không có gì để giữ chỗ.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return@runCatching emptySet()
         NotificationManagerCompat.from(context).activeNotifications
             .filter { it.notification.channelId == CHANNEL_ALERTS }
             .mapNotNull { it.tag }
