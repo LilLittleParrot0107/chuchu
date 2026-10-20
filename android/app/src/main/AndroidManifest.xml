@@ -98,7 +98,17 @@
              kéo resize là screenSize đổi → activity bị huỷ/tạo lại giữa lúc đang chat:
              mất trạng thái đã mở khoá (hỏi vân tay lại) và để hở một khe mà vòng poll
              nền có thể xoá mất notification neo. Compose tự vẽ lại theo configuration
-             mới nên không cần dựng lại activity. -->
+             mới nên không cần dựng lại activity.
+             20/10 (bubble chưa từng nở được trên máy user — icon đầu bubble khớp
+             ic_launcher, tức SystemUI ĐÃ tạo bubble, chết ở bước mở cửa sổ):
+             `taskAffinity=""` là giá trị đặc biệt — activity "không thuộc task nào",
+             khác hẳn mẫu bubble của Google (mẫu không khai taskAffinity). Đổi sang
+             một affinity RIÊNG có tên: vẫn không dính vào task chính của app, mà
+             không rơi vào nhánh đặc biệt kia. `excludeFromRecents` cũng bỏ: task bị
+             loại khỏi recents có thể bị dọn ngay khi chưa hiện, và mẫu của Google
+             không có cờ này. Mọi thay đổi khác giữ nguyên để không đổi nhiều biến
+             cùng lúc. -->
+        <!-- Bubble task của riêng nó: affinity có tên (không rỗng, không trùng app). -->
         <activity
             android:name="com.jossephus.chuchu.ui.bubble.AgentBubbleActivity"
             android:enabled="true"
@@ -107,8 +117,7 @@
             android:resizeableActivity="true"
             android:launchMode="standard"
             android:documentLaunchMode="always"
-            android:taskAffinity=""
-            android:excludeFromRecents="true"
+            android:taskAffinity="com.jossephus.chuchu.bubble"
             android:windowSoftInputMode="adjustNothing"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|density|fontScale|layoutDirection"
             android:theme="@style/Theme.Chuchu" />

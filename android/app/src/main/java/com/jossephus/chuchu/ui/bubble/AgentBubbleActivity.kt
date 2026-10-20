@@ -207,7 +207,14 @@ class AgentBubbleActivity : FragmentActivity() {
         resolvedPane?.let { BubblePresence.opened(it, windowToken) }
         register(this)
         Log.d(TAG, "onCreate pane=$resolvedPane token=${windowToken.take(8)}")
-        BubbleDiag.report(this, "bubble-create", resolvedPane)
+        // taskId/isTaskRoot: biết cửa sổ này có nằm trong task riêng của bubble hay
+        // bị nhét vào task khác — hai kiểu hỏng hoàn toàn khác nhau.
+        BubbleDiag.report(
+            this,
+            "bubble-create",
+            resolvedPane,
+            "task=$taskId root=$isTaskRoot multi=$isInMultiWindowMode",
+        )
         // Một pane chỉ được có MỘT cửa sổ: instance cũ cùng pane (token khác — tức là
         // lần launch mới, không phải config change) bị đóng ngay. Giữ cửa sổ MỚI, vì
         // đó là cửa sổ SystemUI vừa nở và đang hiện trước mặt user; cửa sổ cũ chỉ là
