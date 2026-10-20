@@ -236,6 +236,10 @@ object AgentWatch {
                 }
             }
             store.save(fetch.state.rev, snaps)
+            // Tạo sẵn shortcut cho mọi pane đang thấy — bubble cần shortcut CÓ SẴN
+            // từ trước lúc notification nổ (xem AgentNotifier.primeShortcuts).
+            runCatching { AgentNotifier.primeShortcuts(context, snaps.map { it.pane to it.name }) }
+                .onFailure { Log.w(TAG, "prime shortcuts failed", it) }
             Tick.Fresh(actions.size)
         }
     }

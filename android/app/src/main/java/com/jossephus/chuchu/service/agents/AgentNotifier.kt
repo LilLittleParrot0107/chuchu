@@ -278,15 +278,29 @@ object AgentNotifier {
                     NotificationCompat.VISIBILITY_PRIVATE
                 },
             )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // 20/10: API 30+ dựng bubble bằng SHORTCUT ID — đây là đường chuẩn của
+            // conversation bubble, và cũng là đường SystemUI thật sự dùng để nở:
+            // `BubbleTaskViewHelper` gọi `startShortcutActivity(getShortcutInfo())`.
+            // Bản cũ dùng constructor (PendingIntent, icon) đời cũ: metadata KHÔNG mang
+            // shortcut id, nên phía hệ thống chỉ còn PendingIntent để bám vào — trên
+            // máy user nó không bao giờ được gọi (log 20/10: alert có shortcut=true,
+            // không có bubble-create nào). Đặt shortcut id vào metadata là để hệ thống
+            // có đúng thứ nó cần.
+            // 17/10 (user: "bubble quá bé để dùng"): desiredHeight 600dp.
+            builder.setBubbleMetadata(
+                NotificationCompat.BubbleMetadata.Builder(shortcutId)
+                    .setDesiredHeight(600)
+                    .build(),
+            )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Android 10: BubbleMetadata(shortcutId) chưa có — chỉ còn đường
+            // PendingIntent + icon.
             builder.setBubbleMetadata(
                 NotificationCompat.BubbleMetadata.Builder(
                     bubblePending,
                     IconCompat.createWithResource(context, R.drawable.ic_notification),
                 )
-                    // 17/10 (user: "bubble quá bé để dùng"): không set height thì hệ
-                    // thống nở cửa sổ theo mặc định thấp — đặt 600dp (trần chỉ là
-                    // chiều cao màn).
                     .setDesiredHeight(600)
                     .build(),
             )
@@ -428,6 +442,28 @@ object AgentNotifier {
                 cancel(context, tag)
             }
         }.onFailure { Log.w("AgentNotifier", "cancelAll active scan failed", it) }
+    }
+
+    /**
+     * Tạo sẵn shortcut cho MỌI pane đang thấy trong /state (gọi mỗi nhịp poll).
+     *
+     * Vì sao không đợi tới lúc post alert mới push: SystemUI dựng bubble ngay khi
+     * notification xuất hiện, và nó tra shortcut của notification lúc đó. Shortcut
+     * vừa push xong trong cùng một nhịp là đường đua; tạo sẵn từ lúc pane còn đang
+     * chạy thì lúc alert nổ, shortcut đã nằm đó từ lâu.
+     */
+    fun primeShortcuts(context: Context, panes: List<Pair<String, String>>) {
+        for ((pane, name) in panes) {
+            if (pane.isBlank()) continue
+            val shortcutId = shortcutIdFor(pane)
+            if (shortcutExists(context, shortcutId)) continue
+            val person = Person.Builder()
+                .setName(name.ifBlank { pane })
+                .setKey(shortcutId)
+                .setImportant(true)
+                .build()
+            ensureShortcut(context, pane, name, shortcutId, person, retry = false)
+        }
     }
 
     /** Dynamic shortcut id — chỉ [a-zA-Z0-9._] được phép. */
