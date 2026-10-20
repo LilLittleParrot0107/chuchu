@@ -5,10 +5,12 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ShortcutManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -47,6 +49,7 @@ object AgentNotifier {
      */
     const val TEST_PANE = "kohi:test"
 
+    private const val TAG = "AgentNotifier"
     private const val CHANNEL_ALERTS = "agent_alerts"
     private const val ALERT_ID = 4101
 
@@ -100,6 +103,9 @@ object AgentNotifier {
      * presence: có cửa sổ mới thì thôi, không thì mới dọn.
      */
     private const val CLOSE_GRACE_MS = 400L
+
+    /** Thử lại một nhịp sau khi push shortcut không thành công ngay. */
+    private const val SHORTCUT_RETRY_MS = 5_000L
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -194,7 +200,7 @@ object AgentNotifier {
             .setKey(shortcutId)
             .setImportant(true)
             .build()
-        pushShortcut(context, pane, name, shortcutId, person)
+        ensureShortcut(context, pane, name, shortcutId, person)
 
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         // Bubble: PendingIntent trong BubbleMetadata BẮT BUỘC mutable — hệ thống
@@ -299,8 +305,14 @@ object AgentNotifier {
         }.onFailure {
             // NMS từ chối (thiếu quyền, bubble sai luật…) — nuốt lỗi nhưng để lại
             // vết trong logcat, đừng câm như đã từng (mutable PendingIntent, 13/10).
-            Log.w("AgentNotifier", "notify failed pane=$pane", it)
+            Log.w(TAG, "notify failed pane=$pane", it)
         }
+        BubbleDiag.report(
+            context,
+            if (anchored) "alert-anchor" else "alert",
+            pane,
+            "shortcut=${shortcutExists(context, shortcutId)}",
+        )
     }
 
     /**
@@ -423,32 +435,141 @@ object AgentNotifier {
         "agent_" + pane.map { if (it.isLetterOrDigit() || it == '_' || it == '.') it else '_' }
             .joinToString("")
 
+    /** Nhãn đã push cho từng shortcut trong process này (null = chưa biết). */
+    private val shortcutLabels = ConcurrentHashMap<String, String>()
+
+    /** Lần push gần nhất của từng shortcut — để biết cái nào cũ nhất khi phải dọn chỗ. */
+    private val shortcutPushedAt = ConcurrentHashMap<String, Long>()
+
     /**
-     * Bubble chỉ nổi nếu notification trỏ tới một shortcut long-lived có Person
-     * (Android 11+). Push trước mỗi lần notify — shortcut dynamic có thể bị hệ
-     * thống cắt bớt khi app bị dọn nên không dựa vào lần push cũ.
+     * Bảo đảm shortcut của [pane] TỒN TẠI và đúng nhãn. Đây là đường sống của bubble.
+     *
+     * AOSP nở bubble bằng **intent của shortcut**, không dùng PendingIntent trong
+     * BubbleMetadata: xem `BubbleTaskViewHelper.onInitialized` —
+     * `mTaskView.startShortcutActivity(mBubble.getShortcutInfo(), …)` khi bubble có
+     * shortcut id (bubble nào tạo bằng `setShortcutId` cũng vậy). Shortcut không tra
+     * được thì `ShortcutInfo` là null và lời gọi đó KHÔNG LÀM GÌ: cửa sổ bubble mở
+     * ra trống, bấm vào không thấy gì, rồi tự đóng. Đúng lỗi user báo 20/10
+     * ("ấn lên và nó không hiện gì").
+     * (libs/WindowManager/Shell/src/com/android/wm/shell/bubbles/BubbleTaskViewHelper.java)
+     *
+     * Bản trước push shortcut ở MỖI lần notify. Sai: `ShortcutManager` rate-limit
+     * ~10 lần/30 giây và vượt thì bỏ IM LẶNG (không exception). Một phiên agent đổi
+     * Blocked↔Working vài nhịp dồn dập là hết quota; cú push cho pane MỚI rơi đúng
+     * lúc đó → không có shortcut → bubble chết. Vì vậy: chỉ push khi THIẾU hoặc khi
+     * nhãn đổi, dọn chỗ trước khi push, và thử lại một nhịp sau nếu vẫn chưa thấy.
      */
-    private fun pushShortcut(
+    private fun ensureShortcut(
         context: Context,
         pane: String,
         agentName: String,
         shortcutId: String,
         person: Person,
+        retry: Boolean = true,
     ) {
+        val label = agentName.ifBlank { pane }.take(40)
+        val known = shortcutLabels[shortcutId]
+        val exists = shortcutExists(context, shortcutId)
+        if (exists && (known == null || known == label)) {
+            // Đã có sẵn và nhãn không đổi (kể cả sau khi process restart) — không push.
+            shortcutLabels.putIfAbsent(shortcutId, label)
+            return
+        }
+        repeat(2) { attempt ->
+            makeRoomForShortcut(context, shortcutId)
+            val ok = runCatching {
+                ShortcutManagerCompat.pushDynamicShortcut(
+                    context,
+                    buildShortcut(context, pane, label, shortcutId, person),
+                )
+                true
+            }.getOrElse { error ->
+                Log.w(TAG, "push shortcut lỗi pane=$pane (lần ${attempt + 1})", error)
+                false
+            }
+            if (ok) {
+                shortcutLabels[shortcutId] = label
+                shortcutPushedAt[shortcutId] = SystemClock.elapsedRealtime()
+                // Push "thành công" mà vẫn không tra được = rơi vào rate-limit im lặng.
+                if (retry && !shortcutExists(context, shortcutId)) {
+                    Log.w(TAG, "shortcut pane=$pane chưa thấy sau push — hẹn thử lại")
+                    main.postDelayed({
+                        if (notificationLive(context, pane)) {
+                            ensureShortcut(context, pane, agentName, shortcutId, person, retry = false)
+                        }
+                    }, SHORTCUT_RETRY_MS)
+                }
+                return
+            }
+        }
+        Log.w(TAG, "KHÔNG push được shortcut pane=$pane — bubble sẽ không nở được")
+    }
+
+    private fun buildShortcut(
+        context: Context,
+        pane: String,
+        label: String,
+        shortcutId: String,
+        person: Person,
+    ): ShortcutInfoCompat {
         val bubbleIntent = Intent(context, AgentBubbleActivity::class.java)
             .setAction(Intent.ACTION_VIEW)
+            // Data URI: chính intent NÀY mở cửa sổ bubble, và document task được khớp
+            // bằng filterEquals — thiếu data thì mọi pane là cùng một "document" và
+            // task của pane cũ bị mở lại cho pane mới.
+            .setData(Uri.parse("kohi://agent/bubble/" + Uri.encode(pane)))
             .putExtra(EXTRA_PANE, pane)
-        val shortcut = ShortcutInfoCompat.Builder(context, shortcutId)
-            .setShortLabel(agentName.take(16))
-            .setLongLabel(agentName)
+        return ShortcutInfoCompat.Builder(context, shortcutId)
+            .setShortLabel(label.take(16))
+            .setLongLabel(label)
             .setIcon(IconCompat.createWithResource(context, R.mipmap.ic_launcher))
             .setIntent(bubbleIntent)
             .setPerson(person)
             .setLongLived(true)
             .setCategories(setOf("android.shortcut.conversation"))
             .build()
-        runCatching { ShortcutManagerCompat.pushDynamicShortcut(context, shortcut) }
     }
+
+    /** Shortcut dynamic của app còn không (không đọc được thì coi như THIẾU để push lại). */
+    private fun shortcutExists(context: Context, shortcutId: String): Boolean = runCatching {
+        context.getSystemService(ShortcutManager::class.java)
+            ?.dynamicShortcuts
+            ?.any { it.id == shortcutId } == true
+    }.getOrDefault(false)
+
+    /**
+     * Dọn chỗ trước khi push: ShortcutManager chỉ giữ ~15 shortcut dynamic, quá thì
+     * nó tự đá cái rank thấp nhất ra — mà mọi shortcut của kohi cùng rank 0, nên nó
+     * có thể đá đúng cái đang nuôi một bubble sống. Chủ động bỏ những cái KHÔNG còn
+     * notification nào trước, cũ nhất trước.
+     */
+    private fun makeRoomForShortcut(context: Context, keepId: String) {
+        val manager = context.getSystemService(ShortcutManager::class.java) ?: return
+        val max = runCatching { manager.maxShortcutCountPerActivity }.getOrDefault(0)
+        if (max <= 1) return
+        val dynamic = runCatching { manager.dynamicShortcuts }.getOrNull().orEmpty()
+        if (dynamic.size < max - 1) return
+        val live = liveShortcutIds(context) + keepId
+        val removable = dynamic
+            .filter { it.id !in live }
+            .sortedBy { shortcutPushedAt[it.id] ?: Long.MIN_VALUE }
+        val excess = dynamic.size - (max - 2)
+        if (excess <= 0 || removable.isEmpty()) return
+        val victims = removable.take(excess).map { it.id }
+        runCatching { ShortcutManagerCompat.removeLongLivedShortcuts(context, victims) }
+            .onFailure { Log.w(TAG, "dọn shortcut lỗi", it) }
+        victims.forEach { shortcutLabels.remove(it); shortcutPushedAt.remove(it) }
+        Log.d(TAG, "dọn ${victims.size} shortcut cũ để lấy chỗ")
+    }
+
+    /** Shortcut id của các pane đang có notification sống (không được dọn). */
+    private fun liveShortcutIds(context: Context): Set<String> = runCatching {
+        NotificationManagerCompat.from(context).activeNotifications
+            .filter { it.notification.channelId == CHANNEL_ALERTS }
+            .mapNotNull { it.tag }
+            .map(::shortcutIdFor)
+            .toSet()
+    }.getOrDefault(emptySet())
 }
 
 const val ACTION_OPEN_AGENT_CHAT = "com.jossephus.chuchu.action.OPEN_AGENT_CHAT"

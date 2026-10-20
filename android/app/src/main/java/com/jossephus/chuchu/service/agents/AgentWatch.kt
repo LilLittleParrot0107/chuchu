@@ -118,6 +118,7 @@ object AgentWatch {
         // lại polling nền trong lúc user đang xem.
         if (TerminalSessionRepository.getInstance(app as Application).isForeground()) {
             Log.d(TAG, "push bỏ qua: app đang foreground")
+            BubbleDiag.report(app, "push-skip", pane, "foreground")
             return
         }
         resume(app)

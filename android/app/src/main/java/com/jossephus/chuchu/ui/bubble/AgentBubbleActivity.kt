@@ -39,6 +39,7 @@ import androidx.lifecycle.lifecycleScope
 import com.jossephus.chuchu.MainActivity
 import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.service.agents.AgentNotifier
+import com.jossephus.chuchu.service.agents.BubbleDiag
 import com.jossephus.chuchu.service.agents.BubblePresence
 import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuText
@@ -143,6 +144,9 @@ class AgentBubbleActivity : FragmentActivity() {
             val panes = targets.mapNotNull { it.windowPane }.toSet()
             if (targets.isNotEmpty()) {
                 Log.d(TAG, "closeAllWindows panes=$panes")
+                targets.firstOrNull()?.let {
+                    BubbleDiag.report(it, "bubble-closeall", null, panes.joinToString(","))
+                }
                 Handler(Looper.getMainLooper()).post {
                     for (activity in targets) {
                         runCatching { activity.finishAndRemoveTask() }
@@ -203,6 +207,7 @@ class AgentBubbleActivity : FragmentActivity() {
         resolvedPane?.let { BubblePresence.opened(it, windowToken) }
         register(this)
         Log.d(TAG, "onCreate pane=$resolvedPane token=${windowToken.take(8)}")
+        BubbleDiag.report(this, "bubble-create", resolvedPane)
         // Một pane chỉ được có MỘT cửa sổ: instance cũ cùng pane (token khác — tức là
         // lần launch mới, không phải config change) bị đóng ngay. Giữ cửa sổ MỚI, vì
         // đó là cửa sổ SystemUI vừa nở và đang hiện trước mặt user; cửa sổ cũ chỉ là
@@ -214,7 +219,10 @@ class AgentBubbleActivity : FragmentActivity() {
                         other.windowPane == currentPane &&
                         other.windowToken != windowToken &&
                         !other.isFinishing &&
-                        !other.isChangingConfigurations
+                        !other.isChangingConfigurations &&
+                        // Không đóng cửa sổ đang HIỆN: TaskView của SystemUI có thể
+                        // đang host chính nó, đóng là user nhìn thấy khung trống.
+                        !other.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
                 }
             }
             if (duplicate != null) {
@@ -236,6 +244,13 @@ class AgentBubbleActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        val decor = window?.decorView
+        BubbleDiag.report(
+            this,
+            "bubble-resume",
+            pane,
+            "w=${decor?.width ?: -1} h=${decor?.height ?: -1} multi=${isInMultiWindowMode}",
+        )
         if (!unlockAsked && !unlocked) {
             unlockAsked = true
             requestUnlock()
@@ -286,6 +301,7 @@ class AgentBubbleActivity : FragmentActivity() {
         pane = null
         unregister(this)
         Log.d(TAG, "onDestroy pane=$closing config=$isChangingConfigurations")
+        BubbleDiag.report(this, "bubble-destroy", closing, "config=$isChangingConfigurations")
         // Config change: cửa sổ VẪN CÒN (activity mới dựng lại ngay, cùng token) — báo
         // đóng ở đây là tự tay dỡ cái neo đang giữ cửa sổ. 19/10: trước đây chỉ
         // onBubbleClosed được bảo vệ, còn presence thì bị đóng vô điều kiện, nên giữa hai
