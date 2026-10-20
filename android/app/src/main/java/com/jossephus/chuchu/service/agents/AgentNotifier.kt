@@ -239,7 +239,12 @@ object AgentNotifier {
         // lúc send, nên đây là chỗ duy nhất app tự cứu được mà không cần quyền hệ thống.
         val bubbleOptions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             android.app.ActivityOptions.makeBasic()
-                .setPendingIntentBackgroundActivityStartMode(
+                // 20/10 (đính chính): KHÔNG phải setPendingIntentBackgroundActivityStartMode —
+                // đó là cờ dành cho người SEND. PendingIntentRecord.sendInner đọc quyền BAL
+                // từ bundle của sender; creator chỉ khai được ý định của mình bằng
+                // setPendingIntentCreatorBackgroundActivityStartMode. Bản 118/119 dùng sai
+                // tên nên gần như chắc chắn không có tác dụng.
+                .setPendingIntentCreatorBackgroundActivityStartMode(
                     android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS,
                 )
                 .toBundle()
