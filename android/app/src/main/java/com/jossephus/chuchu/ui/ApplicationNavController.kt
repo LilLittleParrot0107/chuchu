@@ -483,6 +483,7 @@ fun ApplicationNavController() {
             val keepScreenAwake by settingsRepo.keepScreenAwake.collectAsStateWithLifecycle()
             val hideScreenContents by settingsRepo.hideScreenContents.collectAsStateWithLifecycle()
             val agentAlertsEnabled by settingsRepo.agentAlertsEnabled.collectAsStateWithLifecycle()
+            val bubbleWindowEnabled by settingsRepo.bubbleWindowEnabled.collectAsStateWithLifecycle()
             val themeMode by settingsRepo.themeMode.collectAsStateWithLifecycle()
             val terminalFontSize by settingsRepo.terminalFontSize.collectAsStateWithLifecycle()
             val lightThemeName by settingsRepo.lightThemeName.collectAsStateWithLifecycle()
@@ -519,6 +520,8 @@ fun ApplicationNavController() {
                 onKeepScreenAwakeChanged = settingsRepo::setKeepScreenAwake,
                 onHideScreenContentsChanged = settingsRepo::setHideScreenContents,
                 agentAlertsEnabled = agentAlertsEnabled,
+                bubbleWindowEnabled = bubbleWindowEnabled,
+                onBubbleWindowEnabledChanged = settingsRepo::setBubbleWindowEnabled,
                 onAgentAlertsEnabledChanged = { enabled ->
                     settingsRepo.setAgentAlertsEnabled(enabled)
                     if (!enabled) {

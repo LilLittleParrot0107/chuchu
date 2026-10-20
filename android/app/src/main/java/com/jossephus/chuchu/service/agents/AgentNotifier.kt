@@ -295,7 +295,11 @@ object AgentNotifier {
                     NotificationCompat.VISIBILITY_PRIVATE
                 },
             )
-        val bubbleMetadata = runCatching { buildBubbleMetadata(context, pane, shortcutId, bubblePending) }
+        // Công tắc "bubble window" (20/10): tắt thì notification vẫn y nguyên, chỉ không
+        // đính cửa sổ bubble — dùng cho máy mà SystemUI tạo được đầu bubble nhưng không
+        // nở nổi activity (đầu bubble thành rác bấm không ăn).
+        val bubbleWindow = SettingsRepository.getInstance(context).bubbleWindowEnabled.value
+        val bubbleMetadata = if (!bubbleWindow) null else runCatching { buildBubbleMetadata(context, pane, shortcutId, bubblePending) }
             .onFailure { error ->
                 // Dựng metadata ném lỗi (shortcut không long-lived, id lạ…) thì đường
                 // ALERT vẫn phải chạy: notification không có bubble còn hơn không có
@@ -336,6 +340,7 @@ object AgentNotifier {
                 ?.notification
         }.getOrNull()
         val bubbleInfo = when {
+            !bubbleWindow -> "disabled"
             posted == null -> "no-notification"
             Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> "pre-q"
             posted.bubbleMetadata == null -> "no-meta"

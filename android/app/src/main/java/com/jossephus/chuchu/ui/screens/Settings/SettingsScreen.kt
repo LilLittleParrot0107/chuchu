@@ -74,6 +74,8 @@ fun SettingsScreen(
     keepScreenAwake: Boolean,
     hideScreenContents: Boolean,
     agentAlertsEnabled: Boolean = true,
+    bubbleWindowEnabled: Boolean = true,
+    onBubbleWindowEnabledChanged: (Boolean) -> Unit = {},
     currentAccessoryLayoutIds: List<String>,
     accessoryBarSingleRow: Boolean,
     currentTerminalCustomKeyGroups: List<TerminalCustomKeyGroup>,
@@ -208,6 +210,8 @@ fun SettingsScreen(
                         onRequireAuthOnConnectChanged = onRequireAuthOnConnectChanged,
                         agentAlertsEnabled = agentAlertsEnabled,
                         onAgentAlertsEnabledChanged = onAgentAlertsEnabledChanged,
+                        bubbleWindowEnabled = bubbleWindowEnabled,
+                        onBubbleWindowEnabledChanged = onBubbleWindowEnabledChanged,
                         onOpenBackup = { showBackupSheet = true },
                         geminiApiKey = geminiApiKey,
                         onGeminiApiKeyChanged = onGeminiApiKeyChanged,
@@ -293,6 +297,8 @@ private fun GeneralSettings(
     onRequireAuthOnConnectChanged: (Boolean) -> Unit,
     agentAlertsEnabled: Boolean = true,
     onAgentAlertsEnabledChanged: (Boolean) -> Unit = {},
+    bubbleWindowEnabled: Boolean = true,
+    onBubbleWindowEnabledChanged: (Boolean) -> Unit = {},
     onOpenBackup: () -> Unit = {},
     geminiApiKey: String = "",
     onGeminiApiKeyChanged: (String) -> Unit = {},
@@ -500,6 +506,23 @@ private fun GeneralSettings(
                 )
             }
             ChuSwitch(checked = bubblesOn, onCheckedChange = { openBubbleSettings(context) })
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                ChuText("bubble window", style = typography.label)
+                ChuText(
+                    if (bubbleWindowEnabled) "on — alerts attach a bubble window"
+                    else "off — notifications only (use when the ROM will not open bubbles)",
+                    style = typography.bodySmall,
+                    color = colors.textMuted,
+                )
+            }
+            ChuSwitch(checked = bubbleWindowEnabled, onCheckedChange = onBubbleWindowEnabledChanged)
         }
         Spacer(modifier = Modifier.height(6.dp))
         ChuButton(

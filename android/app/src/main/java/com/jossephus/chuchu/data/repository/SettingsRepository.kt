@@ -174,6 +174,16 @@ class SettingsRepository(context: Context) {
     private val _agentAlertsEnabled = MutableStateFlow(prefs.getBoolean(KEY_AGENT_ALERTS_ENABLED, true))
     val agentAlertsEnabled: StateFlow<Boolean> = _agentAlertsEnabled.asStateFlow()
 
+    /**
+     * Có đính cửa sổ bubble vào notification agent không (20/10).
+     *
+     * Trên máy mà SystemUI tạo được đầu bubble nhưng không nở nổi activity (OriginOS 7),
+     * đầu bubble chỉ là rác trên màn hình: bấm không ăn. Tắt cờ này thì alert vẫn nổ
+     * đúng như cũ, chỉ không có đầu bubble; bấm notification vẫn mở app đúng phiên.
+     */
+    private val _bubbleWindowEnabled = MutableStateFlow(prefs.getBoolean(KEY_BUBBLE_WINDOW_ENABLED, true))
+    val bubbleWindowEnabled: StateFlow<Boolean> = _bubbleWindowEnabled.asStateFlow()
+
     private val _terminalTabMode = MutableStateFlow(
         parseTabMode(prefs.getString(KEY_TAB_MODE, TerminalTabMode.Classic.name)),
     )
@@ -352,6 +362,11 @@ class SettingsRepository(context: Context) {
         _agentAlertsEnabled.value = enabled
     }
 
+    fun setBubbleWindowEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BUBBLE_WINDOW_ENABLED, enabled).apply()
+        _bubbleWindowEnabled.value = enabled
+    }
+
     fun setThemeMode(mode: ThemeMode) {
         prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
         _themeMode.value = mode
@@ -455,6 +470,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
         private const val KEY_HIDE_SCREEN_CONTENTS = "hide_screen_contents"
         private const val KEY_AGENT_ALERTS_ENABLED = "agent_alerts_enabled"
+        private const val KEY_BUBBLE_WINDOW_ENABLED = "bubble_window_enabled"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_LIGHT_THEME = "light_theme_name"
         private const val KEY_TERMINAL_FONT_SIZE = "terminal_font_size_sp"

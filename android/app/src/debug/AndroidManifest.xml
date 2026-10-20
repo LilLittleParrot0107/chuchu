@@ -5,5 +5,14 @@
   này nên vẫn chặn cleartext như thường.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:usesCleartextTraffic="true" />
+    <application android:usesCleartextTraffic="true">
+        <!-- Debug-only: bắn alert thử từ adb (xem DebugBubbleReceiver). -->
+        <receiver
+            android:name=".debug.DebugBubbleReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.jossephus.chuchu.DEBUG_BUBBLE" />
+            </intent-filter>
+        </receiver>
+    </application>
 </manifest>
