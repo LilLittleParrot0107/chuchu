@@ -230,7 +230,29 @@ object AgentNotifier {
             .setAction(Intent.ACTION_VIEW)
             .setData(Uri.parse("kohi://agent/bubble/" + Uri.encode(pane)))
             .putExtra(EXTRA_PANE, pane)
-        val bubblePending = PendingIntent.getActivity(context, pane.hashCode(), bubbleIntent, bubbleFlags)
+        // 20/10: ROM TQ (OriginOS) chặn "background activity start" — SystemUI tạo đầu
+        // bubble (notification thì được phép) nhưng lệnh mở activity bị BAL chặn im
+        // lặng: bấm không có gì xảy ra. AOSP tự đặt cờ này trong ActivityOptions của
+        // nó (`setPendingIntentBackgroundActivityStartMode(ALLOW_ALWAYS)` trong
+        // BubbleTaskViewHelper); bản fork của OEM có thể không có. Creator của
+        // PendingIntent cũng được phép khai báo — và options của creator ĐƯỢC GỘP vào
+        // lúc send, nên đây là chỗ duy nhất app tự cứu được mà không cần quyền hệ thống.
+        val bubbleOptions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            android.app.ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(
+                    android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS,
+                )
+                .toBundle()
+        } else {
+            null
+        }
+        val bubblePending = PendingIntent.getActivity(
+            context,
+            pane.hashCode(),
+            bubbleIntent,
+            bubbleFlags,
+            bubbleOptions,
+        )
         val contentIntent = Intent(context, MainActivity::class.java)
             .setAction(ACTION_OPEN_AGENT_CHAT)
             .setData(Uri.parse("kohi://agent/open/" + Uri.encode(pane)))
@@ -522,23 +544,21 @@ object AgentNotifier {
         pane: String,
         shortcutId: String,
         bubblePending: PendingIntent,
-    ): NotificationCompat.BubbleMetadata? = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
-            if (!shortcutExists(context, shortcutId)) {
-                // Shortcut chưa sẵn sàng: dựng bubble bằng shortcut id lúc này vẫn được,
-                // nhưng SystemUI sẽ không nở được. Ghi lại để biết vì sao, rồi vẫn đưa
-                // metadata vào — notification hiện đúng, bubble có thể chết.
-                BubbleDiag.report(context, "bubble-no-shortcut", pane)
-            }
-            NotificationCompat.BubbleMetadata.Builder(shortcutId)
-                .setDesiredHeight(600)
-                .build()
+    ): NotificationCompat.BubbleMetadata? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        // 20/10 (lần 2): quay lại đường PendingIntent cho MỌI API. Lý do: đó là đường
+        // duy nhất mà `ActivityOptions` của CHÍNH APP có hiệu lực (cờ cho phép
+        // background-activity-start ở trên). Đường shortcut-id (bản 114–117) để
+        // SystemUI tự dựng options — nếu ROM không đặt cờ đó thì im lặng thất bại và
+        // app không có chỗ nào can thiệp. Shortcut vẫn phải tồn tại (điều kiện để
+        // notification được coi là hội thoại và có bubble), nên vẫn kiểm ở đây.
+        if (!shortcutExists(context, shortcutId)) {
+            BubbleDiag.report(context, "bubble-no-shortcut", pane)
         }
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> NotificationCompat.BubbleMetadata
+        return NotificationCompat.BubbleMetadata
             .Builder(bubblePending, IconCompat.createWithResource(context, R.drawable.ic_notification))
             .setDesiredHeight(600)
             .build()
-        else -> null
     }
 
     /**
