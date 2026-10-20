@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.jossephus.chuchu.ui.theme.ChatTone
 import com.jossephus.chuchu.ui.theme.ChuColors
+import com.jossephus.chuchu.ui.theme.rememberGlyphFallback
 import com.jossephus.chuchu.ui.theme.ChuTypography
 
 /**
@@ -312,7 +313,8 @@ private fun MdTextBlock(
         units.forEach { unit ->
             when (unit) {
                 is MdUnit.Para -> BasicText(
-                    text = remember(unit.text, styles) { inlineAnnotated(unit.text, styles) },
+                    // Font dự phòng cho ký hiệu font mono không có (20/10).
+                    text = rememberGlyphFallback(remember(unit.text, styles) { inlineAnnotated(unit.text, styles) }),
                     // Thut dong dau 2ch: thay cho dong trong ngan cach doan —
                     // doc ra cho ngat doan ma khong phi ca mot dong.
                     style = textStyle.copy(textIndent = TextIndent(firstLine = indent2)),
@@ -348,7 +350,7 @@ private fun MdTextBlock(
                             )
                             .padding(start = if (withBar) 11.dp else 0.dp),
                     ) {
-                        BasicText(text = annotated, style = textStyle)
+                        BasicText(text = rememberGlyphFallback(annotated), style = textStyle)
                     }
                 }
 
@@ -674,7 +676,7 @@ private fun AnnotatedString.Builder.appendPlainLinkified(text: String, s: MdStyl
 fun LinkifiedText(text: String, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
     val styles = rememberMdStyles(tone = null)
     val built = remember(text, styles) { buildAnnotatedString { appendPlainLinkified(text, styles) } }
-    BasicText(text = built, style = style.copy(color = color), modifier = modifier)
+    BasicText(text = rememberGlyphFallback(built), style = style.copy(color = color), modifier = modifier)
 }
 
 /** Xu ly inline trong MOT dong: code > bold-italic > bold > italic > link. */
