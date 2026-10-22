@@ -1,6 +1,9 @@
 package com.jossephus.chuchu.ui.bubble
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +28,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,6 +41,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import com.jossephus.chuchu.ui.components.KohiFeedbackBand
@@ -64,9 +70,9 @@ import com.jossephus.chuchu.ui.screens.Queue.cleanSessionName
 import com.jossephus.chuchu.ui.screens.Queue.QueueComposer
 import com.jossephus.chuchu.ui.screens.Queue.QueueViewModel
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
-import com.jossephus.chuchu.ui.screens.Queue.OcModelChip
-import com.jossephus.chuchu.ui.screens.Queue.OcModelSheet
 import com.jossephus.chuchu.ui.screens.Queue.collapseAssistantTurns
+import com.jossephus.chuchu.ui.screens.Queue.isFailed
+import com.jossephus.chuchu.ui.screens.Queue.isQueuedInChat
 import com.jossephus.chuchu.ui.theme.AgentKind
 import com.jossephus.chuchu.ui.theme.CHU_HAIRLINE_ALPHA
 import com.jossephus.chuchu.ui.theme.ChuColors
@@ -102,6 +108,30 @@ fun BubbleShell(
     // xoá chữ đang gõ hoặc nhảy về tin cũ.
     var prompt by rememberSaveable { mutableStateOf("") }
     var pendingSend by rememberSaveable { mutableStateOf<String?>(null) }
+    // Bubble là cửa sổ riêng: mở browser ở task khác làm Android collapse bubble và
+    // destroy activity; khi đó app không được xoá notification neo (xem
+    // AgentBubbleActivity.onDestroy). Để không kéo theo cả đống task/lifecycle đó,
+    // link trong bubble chỉ copy — user tự mở browser khi muốn. Không WebView.
+    val context = LocalContext.current
+    val clipboard = remember(context) {
+        context.getSystemService(ClipboardManager::class.java)
+    }
+    val uriHandler = remember(context, clipboard) {
+        object : UriHandler {
+            override fun openUri(uri: String) {
+                val text = uri.trim()
+                if (text.isEmpty()) return
+                val copied = clipboard != null && runCatching {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Link", text))
+                }.isSuccess
+                Toast.makeText(
+                    context,
+                    if (copied) "Link copied" else "Couldn't copy link",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
     val listState = rememberLazyListState()
     var lastChatPane by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -115,13 +145,18 @@ fun BubbleShell(
         }
         lastChatPane = next
     }
-    // Bubble từng nuốt lỗi gửi: prompt bị xoá ngay, feedback chỉ render ở màn
-    // Queue đầy đủ. Giữ text đang gửi và trả lại ô soạn nếu POST lỗi.
+    // Bubble từng nuốt lỗi gửi: prompt bị xoá ngay, không có band lỗi.
+    // Giữ text đang gửi và trả lại ô soạn nếu POST lỗi.
+    // Thành công/Info không cần band: tin nhắn đã nằm trong transcript, band chỉ
+    // làm bubble nhấp nháy. Nuốt luôn để không rò sang Queue đầy đủ sau đó.
     LaunchedEffect(feedback?.id) {
         val f = feedback ?: return@LaunchedEffect
-        val pending = pendingSend ?: return@LaunchedEffect
-        if (f.tone == QueueFeedbackTone.Error && prompt.isBlank()) prompt = pending
-        pendingSend = null
+        val pending = pendingSend
+        if (pending != null) {
+            if (f.tone == QueueFeedbackTone.Error && prompt.isBlank()) prompt = pending
+            pendingSend = null
+        }
+        if (!bubbleFeedbackBandVisible(f.tone)) queueVm.consumeFeedback(f.id)
     }
     // Badge trên tab CHAT: số phiên có tin mới (cùng luật chấm "tin mới" của rail/roster).
     val needsYou = ui.state.agents.count { it.chatRev != null && it.chatRev != chatSeen[it.pane] }
@@ -139,6 +174,7 @@ fun BubbleShell(
     }
     ObserveQueueConnectivity(queueVm)
 
+    CompositionLocalProvider(LocalUriHandler provides uriHandler) {
     Column(
         Modifier
             .fillMaxSize()
@@ -179,6 +215,7 @@ fun BubbleShell(
             )
         }
     }
+    }
 }
 
 /** Cửa sổ có được vào chế độ bubble không. Tách khỏi Compose để unit-test được. */
@@ -187,6 +224,15 @@ internal fun bubbleWindowEligible(screenHeightDp: Int, inMultiWindow: Boolean): 
     // cũng đủ, nên xoay điện thoại ngang (cao ~360–450dp, full-screen) biến cả
     // app thành CHAT+MONEY và giấu HOSTS/DASHBOARD/terminal.
     inMultiWindow && screenHeightDp in 1..639
+
+/**
+ * Bubble chỉ cần band khi thao tác thất bại; "Sent to…"/"Uploaded…" là nhiễu
+ * vì transcript đã phản ánh kết quả. Tách khỏi Compose để unit-test được.
+ */
+internal fun bubbleFeedbackBandVisible(tone: QueueFeedbackTone): Boolean = when (tone) {
+    QueueFeedbackTone.Error, QueueFeedbackTone.Warning -> true
+    QueueFeedbackTone.Info, QueueFeedbackTone.Success -> false
+}
 
 private const val SEG_CHAT = "chat"
 private const val SEG_MONEY = "money"
@@ -300,13 +346,16 @@ private fun BubbleChatPane(
     val colors = ChuColors.current
     val ui by vm.ui.collectAsStateWithLifecycle()
     val chat by vm.chat.collectAsStateWithLifecycle()
-    val ocPicker by vm.ocPicker.collectAsStateWithLifecycle()
     val fontSize by vm.terminalFontSize.collectAsStateWithLifecycle()
     val agents = ui.state.agents
     val chatAgent = agents.firstOrNull { it.pane == chat.pane }
     val chatMessages = remember(chat.messages) { collapseAssistantTurns(chat.messages) }
-    var ocSheet by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(chat.pane) { ocSheet = false }
+    val queuedTasks = remember(ui.state.tasks, chat.pane) {
+        val pane = chat.pane ?: ""
+        ui.state.tasks.filter {
+            it.target == pane && (it.isQueuedInChat || it.isFailed)
+        }
+    }
     val composerFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -330,6 +379,8 @@ private fun BubbleChatPane(
                     chat = chat,
                     chatAgent = chatAgent,
                     chatMessages = chatMessages,
+                    queuedTasks = queuedTasks,
+                    onTaskAction = { action, taskId -> vm.runAction(action, taskId) },
                     chatFontSizeSp = fontSize,
                     chatListState = listState,
                     onLoadOlder = vm::loadOlderChat,
@@ -338,19 +389,6 @@ private fun BubbleChatPane(
                     onRetry = vm::refreshChatNow,
                     composerFocus = composerFocus,
                     keyboard = keyboard,
-                    // 18/10: chip model dời khỏi ô gõ, lên cuối hàng meta như màn CHAT
-                    // đầy đủ (3B) — bubble ~267dp mà chip nằm trong composer thì ô gõ
-                    // bị bóp còn vài dp. Cap 120dp để hàng meta còn chỗ, label dài
-                    // ellipsis; model đầy đủ vẫn xem trong OcModelSheet.
-                    modelChip = if (AgentKind.of(chatAgent?.agent) == AgentKind.OPENCODE) {
-                        {
-                            OcModelChip(
-                                picker = ocPicker,
-                                onClick = { ocSheet = true; vm.loadOcModels() },
-                                modifier = Modifier.widthIn(max = 120.dp),
-                            )
-                        }
-                    } else null,
                     modifier = Modifier.fillMaxWidth().weight(1f),
                 )
                 QueueAgentRail(
@@ -361,13 +399,15 @@ private fun BubbleChatPane(
                     orientation = AgentRailOrientation.Horizontal,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                feedback?.let {
-                    KohiFeedbackBand(
-                        text = it.text,
-                        color = it.tone.color(),
-                        onDismiss = { vm.consumeFeedback(it.id) },
-                    )
-                }
+                feedback
+                    ?.takeIf { bubbleFeedbackBandVisible(it.tone) }
+                    ?.let {
+                        KohiFeedbackBand(
+                            text = it.text,
+                            color = it.tone.color(),
+                            onDismiss = { vm.consumeFeedback(it.id) },
+                        )
+                    }
                 QueueComposer(
                     value = prompt,
                     onValueChange = onPromptChange,
@@ -399,16 +439,6 @@ private fun BubbleChatPane(
                         KohiCompactAction("RETRY", onClick = { vm.refreshNow() })
                     }
                 }
-            }
-        }
-        if (ocSheet && chat.pane != null) {
-            KohiBottomSheet(onDismiss = { ocSheet = false }) {
-                OcModelSheet(
-                    state = ocPicker,
-                    agentName = chatAgent?.name?.let { cleanSessionName(it) } ?: chat.name,
-                    onReload = vm::loadOcModels,
-                    onPick = { p, id, v -> vm.switchOcModel(p, id, v) },
-                )
             }
         }
     }
