@@ -46,7 +46,10 @@ jobs:
               exit 1
             fi
             IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
-            BASE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+            # 21/10: cùng hệ versionCode với build.gradle — 1.62.111 phải là
+            # 162111000, không phải 16311000. Thiếu một bậc làm nightly/stable
+            # mới bị Android coi là downgrade.
+            BASE=$((MAJOR * 100000 + MINOR * 1000 + PATCH))
             OFFSET="$(git rev-list "${TAG}..HEAD" --count)"
             if [ "$OFFSET" -lt 1 ]; then
               OFFSET=1

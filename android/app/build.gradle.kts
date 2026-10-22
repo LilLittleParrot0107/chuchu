@@ -47,7 +47,10 @@ android {
         val patch = (System.getenv("VERSION_PATCH")?.toIntOrNull() ?: 0)
         // versionCode must never go backwards: Android refuses to install a
         // lower code over an existing build.
-        val releaseBase = major * 10_000 + minor * 100 + patch
+        // 21/10: base phải là major*100_000 + minor*1_000 + patch, rồi *1000.
+        // Công thức cũ (major*10_000 + minor*100 + patch) thiếu một bậc: 1.62.129
+        // thành 16.329.000, thấp hơn 1.62.111 (162.111.000) từng cài trên máy.
+        val releaseBase = major * 100_000 + minor * 1_000 + patch
         versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: (releaseBase * 1_000)
         // VERSION_NAME rỗng (input CI bỏ trống) phải rơi về tên tự tính — getenv trả ""
         // chứ không phải null nên phải lọc isNotBlank, không thì versionName thành rỗng.
