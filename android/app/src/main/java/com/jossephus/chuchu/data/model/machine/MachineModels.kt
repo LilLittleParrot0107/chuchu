@@ -35,6 +35,7 @@ data class MachineSnapshot(
     val claude: ClaudeQuota?,
     val bai: BaiQuota?,
     val opencode: OpencodeQuota?,
+    val workbuddy: WorkbuddyQuota?,
 ) {
     val memUsedKb: Long get() = (memTotalKb - memAvailKb).coerceAtLeast(0)
     val memPct: Double get() = if (memTotalKb > 0) 100.0 * memUsedKb / memTotalKb else 0.0
@@ -105,6 +106,29 @@ data class BaiQuota(
     val dataTs: Long,
     val error: String?,
 )
+
+/**
+ * WorkBuddy (22/10) — doc tu magpie gateway qua `workbuddy-quota-check`.
+ *
+ * [remaining] la so Credit **CON LAI** (`limit - used`). Server da doi san tu
+ * `remaining` cua gateway, vi gateway tra con so do la **phan tram** (0..100):
+ * goi Pro tra `{"used": 0, "limit": 2280, "remaining": 100}` trong khi UI that
+ * la "0 / 2280". Lay thang se ra "100 cr" oan.
+ *
+ * [plan] la chuoi tu do ("free"/"Pro"); chi hien khi khac free de chip nho.
+ */
+data class WorkbuddyQuota(
+    val ok: Boolean,
+    val plan: String?,
+    val used: Long,
+    val limit: Long,
+    val remaining: Long,
+    val dataTs: Long,
+    val error: String?,
+) {
+    /** "Pro" hay bat ky goi tra tien nao — khac free thi dang co credit. */
+    val isPaid: Boolean get() = plan != null && !plan.equals("free", ignoreCase = true)
+}
 
 /** Ket qua da tinh xong, san sang ve. */
 data class MachineReadout(
@@ -226,6 +250,7 @@ fun parseMachineSnapshot(json: String): MachineSnapshot {
         claude = quota?.optJSONObject("claude")?.let { parseClaude(it) },
         bai = quota?.optJSONObject("bai")?.let { parseBai(it) },
         opencode = quota?.optJSONObject("opencode")?.let { parseOpencode(it) },
+        workbuddy = quota?.optJSONObject("workbuddy")?.let { parseWorkbuddy(it) },
     )
 }
 
@@ -288,6 +313,19 @@ private fun parseClaude(o: JSONObject): ClaudeQuota {
 private fun parseBai(o: JSONObject): BaiQuota = BaiQuota(
     ok = o.optBoolean("ok", false),
     balance = o.optLong("balance", 0L),
+    dataTs = o.optLong("ts", 0L),
+    error = o.optString("error").takeIf { it.isNotBlank() && it != "null" },
+)
+
+private fun parseWorkbuddy(o: JSONObject): WorkbuddyQuota = WorkbuddyQuota(
+    ok = o.optBoolean("ok", false),
+    // `plan` null khi server khong biet; chuoi "null" cua JSON cung phai thanh null.
+    plan = o.optString("plan").takeIf { it.isNotBlank() && it != "null" },
+    used = o.optLong("used", 0L),
+    limit = o.optLong("limit", 0L),
+    // Server da tinh `limit - used`; thieu thi tu tinh de khong ve "0 cr" gia.
+    remaining = if (o.has("remaining")) o.optLong("remaining", 0L)
+    else (o.optLong("limit", 0L) - o.optLong("used", 0L)).coerceAtLeast(0L),
     dataTs = o.optLong("ts", 0L),
     error = o.optString("error").takeIf { it.isNotBlank() && it != "null" },
 )

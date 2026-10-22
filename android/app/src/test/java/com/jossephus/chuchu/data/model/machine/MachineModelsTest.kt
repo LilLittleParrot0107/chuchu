@@ -37,7 +37,11 @@ class MachineModelsTest {
        "opencode": {"ok": true, "ts": 1790616463,
                     "rolling": {"pct": 1.0, "reset": "2026-09-28T17:49:32.920Z"},
                     "weekly": {"pct": 0.0, "reset": "2026-10-05T00:00:00.000Z"},
-                    "monthly": null, "error": null}}}
+                    "monthly": null, "error": null},
+       "workbuddy": {"ok": true, "ts": 1792607080, "plan": "Pro",
+                     "user": "k@example.com", "used": 80, "limit": 2280,
+                     "remaining": 2200, "unit": "credits", "resets_at": null,
+                     "error": null, "cache_ts": 1792607080}}}
     """.trimIndent()
 
     @Test
@@ -78,6 +82,16 @@ class MachineModelsTest {
         assertNull(s.opencode!!.monthly)
         assertEquals(1790616463L, s.opencode!!.dataTs)
         assertEquals(1790617772L, s.opencode!!.rolling!!.resetsEpoch)   // mili giay bi cat, khong nem
+
+        // workbuddy (22/10): `remaining` la CREDIT (server doi tu % cua gateway),
+        // plan giu nguyen chuoi de UI biet dang goi tra tien hay free.
+        assertTrue(s.workbuddy!!.ok)
+        assertEquals("Pro", s.workbuddy!!.plan)
+        assertEquals(80L, s.workbuddy!!.used)
+        assertEquals(2280L, s.workbuddy!!.limit)
+        assertEquals(2200L, s.workbuddy!!.remaining)
+        assertTrue("goi Pro phai tinh la tra tien", s.workbuddy!!.isPaid)
+        assertEquals(1792607080L, s.workbuddy!!.dataTs)
     }
 
     @Test
@@ -193,6 +207,26 @@ class MachineModelsTest {
         val r = derive(a, b)
         assertTrue("nhom moi chua co mau truoc, khong duoc suy ra 99%",
             r.topCpu.none { it.comm == "zig" })
+    }
+
+    @Test
+    fun workbuddy_MissingRemainingFallsBackToLimitMinusUsed() {
+        // Server cu (hoac ban viet tay) co the chi tra used/limit. Khong duoc ve
+        // "0 cr" gia — phai tu tru ra con lai.
+        val json = sample.replace(
+            """"remaining": 2200, """,
+            "",
+        )
+        val s = parseMachineSnapshot(json)
+        assertEquals(2200L, s.workbuddy!!.remaining)
+    }
+
+    @Test
+    fun workbuddy_FreePlanIsNotPaid() {
+        val json = sample.replace(""""plan": "Pro"""", """"plan": "free"""")
+        val s = parseMachineSnapshot(json)
+        assertEquals("free", s.workbuddy!!.plan)
+        assertTrue("goi free khong duoc hien nhu goi tra tien", !s.workbuddy!!.isPaid)
     }
 
     @Test

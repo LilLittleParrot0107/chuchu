@@ -105,6 +105,18 @@ private fun stripCellsOf(readout: MachineReadout, ids: List<String>): List<Strip
             StripCells.OCWK -> s.opencode?.takeIf { it.ok }?.weekly?.let {
                 StripCell("OC·WK", "${(100 - it.usedPct).toInt()}%", leftTone(100 - it.usedPct, colors))
             }
+            // 22/10: WorkBuddy. `remaining` da la credit (server doi tu %), ve so
+            // giong BAI; canh bao khi gan het de nhin thay truoc khi bi chan.
+            StripCells.WB -> s.workbuddy?.takeIf { it.ok }?.let {
+                val left = it.remaining
+                val ratio = if (it.limit > 0) 100.0 * left / it.limit else 100.0
+                val t = when {
+                    left <= 0 || ratio <= 5.0 -> colors.error
+                    ratio <= 20.0 -> colors.warning
+                    else -> colors.textPrimary
+                }
+                StripCell("WB", "${credits(left)}cr", t)
+            }
             else -> null
         }
     }
@@ -551,7 +563,7 @@ private fun UsagePage(readout: MachineReadout, alpha: Float) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     val s = readout.snapshot
-    if (s.claude == null && s.agy == null && s.bai == null && s.opencode == null) {
+    if (s.claude == null && s.agy == null && s.bai == null && s.opencode == null && s.workbuddy == null) {
         ChuText("Loading quota…", style = rowStyle(), color = colors.textMuted)
         return
     }
@@ -609,6 +621,23 @@ private fun UsagePage(readout: MachineReadout, alpha: Float) {
                 maxLines = 1, modifier = Modifier.width(PANEL_RIGHT_W.dp),
             )
         }
+    }
+    // workbuddy (22/10): CO han muc (limit) nen ve duoc thanh binh xang that, khac
+    // bai chi co so du. `remaining` da la credit con lai. Nhan "wb·<plan>" chi khi
+    // goi tra tien — goi free thi ten plan khong noi them gi.
+    s.workbuddy?.takeIf { it.ok }?.let { wb ->
+        val left = wb.remaining
+        val ratio = if (wb.limit > 0) (100.0 * left / wb.limit) else 100.0
+        BlockBar(
+            "wb·" + (wb.plan?.lowercase() ?: "credit"),
+            (ratio / 100.0).coerceIn(0.0, 1.0),
+            "${credits(left)} cr",
+            leftColor(ratio.toInt(), colors),
+            tail = if (wb.limit > 0) "${credits(wb.used)}/${credits(wb.limit)}" else "",
+            alpha = alpha, labelColor = colors.accentSecondary, labelWidth = PANEL_LABEL_W,
+            reserveTail = true, modifier = rowMod(),
+            fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP,
+        )
     }
     // opencode-go (28/9): subscription như Claude — percent ĐÃ DÙNG nên đổi ra CÒN
     // LẠI trước khi vẽ (đúng luật thanh bình xăng). Nhãn accentSecondary = màu họ

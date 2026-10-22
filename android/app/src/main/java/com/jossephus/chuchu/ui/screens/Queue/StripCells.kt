@@ -15,8 +15,9 @@ internal object StripCells {
     const val BAI = "bai"
     const val OC5H = "oc5h"
     const val OCWK = "ocwk"
+    const val WB = "wb"
 
-    val ALL = listOf(RAM, CPU, CL5H, CLWK, AGY5H, AGYWK, BAI, OC5H, OCWK)
+    val ALL = listOf(RAM, CPU, CL5H, CLWK, AGY5H, AGYWK, BAI, OC5H, OCWK, WB)
     val DEFAULT = listOf(RAM, CPU, CL5H, CLWK)
 
     /** Tên hiện trong setting (giữ ngắn như nhãn dải). */
@@ -30,6 +31,8 @@ internal object StripCells {
         BAI -> "BAI"
         OC5H -> "OC·5H"
         OCWK -> "OC·WK"
+        // 22/10: WorkBuddy — credit con lai, doc tu magpie gateway.
+        WB -> "WB"
         else -> id
     }
 
@@ -41,6 +44,7 @@ internal object StripCells {
         AGY5H, AGYWK -> "acc đang dùng còn lại"
         BAI -> "số credit còn lại"
         OC5H, OCWK -> "opencode-go còn lại"
+        WB -> "workbuddy còn lại"
         else -> ""
     }
 
