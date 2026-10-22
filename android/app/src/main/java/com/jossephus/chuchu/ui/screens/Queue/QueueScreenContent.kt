@@ -50,7 +50,6 @@ import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.noRippleClickable
-import com.jossephus.chuchu.ui.components.KohiSelectableRow
 import com.jossephus.chuchu.ui.components.LinkifiedText
 import com.jossephus.chuchu.ui.components.MiniMarkdownText
 import com.jossephus.chuchu.ui.theme.AgentKind
@@ -302,131 +301,6 @@ private fun CenterNote(text: String) {
     }
 }
 
-@Composable
-internal fun QueueTaskRow(
-    task: QueueTask,
-    selected: Boolean,
-    showTarget: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = ChuColors.current
-    val type = ChuTypography.current
-
-    KohiSelectableRow(
-        selected = selected,
-        tone = task.tone.color(),
-        onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-    ) {
-        // Con tro '>' dong nhat voi roster: task dang mo detail pane.
-        ChuText(
-            if (selected) ">" else "",
-            style = type.label.copy(fontWeight = FontWeight.Bold),
-            color = colors.accent,
-            modifier = Modifier.width(12.dp),
-        )
-        ChuText(task.glyph, style = type.label, color = task.tone.color())
-        Spacer(Modifier.width(6.dp))
-        ChuText(
-            "#${task.id}",
-            style = type.label.copy(fontWeight = FontWeight.Bold),
-            color = colors.accentSecondary,
-        )
-        if (showTarget && task.target.isNotBlank()) {
-            Spacer(Modifier.width(6.dp))
-            ChuText(
-                "@${task.target}",
-                style = type.labelSmall,
-                color = colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                // ~28% chỗ còn lại cho @target, text giữ phần lớn.
-                modifier = Modifier.weight(0.28f, fill = false),
-            )
-        }
-        Spacer(Modifier.width(6.dp))
-        ChuText(
-            task.text.replace('\n', ' '),
-            style = type.body,
-            color = if (task.isCompleted) colors.textMuted else colors.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
-internal fun EmptyQueueInspector(
-    agent: QueueAgent?,
-    scopeLabel: String,
-    allTasks: List<QueueTask>,
-    pane: String,
-    modifier: Modifier = Modifier,
-) {
-    val colors = ChuColors.current
-    val type = ChuTypography.current
-    val scoped = if (pane == ALL_AGENTS) allTasks else allTasks.filter { it.target == pane }
-    val pending = scoped.count { !it.isCompleted }
-    val done = scoped.count { it.isCompleted }
-    val recent = scoped.lastOrNull { it.isCompleted }
-
-    Column(modifier = modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (agent != null) {
-                ChuText(runtimeDot(agent), style = type.label, color = sessionStatusColor(agent))
-                Spacer(Modifier.width(6.dp))
-            }
-            ChuText(
-                scopeLabel,
-                style = type.label.copy(fontWeight = FontWeight.Bold),
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        InspectorRow("STATUS", agent?.label?.uppercase() ?: "—", colors.textSecondary)
-        if (agent != null && agent.cwd.isNotBlank()) {
-            InspectorRow("CWD", agent.cwd.replace("/home/a", "~"), colors.textSecondary)
-        }
-        InspectorRow(
-            "QUEUE",
-            "$pending QUEUED · $done DONE",
-            if (pending > 0) colors.accent else colors.textMuted,
-        )
-        if (recent != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChuText("RECENT", style = type.labelSmall, color = colors.textMuted, modifier = Modifier.width(52.dp))
-                ChuText(
-                    "#${recent.id} ${recent.stateLabel.uppercase()} · ${recent.text.replace('\n', ' ')}",
-                    style = type.labelSmall,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-        ChuText(
-            agent?.let { "› type below to send a task to @${it.name}" }
-                ?: "› pick an agent above to send work",
-            style = type.labelSmall,
-            color = colors.textMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun InspectorRow(key: String, value: String, valueColor: Color) {
-    val type = ChuTypography.current
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ChuText(key, style = type.labelSmall, color = ChuColors.current.textMuted, modifier = Modifier.width(52.dp))
-        ChuText(value, style = type.labelSmall, color = valueColor)
-    }
-}
-
 /**
  * Composer mot dong gan nhu terminal prompt: recipient + '>' va o nhap nam trong
  * CUNG khung, nut send o ben phai trong khung do — bo cuc rieng le lam input
@@ -444,8 +318,7 @@ internal fun QueueComposer(
     /** Màn CHAT truyền "Reply to <agent>…"; null = "Describe the task…" như cũ. */
     placeholder: String? = null,
     sendLabel: String = "[SEND]",
-    /** 3B (duyệt preview 16/10): màn CHAT truyền false — bỏ "@agent" trong ô gõ
-     *  (đang ở phòng của chính phiên đó, placeholder đã nói rõ); bảng VIỆC giữ. */
+    /** Màn CHAT truyền false — bỏ "@agent" trong ô gõ; placeholder đã nói rõ người nhận. */
     showAgentMention: Boolean = true,
     /** Thẻ NEEDS YOU chọn "Type something" → xin focus ô gõ để trả lời ngay (21/9). */
     focusRequester: FocusRequester? = null,
@@ -457,9 +330,8 @@ internal fun QueueComposer(
     val canSend = agent != null && value.isNotBlank() && !sending
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-    // 3B (duyệt preview 16/10): "@ten-agent" trong ô gõ CHỈ còn ở bảng VIỆC (đích
-    // gửi cần thấy). Màn CHAT bỏ — placeholder "Reply to <phiên>…" đã nói rõ, và
-    // màn mở từng lặp 2 lần liền: "@OC | Đọc r… › Reply to OC | Đọc repo…".
+    // Màn CHAT bỏ "@agent": placeholder "Reply to <phiên>…" đã nói rõ người nhận,
+    // tránh lặp "@OC | Đọc r… › Reply to OC | Đọc repo…".
     val wide = maxWidth >= 600.dp
     Row(
         modifier = Modifier

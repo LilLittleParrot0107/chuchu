@@ -15,17 +15,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.jossephus.chuchu.ui.components.KohiBackHandler
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Box
@@ -37,17 +32,11 @@ import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -62,24 +51,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.offset
-import com.jossephus.chuchu.ui.components.ChuTextField
 import com.jossephus.chuchu.ui.components.KohiCommandBand
 import com.jossephus.chuchu.ui.components.KohiCompactAction
 import com.jossephus.chuchu.ui.components.KohiFeedbackBand
 import com.jossephus.chuchu.ui.components.KohiNoticeBand
-import com.jossephus.chuchu.ui.components.KohiSectionBand
-import com.jossephus.chuchu.ui.components.KohiSelectableRow
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.rememberTicking
 import com.jossephus.chuchu.ui.screens.Files.MachineUiState
@@ -99,7 +83,6 @@ fun QueueScreen(
     ui: QueueUiState,
     initialPane: String? = null,
     onAction: (QueueAction, Int?) -> Unit,
-    onAdd: (String, String?, String?) -> Unit,
     onRefresh: () -> Unit,
     onShowFeedback: (String, QueueFeedbackTone) -> Unit = { _, _ -> },
     onConsumeFeedback: (Long) -> Unit = {},
@@ -126,10 +109,6 @@ fun QueueScreen(
     /** Thẻ NEEDS YOU trong chat (21/9): chạm lựa chọn n → qsrv gõ số đó vào pane. */
     onAnswerBlocked: (Int) -> Unit = {},
     onSubmitBlocked: (List<Int>) -> Unit = {},
-    /** Model opencode (15/10): picker cho pane agent=opencode — chip ◆ cạnh nút ⊕. */
-    ocPicker: QueueViewModel.OcPickerState? = null,
-    onLoadOcModels: () -> Unit = {},
-    onSwitchOcModel: (String, String, String?) -> Unit = { _, _, _ -> },
     // FILES (23/9, thay TIMELINE): file portal dufs nhúng vào trang phải của pager.
     portalUrl: String = "",
     /** Ô search tab FILES (25/9): UI debounce rồi gọi cái này → qsrv /files/search. */
@@ -153,25 +132,20 @@ fun QueueScreen(
     val chatOpen = chat.pane != null
     val chatListState = rememberLazyListState()
     val chatScope = rememberCoroutineScope()
-    // Bảng VIỆC là lớp riêng đè lên pager.
-    var tasksOpen by rememberSaveable { mutableStateOf(false) }
     // Tấm NEW SESSION (23/9): mở là nạp danh sách thư mục gợi ý.
     var launchOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(launchOpen) { if (launchOpen) onLaunchOpen() }
-    // Picker model opencode (15/10): mở bằng chip ◆ trong composer (chỉ pane opencode).
-    var ocSheet by rememberSaveable { mutableStateOf(false) }
 
     // HorizontalPager: vuốt trái/phải giữa HỘI THOẠI (0) ↔ FILES (1) ↔ MACHINE (2).
     // Trang pager LÀ chế độ màn — nguồn sự thật duy nhất (21/9). Trước đây còn biến `mode`
     // chạy song song rồi hai effect đồng bộ qua lại + `modeBeforeChat` để nhớ đường về;
-    // thực ra rememberPagerState tự lưu qua xoay màn, còn mở chat / bảng VIỆC chỉ tháo
-    // pager khỏi cây UI chứ không mất trang — đóng lại là đứng đúng chỗ cũ.
+    // thực ra rememberPagerState tự lưu qua xoay màn, còn mở chat chỉ tháo pager khỏi
+    // cây UI chứ không mất trang — đóng lại là đứng đúng chỗ cũ.
     val pagerState = rememberPagerState(pageCount = { QueueMode.entries.size })
     val mode = QueueMode.entries[pagerState.currentPage]
     val pagerScope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     fun goTo(target: QueueMode) {
-        tasksOpen = false   // bảng VIỆC và pager cùng chiếm thân màn
         // Bấm tab = tới thẳng trang, KHÔNG lướt (user 27/9); vuốt tay vẫn đi lần lượt.
         pagerScope.launch { pagerState.scrollToPage(target.ordinal) }
     }
@@ -198,19 +172,12 @@ fun QueueScreen(
     }
     var configOpen by remember { mutableStateOf(false) }
     var setupPromptDismissed by remember { mutableStateOf(false) }
-    // WHY: chi giu ID thay vi object — poller co the cap nhat/xoa task giua luc
-    // dialog mo; resolve lai tu ui.state.tasks moi lan recompose de dialog luon
-    // hien trang thai moi nhat thay vi snapshot dong bang luc mo.
-    var inspectedTaskId by remember { mutableStateOf<Int?>(null) }
-    val inspectedTask = inspectedTaskId?.let { id -> ui.state.tasks.firstOrNull { it.id == id } }
-
     // Back hệ thống bóc từng lớp (xem queueBackAction). Dialog task/CFG là cửa sổ riêng,
     // tự ăn back nên không có cấp ở đây; manifest đã tắt predictive back nên mỗi cử chỉ
     // là đúng một sự kiện — không cần cửa sổ "nuốt cú dội" như trước.
     KohiBackHandler {
-        when (queueBackAction(chatOpen, tasksOpen, mode)) {
+        when (queueBackAction(chatOpen, mode)) {
             QueueBackAction.CloseChat -> onCloseChat()
-            QueueBackAction.CloseTasks -> tasksOpen = false
             QueueBackAction.GoToThreads -> goTo(QueueMode.Threads)
             QueueBackAction.Leave -> onBack()
         }
@@ -226,14 +193,13 @@ fun QueueScreen(
         )
     }
     var prompt by rememberSaveable { mutableStateOf("") }
-    // Đổi phiên chat (A→B): đóng tấm model và bỏ draft của phiên A — trước đây
+    // Đổi phiên chat (A→B): bỏ draft của phiên A — trước đây
     // chữ đang gõ dở theo sang phiên B và bấm SEND là gửi nhầm người nhận. Đóng
-    // chat (pane → null) KHÔNG xoá để draft dùng chung với ô gõ bảng VIỆC.
+    // chat (pane → null) KHÔNG xoá draft.
     var lastChatPane by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(chat.pane) {
         val next = chat.pane
         if (lastChatPane != null && next != null && lastChatPane != next) {
-            ocSheet = false
             prompt = ""
         }
         lastChatPane = next
@@ -270,17 +236,9 @@ fun QueueScreen(
         onDispose { onMachineVisible(false) }
     }
 
-    // Composer da cham vao la GIU focus mai; sheet detail la cua so Dialog
-    // rieng, dong lai thi cua so app lay lai focus va Android tu dung IME cho
-    // o dang focus — "back khoi detail la ban phim doi len" (user 28/8). Xoa
-    // focus ngay khi mo detail: dong sheet xong khong con o nao doi keyboard.
-    val focusManager = LocalFocusManager.current
     // "Type something" trên thẻ NEEDS YOU: gửi số xong nhảy vào ô gõ, bàn phím lên luôn.
     val composerFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(inspectedTaskId) {
-        if (inspectedTaskId != null) focusManager.clearFocus()
-    }
     var selectedPane by remember(initialPane) { mutableStateOf(initialPane) }
     val agents = ui.state.agents
     // Mặc định TẤT CẢ — dòng thời gian luôn của cả chuồng; đây chỉ là ĐÍCH cho ô gõ,
@@ -294,25 +252,15 @@ fun QueueScreen(
     // Dọn "response thừa" (user duyệt 17/9): một lượt assistant nhiều đoạn về BỌT một
     // bubble, think ẩn. Tính ở đây để dòng đếm, danh sách và chip dùng chung một nguồn.
     val chatMessages = remember(chat.messages) { collapseAssistantTurns(chat.messages) }
-    // (17/9 revert) chatChipTasks + hàng chip ⏳ đã gỡ — pending chỉ còn trong bảng VIỆC.
-    // WHY: qq chi giu 3 task DONE gan nhat trong view de list khong phinh vo
-    // han theo thoi gian; muon xoa han thi dung CLR DONE (no moi don state).
-    // Active dat truoc doneTail de thu tu doc chay tu viec pending sang viec
-    // vua xong, giong hang doi that. Bang VIEC luon hien toan chuong: bo loc theo
-    // pane khi xoa rail chip (user 17/9) — rail tung lam ca viec loc lan chon dich.
-    val visibleTasks = remember(ui.state.tasks) {
-        val active = ui.state.tasks.filterNot { it.isCompleted }
-        val doneTail = ui.state.tasks.filter { it.isCompleted }.takeLast(3)
-        active + doneTail
+    // Việc đang chờ của đúng pane này: hiện ngay trong thread như bubble của anh,
+    // thay cho bảng TASKS riêng. Khi task được gửi, nó rời danh sách này và
+    // transcript thật tiếp quản.
+    val chatQueuedTasks = remember(ui.state.tasks, chat.pane) {
+        val pane = chat.pane ?: ""
+        ui.state.tasks.filter {
+            it.target == pane && (it.isQueuedInChat || it.isFailed)
+        }
     }
-    val isAdding = QueueOperationKey.ADD in ui.busyOps
-
-    fun copyPrompt(task: QueueTask) {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("Queue prompt", task.text))
-        onShowFeedback("Prompt #${task.id} copied", QueueFeedbackTone.Info)
-    }
-
     LaunchedEffect(ui.feedback?.id) {
         ui.feedback?.let { feedback ->
             delay(FEEDBACK_TTL_MS)
@@ -406,8 +354,7 @@ fun QueueScreen(
                     })
                 }
                 // PAUSE/RESUME bỏ khỏi band (user chốt 17/9): không ai dùng, mà chip
-                // nằm ngay cạnh [TASKS] làm band chật. Trạng thái PAUSED vẫn hiện ở
-                // status nếu hàng đợi bị tạm dừng từ chỗ khác (qq).
+                // nằm ngay cạnh band làm band chật. Trạng thái PAUSED vẫn hiện ở status.
                 if (!chatOpen) ui.state.globalActions
                     .firstOrNull { it.op != "pause" && it.op != "resume" }?.let { action ->
                     val busy = action.operationKey(null) in ui.busyOps
@@ -418,33 +365,11 @@ fun QueueScreen(
                         onClick = { onAction(action, null) },
                     )
                 }
-                // Chu cai ngan doc duoc hon icon rieng le (↻/⚙ truoc day khong
-                // ai giai thich duoc ma van giu dung do rong terminal).
-                // [TASKS] giữ đường vào bảng hàng đợi cũ (UI G1 chỉ còn feed + hội thoại).
-                if (!chatOpen) {
-                    ChuButton(
-                        onClick = { tasksOpen = !tasksOpen },
-                        variant = ChuButtonVariant.Ghost,
-                        bracketed = false,
-                        borderColor = if (tasksOpen) colors.accent else colors.border,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        minHeight = 24.dp,
-                    ) {
-                        ChuText(
-                            // Bỏ số việc (user chốt 17/9 — số nhảy liên tục mà không
-                            // giúp quyết định gì); nhãn trần giữ band tĩnh.
-                            "[TASKS]",
-                            style = ChuTypography.current.labelSmall,
-                            color = if (tasksOpen) colors.accent else colors.textPrimary,
-                        )
-                    }
-                }
                 if (!chatOpen) KohiCompactAction(label = "SYNC", onClick = onRefresh)
                 if (!chatOpen) KohiCompactAction(label = "CFG", onClick = { configOpen = true })
             }
 
-            // Dải máy (hàng liếc) + ô gõ — dùng chung cho chat lẫn bảng VIỆC; trong
-            // nhánh wide-rail (2B) nó nằm trong CỘT PHẢI nên tách lambda khỏi chỗ gọi.
+            // Chat là surface duy nhất có composer; queue task đã nằm trong transcript.
             val queueBottomBar: @Composable () -> Unit = {
                 Column(Modifier.navigationBarsPadding()) {
                 MachineStrip(machine, preview = true, cells = stripCells)
@@ -452,57 +377,37 @@ fun QueueScreen(
                     modifier = Modifier.onSizeChanged { composerHeightPx = it.height },
                     value = prompt,
                     onValueChange = { prompt = it },
-                    agent = if (chatOpen) chatAgent else selectedAgent,
-                    sending = if (chatOpen) chat.sending else isAdding,
+                    agent = chatAgent,
+                    sending = chat.sending,
                     focusRequester = composerFocus,
-                    placeholder = when {
-                        // 1B: tên phiên sạch (bỏ "OC |") — hết cụt "dự á…".
-                        chatOpen -> "Reply to ${cleanSessionName(chat.name)}…"
-                        selectedAgent != null -> "Queue / reply to ${cleanSessionName(selectedAgent.name)}…"
-                        else -> "Pick a session first…"
-                    },
-                    sendLabel = if (chatOpen) "[SEND ↵]" else "[SEND]",
-                    // 3B (duyệt preview 16/10): màn CHAT bỏ "@agent" — đang ở trong phòng
-                    // của chính phiên đó, placeholder đã nói rõ người nhận; chip ◆ model
-                    // dời lên cuối hàng meta. Bảng VIỆC giữ @agent (đích gửi cần thấy).
-                    showAgentMention = !chatOpen,
-                    // ⊕ giữa ô gõ và [GỬI], cùng màu với nút gửi lúc rảnh (user 16/9: "màu đồng nhất").
-                    trailing = if (!chatOpen) null else {
-                        {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    placeholder = "Reply to ${cleanSessionName(chat.name)}…",
+                    sendLabel = "[SEND ↵]",
+                    showAgentMention = false,
+                    trailing = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            ChuButton(
+                                onClick = { if (!chat.uploading) attachLauncher.launch("*/*") },
+                                enabled = !chat.uploading,
+                                variant = ChuButtonVariant.Ghost,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 5.dp),
+                                minHeight = 34.dp,
                             ) {
-                                ChuButton(
-                                    onClick = { if (!chat.uploading) attachLauncher.launch("*/*") },
-                                    enabled = !chat.uploading,
-                                    variant = ChuButtonVariant.Ghost,
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 5.dp),
-                                    minHeight = 34.dp,
-                                ) {
-                                    ChuText(
-                                        if (chat.uploading) "…" else "⊕",
-                                        style = ChuTypography.current.label.copy(fontWeight = FontWeight.Bold),
-                                        color = if (chat.uploading) colors.disabledText else colors.textMuted,
-                                    )
-                                }
+                                ChuText(
+                                    if (chat.uploading) "…" else "⊕",
+                                    style = ChuTypography.current.label.copy(fontWeight = FontWeight.Bold),
+                                    color = if (chat.uploading) colors.disabledText else colors.textMuted,
+                                )
                             }
                         }
                     },
                     onSend = {
                         val text = prompt.trim()
                         if (text.isEmpty()) return@QueueComposer
-                        when {
-                            chatOpen -> {
-                                onSendChat(text)
-                                prompt = ""
-                            }
-                            // Bảng VIỆC: xếp task như cũ, nhắm agent đang chọn.
-                            tasksOpen -> selectedAgent?.let {
-                                onAdd(text, it.pane, null)
-                                prompt = ""
-                            }
-                        }
+                        onSendChat(text)
+                        prompt = ""
                     },
                 )
                 }
@@ -516,19 +421,6 @@ fun QueueScreen(
                 // 2B (duyệt preview 16/10): rail chỉ khi có ≥2 phiên — 1 phiên thì cột
                 // 172dp (mở) / hàng tab (gập) chỉ lặp lại thông tin đã có ở band + meta.
                 val railVisible = agents.size > 1
-                // 3B: chip ◆ model dời từ ô gõ lên CUỐI HÀNG META — ô gõ màn gập hết bị
-                // bóp. BubbleShell cũng truyền chip qua slot này (18/10) — trước đó nó
-                // còn nhét chip vào composer, đúng lỗi ô gõ bị bóp.
-                val modelChipSlot: (@Composable () -> Unit)? = if (AgentKind.of(chatAgent?.agent) == AgentKind.OPENCODE) {
-                    {
-                        OcModelChip(
-                            picker = ocPicker,
-                            onClick = { ocSheet = true; onLoadOcModels() },
-                            // Đừng để tên model dài bóp hàng meta (working · age · cwd).
-                            modifier = Modifier.widthIn(max = 180.dp),
-                        )
-                    }
-                } else null
                 if (wide && railVisible) {
                     // RỘNG + ≥2 phiên: rail dọc TRÁI chạy THẲNG XUỐNG ĐÁY (vạch hairline
                     // mép phải), cột phải chứa chat + dải máy + ô gõ — machine/composer
@@ -557,6 +449,8 @@ fun QueueScreen(
                                 chat = chat,
                                 chatAgent = chatAgent,
                                 chatMessages = chatMessages,
+                                queuedTasks = chatQueuedTasks,
+                                onTaskAction = onAction,
                                 chatFontSizeSp = chatFontSizeSp,
                                 chatListState = chatListState,
                                 onLoadOlder = onLoadOlderChat,
@@ -565,7 +459,6 @@ fun QueueScreen(
                                 onRetry = onRefreshChat,
                                 composerFocus = composerFocus,
                                 keyboard = keyboard,
-                                modelChip = modelChipSlot,
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                             )
                             queueBottomBar()
@@ -578,6 +471,8 @@ fun QueueScreen(
                         chat = chat,
                         chatAgent = chatAgent,
                         chatMessages = chatMessages,
+                        queuedTasks = chatQueuedTasks,
+                        onTaskAction = onAction,
                         chatFontSizeSp = chatFontSizeSp,
                         chatListState = chatListState,
                         onLoadOlder = onLoadOlderChat,
@@ -586,7 +481,6 @@ fun QueueScreen(
                         onRetry = onRefreshChat,
                         composerFocus = composerFocus,
                         keyboard = keyboard,
-                        modelChip = modelChipSlot,
                         modifier = Modifier.fillMaxWidth().weight(1f),
                     )
                     if (railVisible) {
@@ -616,93 +510,9 @@ fun QueueScreen(
             QueueModeSwitch(
                 mode = mode,
                 threadsCount = agents.size,
-                // Đổi chế độ thì đóng bảng VIỆC: hai thứ cùng chiếm thân màn.
                 onSelect = { picked -> goTo(picked) },
             )
 
-            // Bảng VIỆC (lớp cũ): luôn là toàn chuồng — bỏ lọc theo chip khi xoá rail
-            // (user 17/9); header chỉ còn số việc.
-            if (tasksOpen) {
-                KohiSectionBand(
-                    label = "ALL TASKS",
-                    meta = "${visibleTasks.size} TASKS",
-                    accent = colors.accent,
-                )
-            }
-
-            if (tasksOpen) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        // Bảng VIỆC mở thì vuốt ngang cũng đổi mode (đóng bảng)
-                        .pointerInput(Unit) {
-                            var acc = 0f
-                            val threshold = 90.dp.toPx()
-                            detectHorizontalDragGestures(
-                                onDragStart = { acc = 0f },
-                                onDragEnd = {
-                                    val next = when {
-                                        acc <= -threshold -> QueueMode.entries.getOrElse(mode.ordinal + 1) { mode }
-                                        acc >= threshold -> QueueMode.entries.getOrElse(mode.ordinal - 1) { mode }
-                                        else -> null
-                                    }
-                                    // goTo luôn đóng bảng VIỆC — quét ở mép trang
-                                    // (đã là trang ngoài) thì vẫn đóng bảng được.
-                                    if (next != null) goTo(next)
-                                },
-                            ) { _, dx -> acc += dx }
-                        },
-                ) {
-                    when {
-                        visibleTasks.isEmpty() && ui.everLoaded -> EmptyQueueInspector(
-                            agent = null,
-                            scopeLabel = "ALL AGENTS",
-                            allTasks = ui.state.tasks,
-                            pane = ALL_AGENTS,
-                        )
-                        !ui.everLoaded && ui.loading -> Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            ChuText(
-                                "LOADING QUEUE…",
-                                style = ChuTypography.current.label,
-                                color = colors.textMuted,
-                            )
-                        }
-                        // Lan quet dau chua thanh con + loi mang: day nguoi ve hanh
-                        // dong dung (kiem tra QSRV, pull CFG de retry) chu khong de
-                        // roi vao danh sach gia hay spinner vo han.
-                        !ui.everLoaded && ui.error != null -> Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            ChuText(
-                                "▌ OFFLINE — CHECK QSRV · PULL CFG TO RETRY",
-                                style = ChuTypography.current.labelSmall,
-                                color = colors.textMuted,
-                            )
-                        }
-                        else -> LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 6.dp),
-                        ) {
-                            items(visibleTasks, key = QueueTask::id) { task ->
-                                QueueTaskRow(
-                                    task = task,
-                                    selected = false,
-                                    showTarget = true,
-                                    // Tap = mo thang sheet detail co scrim (user chot
-                                    // 27/8, dong bo voi dashboard) — buoc chon-roi-
-                                    // INSPECT trung gian da bo.
-                                    onClick = { inspectedTaskId = task.id },
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
                 // HorizontalPager: vuốt trái/phải siêu mượt giữa HỘI THOẠI ↔ FILES (đồng bộ Dashboard)
                 // Không compose sẵn trang kề (mặc định 0): trang được compose ngay khi bắt đầu
                 // kéo nên vẫn mượt, mà không phải recompose cả hai danh sách mỗi lần state đổi.
@@ -747,43 +557,13 @@ fun QueueScreen(
                     }
                 }
             }
-            }
 
-            // (17/9 revert) Hàng chip ⏳ sát ô gõ đã GỠ — "như cũ" ở đây là KHÔNG có
-            // hàng chip nào (pending chỉ còn trong bảng VIỆC); hai dòng cuối transcript
-            // cũng không quay lại. Việc của pane này vẫn mở được qua [TASKS].
-
-            // Ô gõ CHỈ hiện khi cần gõ (user 25/9: "ở conversation thì không hiện
-            // thanh chat"): mở HỘI THOẠI (reply trong thread) hoặc bảng VIỆC (xếp
-            // task). Ba tab CONVERSATIONS / FILES / MACHINE là bề mặt xem — không ô gõ.
-            // Nhánh wide-rail (2B) đã gọi queueBottomBar trong CỘT PHẢI — bỏ ở đây
+            // Ô gõ chỉ hiện trong HỘI THOẠI. Queue task đang chờ nằm ngay trong
+            // transcript; CONVERSATIONS / FILES / MACHINE là bề mặt xem.
+            // Nhánh wide-rail đã gọi queueBottomBar trong cột phải — bỏ ở đây
             // khỏi nhân đôi dải máy + ô gõ.
-            if ((chatOpen || tasksOpen) && !(chatOpen && wide && agents.size > 1)) {
+            if (chatOpen && !(chatOpen && wide && agents.size > 1)) {
                 queueBottomBar()
-            }
-        }
-
-        inspectedTask?.let { task ->
-            TaskDetailDialog(
-                task = task,
-                onDismiss = { inspectedTaskId = null },
-                onCopy = { copyPrompt(task) },
-                onAction = { action ->
-                    onAction(action, task.id)
-                    inspectedTaskId = null
-                },
-            )
-        }
-
-        // Picker model opencode (15/10): tấm đáy, giữ mở sau khi chọn để đổi variant tiếp.
-        if (ocSheet && chatOpen) {
-            com.jossephus.chuchu.ui.components.KohiBottomSheet(onDismiss = { ocSheet = false }) {
-                OcModelSheet(
-                    state = ocPicker,
-                    agentName = cleanSessionName(chatAgent?.name ?: chat.name),
-                    onReload = onLoadOcModels,
-                    onPick = { p, id, v -> onSwitchOcModel(p, id, v) },
-                )
             }
         }
 
@@ -865,6 +645,8 @@ internal fun ChatThreadView(
     chat: ChatUiState,
     chatAgent: QueueAgent?,
     chatMessages: List<ChatMessage>,
+    queuedTasks: List<QueueTask> = emptyList(),
+    onTaskAction: (QueueAction, Int) -> Unit = { _, _ -> },
     chatFontSizeSp: Float,
     chatListState: LazyListState,
     onLoadOlder: () -> Unit,
@@ -873,20 +655,19 @@ internal fun ChatThreadView(
     onRetry: () -> Unit = {},
     composerFocus: FocusRequester,
     keyboard: SoftwareKeyboardController?,
-    /** 3B (duyệt preview 16/10): chip ◆ model đứng CUỐI hàng meta (bên phải) thay vì
-     *  trong ô gõ — màn gập hết bị bóp. null = không chip (agent không phải opencode). */
-    modelChip: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
     // Tuổi chat phải nhích theo đồng hồ, không đóng băng ở lúc compose.
     val now by rememberTicking(30_000L)
     Column(modifier = modifier) {
-        ChatMetaRow(chat, chatAgent, now, modelChip)
+        ChatMetaRow(chat, chatAgent, now)
         QueueChatView(
             chat = chat,
             onLoadOlder = onLoadOlder,
             messages = chatMessages,
+            queuedTasks = queuedTasks,
+            onTaskAction = onTaskAction,
             fontSizeSp = chatFontSizeSp,
             kind = AgentKind.of(chatAgent?.agent),
             listState = chatListState,
@@ -905,15 +686,14 @@ internal fun ChatThreadView(
 }
 
 /**
- * Hàng meta của chat. Cửa sổ hẹp (<380dp, bubble/fold) đẩy chip model xuống
- * dòng riêng để nhãn trạng thái · tuổi · cwd không bị chip nuốt.
+ * Hàng meta của chat: trạng thái · tuổi · cwd. Model picker đã bị bỏ (20/10):
+ * model do profile/agent tự quyết, không đổi trong conversation.
  */
 @Composable
 private fun ChatMetaRow(
     chat: ChatUiState,
     chatAgent: QueueAgent?,
     now: Long,
-    modelChip: (@Composable () -> Unit)?,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
@@ -932,245 +712,35 @@ private fun ChatMetaRow(
             append(" · $shortCwd")
         }
     }
-    BoxWithConstraints(
+    Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        val narrow = maxWidth < 380.dp
-        if (narrow && modelChip != null) {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ChuText(
-                        chatAgent?.let { "${runtimeDot(it)} " } ?: "… ",
-                        style = type.labelSmall,
-                        color = chatAgent?.let { sessionStatusColor(it) } ?: colors.textMuted,
-                    )
-                    ChuText(
-                        meta,
-                        style = type.labelSmall,
-                        color = colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                    horizontalArrangement = Arrangement.End,
-                ) { modelChip() }
-            }
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ChuText(
-                    chatAgent?.let { "${runtimeDot(it)} " } ?: "… ",
-                    style = type.labelSmall,
-                    color = chatAgent?.let { sessionStatusColor(it) } ?: colors.textMuted,
-                )
-                ChuText(
-                    meta,
-                    style = type.labelSmall,
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                modelChip?.invoke()
-            }
-        }
+        ChuText(
+            chatAgent?.let { "${runtimeDot(it)} " } ?: "… ",
+            style = type.labelSmall,
+            color = chatAgent?.let { sessionStatusColor(it) } ?: colors.textMuted,
+        )
+        ChuText(
+            meta,
+            style = type.labelSmall,
+            color = colors.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
 /** Việc cần làm với một cú back khi đang ở màn Queue. */
-internal enum class QueueBackAction { CloseChat, CloseTasks, GoToThreads, Leave }
+internal enum class QueueBackAction { CloseChat, GoToThreads, Leave }
 /**
  * Luật back của màn Queue, tách khỏi Compose để test được. Bóc lớp từ trên xuống:
- * chat toàn màn → bảng VIỆC → trang FILES/MACHINE lùi về HỘI THOẠI → ở gốc mới
- * nhường cho nav (thu app / popBackStack, tuỳ nơi gọi). Dialog là cửa sổ riêng,
- * tự xử lý back nên không nằm trong luật này.
+ * chat toàn màn → trang FILES/MACHINE lùi về HỘI THOẠI → ở gốc mới nhường cho nav.
+ * Dialog là cửa sổ riêng, tự xử lý back nên không nằm trong luật này.
  */
-internal fun queueBackAction(chatOpen: Boolean, tasksOpen: Boolean, mode: QueueMode): QueueBackAction = when {
+internal fun queueBackAction(chatOpen: Boolean, mode: QueueMode): QueueBackAction = when {
     chatOpen -> QueueBackAction.CloseChat
-    tasksOpen -> QueueBackAction.CloseTasks
     mode != QueueMode.Threads -> QueueBackAction.GoToThreads
     else -> QueueBackAction.Leave
-}
-
-/**
- * Chip ◆ model opencode (15/10) — dùng chung màn CHAT đầy đủ và bubble shell.
- * Nhãn: model đang dùng (id + #variant), chưa nạp xong thì "◆ …" / "◆ model".
- */
-@Composable
-internal fun OcModelChip(
-    picker: QueueViewModel.OcPickerState?,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = ChuColors.current
-    val cur = picker?.session?.model
-    val label = when {
-        cur != null -> {
-            // Tên hiển thị từ catalog thay vì cắt 14 ký tự id (mọi model
-            // claude-sonnet… đều thành "claude-sonnet-"). Variant đứng trước
-            // để chip hẹp không nuốt mất #max.
-            val display = picker?.models
-                ?.firstOrNull { it.id == cur.id && it.providerID == cur.providerID }
-                ?.name
-                ?.takeIf { it.isNotBlank() }
-                ?: cur.id
-            val variant = cur.variant?.takeIf { it.isNotBlank() }?.let { "#$it " } ?: ""
-            "◆ $variant$display"
-        }
-        picker?.loading == true -> "◆ …"
-        else -> "◆ model"
-    }
-    ChuButton(
-        onClick = onClick,
-        modifier = modifier,
-        variant = ChuButtonVariant.Ghost,
-        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 5.dp),
-        minHeight = 34.dp,
-    ) {
-        ChuText(
-            label,
-            style = ChuTypography.current.labelSmall,
-            color = colors.textMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-/**
- * Tấm chọn model opencode (15/10). Một màn, không điều hướng: mỗi model một hàng; model
- * có variant thì hiện hàng chip variant ngay dưới — chạm chip là đổi luôn (tấm giữ mở để
- * chỉnh tiếp). Model/variant đang dùng tô accent. Đổi model chỉ ăn với pane opencode 2.
- */
-@Composable
-internal fun OcModelSheet(
-    state: QueueViewModel.OcPickerState?,
-    agentName: String,
-    onReload: () -> Unit,
-    onPick: (providerID: String, id: String, variant: String?) -> Unit,
-) {
-    val colors = ChuColors.current
-    val type = ChuTypography.current
-    val cur = state?.session?.model
-    var query by rememberSaveable { mutableStateOf("") }
-    Column(
-        // 88% chiều cao cửa sổ: trước đây max 480dp làm tấm cao hơn màn hình
-        // split/freeform thấp, header + model đầu bị đẩy ra ngoài.
-        modifier = Modifier.fillMaxWidth().fillMaxHeight(0.88f),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        // Header dùng nguyên ngữ pháp section của app (▌ LABEL · meta + token hành
-        // động) — hết khối "MODEL · …" + ⟳ riêng lẻ không giống ai.
-        KohiSectionBand(
-            label = "MODEL",
-            meta = cleanSessionName(agentName),
-            trailing = {
-                KohiCompactAction(label = "SYNC", onClick = onReload)
-            },
-        )
-        ChuTextField(
-            value = query,
-            onValueChange = { query = it },
-            label = "SEARCH",
-            placeholder = "filter model / provider…",
-            singleLine = true,
-            showLabel = false,
-            autoFocus = false,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        when {
-            state?.error != null ->
-                ChuText(state.error, style = type.bodySmall, color = colors.error)
-            state?.loading == true && state.models.isEmpty() ->
-                ChuText("loading models…", style = type.bodySmall, color = colors.textMuted)
-            state?.models.isNullOrEmpty() ->
-                ChuText("no models", style = type.bodySmall, color = colors.textMuted)
-            else -> {
-                val models = remember(state.models, query) {
-                    val q = query.trim()
-                    if (q.isBlank()) state.models
-                    else state.models.filter {
-                        it.name.contains(q, true) || it.id.contains(q, true) ||
-                            it.providerID.contains(q, true)
-                    }
-                }
-                if (models.isEmpty()) {
-                    ChuText("no matching models", style = type.bodySmall, color = colors.textMuted)
-                } else {
-                // 16/10 (user: "list model sao toàn của b.ai vậy"): catalog ~95 model
-                // từ ~3 provider xếp dọc 95 hàng như nhau thì không đọc ra cấu trúc —
-                // header nhóm khi ĐỔI provider (qsrv xếp provider đang dùng lên đầu).
-                val headerFlags = remember(models) {
-                    val seen = HashSet<String>()
-                    BooleanArray(models.size).also { flags ->
-                        models.forEachIndexed { i, m -> flags[i] = seen.add(m.providerID) }
-                    }
-                }
-                val providerCount = remember(models) {
-                    HashMap<String, Int>().also { c ->
-                        models.forEach { c[it.providerID] = (c[it.providerID] ?: 0) + 1 }
-                    }
-                }
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    itemsIndexed(models, key = { _, m -> m.providerID + "/" + m.id }) { i, m ->
-                        if (headerFlags[i]) {
-                            ChuText(
-                                "${m.providerID.uppercase()} · ${providerCount[m.providerID]}",
-                                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = colors.textMuted,
-                                modifier = Modifier.padding(start = 2.dp, top = 8.dp, bottom = 3.dp),
-                            )
-                        }
-                        val isCur = cur != null && cur.providerID == m.providerID && cur.id == m.id
-                        // Hàng model dùng nguyên khuôn chọn của app (KohiSelectableRow —
-                        // như hàng POS/watch): surface + viền tone + rail 3dp khi đang
-                        // dùng; variant là nhãn bracket [MAX] cùng ngữ pháp [SEND].
-                        KohiSelectableRow(
-                            selected = isCur,
-                            tone = colors.accent,
-                            onClick = { onPick(m.providerID, m.id, if (isCur) cur?.variant else null) },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                ChuText(
-                                    m.name,
-                                    style = type.label.copy(
-                                        fontWeight = if (isCur) FontWeight.Bold else FontWeight.Normal,
-                                    ),
-                                    color = if (isCur) colors.accent else colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (m.variants.isNotEmpty()) {
-                                    Row(
-                                        modifier = Modifier
-                                            .padding(top = 2.dp)
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        m.variants.forEach { v ->
-                                            val vCur = isCur && cur?.variant == v
-                                            ChuText(
-                                                "[${v.uppercase()}]",
-                                                style = type.labelSmall.copy(
-                                                    fontWeight = if (vCur) FontWeight.Bold else FontWeight.Normal,
-                                                ),
-                                                color = if (vCur) colors.accent else colors.textSecondary,
-                                                modifier = Modifier
-                                                    .clickable { onPick(m.providerID, m.id, v) }
-                                                    .padding(vertical = 6.dp, horizontal = 2.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                }
-            }
-        }
-    }
 }

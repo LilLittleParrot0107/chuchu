@@ -69,6 +69,10 @@ internal val QueueTask.isRunning: Boolean
 internal val QueueTask.isFailed: Boolean
     get() = state.equals("failed", ignoreCase = true)
 
+/** Task còn nằm trong hàng đợi, chưa được gõ vào agent — hiện như bubble trong chat. */
+internal val QueueTask.isQueuedInChat: Boolean
+    get() = state.equals("pending", ignoreCase = true) || state.equals("unknown", ignoreCase = true)
+
 internal fun QueueAction.operationKey(taskId: Int?): String = "$op:${taskId ?: "-"}"
 
 internal object QueueOperationKey {

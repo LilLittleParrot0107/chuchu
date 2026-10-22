@@ -141,6 +141,16 @@ class QueueModelsTest {
         assertTrue(tasks[1].isRunning)
         assertEquals(false, tasks[2].isCompleted)
         assertEquals(false, tasks[2].isRunning)
+        assertTrue(tasks[2].isQueuedInChat)
+    }
+
+    @Test
+    fun `failed task stays visible in chat`() {
+        val task = QueueState.parse(
+            """{"tasks":[{"id":1,"state":"failed"}]}""",
+        ).tasks.single()
+        assertTrue(task.isFailed)
+        assertEquals(false, task.isQueuedInChat)
     }
 
     @Test

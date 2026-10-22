@@ -356,10 +356,6 @@ class QueueViewModel(
             blockedJob?.cancel(); blockedJob = null
             // Vô hiệu trả lời đang bay của pane cũ (singleflight).
             chatRefreshSeq.incrementAndGet()
-            // Model picker thuộc pane cũ — bỏ đi kẻo chip/sheet hiện model của
-            // phiên trước trong lúc nạp pane mới (và chặn response cũ ghi đè).
-            _ocPicker.value = null
-            ocModelsSeq.incrementAndGet()
             val cached = chatSnapshots.forPane(pane)
             val agent = _ui.value.state.agents.firstOrNull { it.pane == pane }
             val name = agent?.name?.takeIf { it.isNotBlank() }
@@ -374,10 +370,6 @@ class QueueViewModel(
         // Mở lại đúng pane đang xem: giữ nguyên tin, chỉ đảm bảo poll chạy.
         syncChatPolling()
         syncBlockedPolling()
-        // Pane opencode: nạp model hiện tại cho chip ◆ (nền, im lặng — lỗi để picker lo).
-        if (AgentKind.of(_ui.value.state.agents.firstOrNull { it.pane == pane }?.agent) == AgentKind.OPENCODE) {
-            loadOcModels()
-        }
     }
 
     /** Đóng màn chat nhưng GIỮ snapshot — mở lại hiện ngay, offline vẫn đọc được. */
@@ -387,83 +379,6 @@ class QueueViewModel(
         blockedJob?.cancel(); blockedJob = null
         chatRefreshSeq.incrementAndGet()
         _chat.value = ChatUiState()
-        _ocPicker.value = null
-    }
-
-    // ── Model opencode — picker trong màn CHAT (15/10) ────────────────────────
-    // Chỉ pane agent=opencode mới có (qsrv map pane→session rồi gọi API opencode 2).
-    data class OcPickerState(
-        val loading: Boolean = false,
-        val session: QueueClient.OcSession? = null,
-        val models: List<QueueClient.OcModel> = emptyList(),
-        val error: String? = null,
-    )
-
-    private val _ocPicker = MutableStateFlow<OcPickerState?>(null)
-    val ocPicker: StateFlow<OcPickerState?> = _ocPicker.asStateFlow()
-
-    /**
-     * Generation cho request model: đổi pane / gọi lại là tăng, response cũ
-     * không được ghi đè state của pane mới (trước đây chỉ cần mạng chậm là
-     * sheet của phiên B hiện model phiên A).
-     */
-    private val ocModelsSeq = java.util.concurrent.atomic.AtomicInteger()
-
-    /** Nạp/refresh danh sách model cho pane đang chat (mở picker hoặc mới vào chat). */
-    fun loadOcModels() {
-        val pane = _chat.value.pane ?: return
-        val seq = ocModelsSeq.incrementAndGet()
-        _ocPicker.value = (_ocPicker.value ?: OcPickerState()).copy(loading = true, error = null)
-        viewModelScope.launch(Dispatchers.IO) {
-            val c = client()
-            if (c == null) {
-                if (ocModelsSeq.get() == seq && _chat.value.pane == pane) {
-                    _ocPicker.value = OcPickerState(error = "No Queue URL in Settings")
-                }
-                return@launch
-            }
-            val r = c.ocModels(pane)
-            persistAuthRecovery(c)
-            // Pane đã đổi (hoặc có lần nạp mới hơn) — bỏ response này.
-            if (ocModelsSeq.get() != seq || _chat.value.pane != pane) return@launch
-            _ocPicker.value = when (r) {
-                is QueueClient.OcModelsFetch.Ok -> OcPickerState(session = r.session, models = r.models)
-                is QueueClient.OcModelsFetch.Failed -> OcPickerState(error = r.message)
-            }
-        }
-    }
-
-    fun dismissOcPicker() {
-        _ocPicker.value = null
-    }
-
-    fun switchOcModel(providerID: String, id: String, variant: String?) {
-        val pane = _chat.value.pane ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val c = client() ?: return@launch
-            when (val r = c.ocSwitchModel(pane, providerID, id, variant)) {
-                is QueueClient.Act.Ok -> {
-                    // Cập nhật tại chỗ để chip đổi ngay, khỏi chờ vòng poll kế.
-                    // Chỉ khi vẫn đang mở đúng pane — đổi pane trong lúc chờ thì
-                    // state picker đã thuộc phiên khác, không được ghi model cũ vào.
-                    if (_chat.value.pane == pane) {
-                        _ocPicker.update { st ->
-                            st?.copy(session = st.session?.copy(model = QueueClient.OcModelRef(providerID, id, variant)))
-                        }
-                    }
-                    postFeedback(
-                        "model → $id${variant?.takeIf { it.isNotBlank() }?.let { "#$it" } ?: ""}",
-                        "Model switched",
-                        QueueFeedbackTone.Success,
-                    )
-                }
-                is QueueClient.Act.Conflict ->
-                    postFeedback("State changed — try again", "Model switch conflict", QueueFeedbackTone.Warning)
-                is QueueClient.Act.Failed ->
-                    postFeedback(r.message, "Model switch failed", QueueFeedbackTone.Error)
-            }
-            persistAuthRecovery(c)
-        }
     }
 
     private fun syncChatPolling() {
@@ -696,9 +611,9 @@ class QueueViewModel(
                 input.use { InboxUploader("${portal.removeSuffix("/home")}/home/inbox").put(name, it, length) }
             }
             return when (result) {
-                InboxUploader.Result.Ok -> {
-                    postFeedback("", "Uploaded $name", QueueFeedbackTone.Success)
-                    "$home/inbox/$name"
+                is InboxUploader.Result.Ok -> {
+                    postFeedback("", "Uploaded ${result.name}", QueueFeedbackTone.Success)
+                    "$home/inbox/${result.name}"
                 }
                 is InboxUploader.Result.Failed -> { postFeedback(result.message, "Upload failed", QueueFeedbackTone.Error); null }
             }
@@ -1132,8 +1047,6 @@ class QueueViewModel(
         blockedJob?.cancel(); blockedJob = null
         chatSnapshots.clear()
         _chat.value = ChatUiState()
-        _ocPicker.value = null
-        ocModelsSeq.incrementAndGet()
         _chatSeen.value = emptyMap()
         settings.clearChatSeenRevs()
         // Summary ambient phải reset cùng state: nếu không, pill/FAB vẫn hiển thị
