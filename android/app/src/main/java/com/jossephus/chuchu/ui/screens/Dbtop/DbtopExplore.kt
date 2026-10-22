@@ -160,14 +160,19 @@ private fun ProjectCard(
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    Box(
+    // 22/10 (user: "bỏ kiểu bo cong, m không thấy style UI hiện tại à?"): app này
+    // KHÔNG bo góc — ChuCard dùng RectangleShape + viền border. Dùng lại chính
+    // ChuCard thay vì tự vẽ nền, để thẻ project khớp summary card và mọi card khác
+    // (kể cả gradient nửa trên/nửa dưới khi LocalDashboardRefined bật).
+    ChuCard(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.surface, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(start = 11.dp, end = 11.dp, top = 11.dp, bottom = 10.dp),
+            .clickable(onClick = onClick),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            modifier = Modifier.padding(start = 11.dp, end = 11.dp, top = 11.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Row(verticalAlignment = Alignment.Top) {
                 RemoteLogo(url = row.img, fallback = "◆", tint = colors.accent, size = 24.dp)
                 Spacer(Modifier.width(8.dp))
