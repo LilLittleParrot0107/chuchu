@@ -436,6 +436,10 @@ private fun BubbleMoneyPane(modifier: Modifier = Modifier) {
 
     Column(modifier.padding(horizontal = 12.dp)) {
         Spacer(Modifier.height(6.dp))
+        // 22/10 (user: "form đã đẹp, chỉ thừa chú thích — xoá càng nhiều càng tốt"):
+        // caption xuống DƯỚI số, ngắn còn "PER DAY". Bỏ hẳn câu "ước theo vị thế
+        // đang gửi" — nó giải thích cách tính cho chính người viết ra nó, và
+        // không ai cần đọc để hiểu con số. Màu xanh cũng đã nói là tăng.
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             ChuText(
                 perDay?.let { (if (it >= 0) "+" else "") + formatMoney(it, ui.moneyDisplay, vnd) } ?: "—",
@@ -449,18 +453,22 @@ private fun BubbleMoneyPane(modifier: Modifier = Modifier) {
                 maxLines = 1,
             )
             ChuText(
-                "MỖI NGÀY · ước theo vị thế đang gửi",
-                style = type.labelSmall,
+                "PER DAY",
+                style = type.labelSmall.copy(letterSpacing = 0.9.sp),
                 color = colors.textMuted,
             )
         }
         Spacer(Modifier.height(6.dp))
         Hairline()
         val dayPoint = today ?: lastDay
+        // Nhãn chỉ còn đúng từ cần đọc: TODAY/MONTH. "(đo 6h)" là chi tiết vận
+        // hành, "· đã kiếm" thừa vì đã có dấu +. Riêng ngày CŨ (không phải hôm
+        // nay) thì vẫn phải nói rõ nó cũ — giữ "LAST · <ngày>" để không nhầm là
+        // số hôm nay, đây là thông tin chứ không phải chú thích.
         val dayLabel = when {
-            today != null -> "HÔM NAY (đo ${(today.coverageDays * 24).roundToInt()}h)"
-            lastDay != null -> "NGÀY ${lastDay.date.substring(5)} (đo ${(lastDay.coverageDays * 24).roundToInt()}h)"
-            else -> "HÔM NAY"
+            today != null -> "TODAY"
+            lastDay != null -> "LAST · ${lastDay.date.substring(5)}"
+            else -> "TODAY"
         }
         MiniRow(
             dayLabel,
@@ -469,7 +477,7 @@ private fun BubbleMoneyPane(modifier: Modifier = Modifier) {
         )
         state.mtd?.let { mtd ->
             MiniRow(
-                "THÁNG ${mtd.month.takeLast(2)} · đã kiếm",
+                "MONTH",
                 (if (mtd.usd >= 0) "+" else "") + formatMoney(mtd.usd, ui.moneyDisplay, vnd),
                 colors.success,
             )
@@ -477,19 +485,17 @@ private fun BubbleMoneyPane(modifier: Modifier = Modifier) {
         MiniRow("NET WORTH", formatMoney(state.netWorth, ui.moneyDisplay, vnd), colors.accent)
         Spacer(Modifier.height(4.dp))
         Hairline()
-        Spacer(Modifier.height(6.dp))
-        ChuText(
-            "WATCH · của anh + GAINERS · cuộn liền",
-            style = type.labelSmall.copy(letterSpacing = 0.6.sp),
-            color = colors.textMuted,
-        )
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(4.dp))
         Box(Modifier.fillMaxWidth().weight(1f)) {
             WatchlistMergedPane(
                 items = items,
                 explorer = ui.explorer,
                 moneyDisplay = ui.moneyDisplay,
                 vndRate = vnd,
+                compact = true,
+                // 22/10 (chốt PA C): gộp thành MỘT danh sách — bỏ nhãn GAINERS và
+                // hairline từng dòng, chỉ còn một vạch làm mốc giữa hai vùng.
+                merged = true,
             )
         }
     }

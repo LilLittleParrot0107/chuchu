@@ -379,6 +379,12 @@ fun KohiSelectableRow(
     // o dong chu (user chot 27/8). null = khong ve gi.
     fillFraction: Float? = null,
     fillColor: Color? = null,
+    /**
+     * Vạch ngăn dưới hàng. false = danh sách GỘP vùng (bubble MONEY, 22/10): vạch
+     * từng dòng ở đó chỉ còn là nhiễu, ranh giới giữa hai vùng do một item riêng
+     * vẽ. Mặc định true để mọi danh sách khác không đổi gì.
+     */
+    divider: Boolean = true,
     content: @Composable RowScope.() -> Unit,
 ) {
     val colors = ChuColors.current
@@ -428,10 +434,12 @@ fun KohiSelectableRow(
             )
         }
     }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(1.dp)
-            .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
-    )
+    if (divider) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
+        )
+    }
 }

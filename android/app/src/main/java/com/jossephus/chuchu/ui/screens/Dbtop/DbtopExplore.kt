@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -298,9 +299,16 @@ internal fun FollowPane(
 
 /**
  * Pane WATCH (5/10, user: "gộp gainer vs token vào làm 1 tab, hiện hết token của mình
- * xong nối xuống gainer luôn"): MỘT LazyColumn — token của mình trước, dải mảnh
- * "GAINERS" làm mốc, rồi tới gainer; cuộn liền một mạch (không lồng LazyColumn).
- * Sheet chi tiết gainer giữ nguyên như pane GAINERS cũ.
+ * xong nối xuống gainer luôn"): MỘT LazyColumn — token của mình trước, rồi tới
+ * gainer; cuộn liền một mạch (không lồng LazyColumn). Sheet chi tiết gainer giữ
+ * nguyên như pane GAINERS cũ.
+ *
+ * [merged] (22/10, chốt PA C): bubble MONEY bật cờ này — bỏ hẳn nhãn "GAINERS"
+ * (logo mũi tên ▲ đã nói gainer là gì, không cần một dòng chữ nữa) và bỏ hairline
+ * từng dòng, chỉ còn MỘT vạch làm mốc giữa token của mình và phần gainer.
+ * Dashboard gọi với merged=false: user chốt "đừng bỏ vạch phân cách giữa các đồng
+ * coin, nó làm việc nhìn khó hơn" — ở đó vạch từng dòng là phụ trợ đọc, không
+ * phải trang trí.
  */
 @Composable
 internal fun WatchlistMergedPane(
@@ -308,6 +316,8 @@ internal fun WatchlistMergedPane(
     explorer: ExplorerState?,
     moneyDisplay: MoneyDisplay = MoneyDisplay.USD,
     vndRate: Double = 0.0,
+    compact: Boolean = false,
+    merged: Boolean = false,
 ) {
     if (items.isEmpty() && explorer == null) {
         DashboardEmpty("NO TOKENS IN WATCHLIST")
@@ -335,30 +345,53 @@ internal fun WatchlistMergedPane(
                 } else {
                     "—"
                 },
+                compact = compact,
+                // Bubble gộp: chữ "hold" không cần nói, số to bên cạnh đã là giá
+                // trị giữ. Dashboard giữ nguyên (ở đó có cả giá và số đang giữ).
+                bareHold = merged,
+                showDivider = !merged,
             )
         }
         if (items.isEmpty()) {
             item(key = "empty-tok") { EmptyPane("NO TOKENS IN WATCHLIST") }
         }
-        item(key = "gain-head") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                ChuText("GAINERS", style = type.labelSmall, color = colors.textMuted)
+        if (!merged) {
+            item(key = "gain-head") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, top = if (compact) 6.dp else 10.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ChuText("GAINERS", style = type.labelSmall, color = colors.textMuted)
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(1.dp)
+                            .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
+                    )
+                }
+            }
+        } else if (gains.isNotEmpty() && items.isNotEmpty()) {
+            // PA C: đúng MỘT vạch giữa hai vùng, làm mốc khi cuộn. Không nhãn chữ.
+            item(key = "gain-sep") {
                 Box(
                     Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
                         .height(1.dp)
                         .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
                 )
             }
         }
         items(gains, key = { "gain:" + (it.asset ?: it.sym) }) { g ->
-            GainRow(gain = g, onClick = { gainSheet = g })
+            GainRow(
+                gain = g,
+                onClick = { gainSheet = g },
+                compact = compact,
+                showDivider = !merged,
+            )
         }
         if (gains.isEmpty()) {
             item(key = "empty-gain") {
@@ -479,21 +512,39 @@ private fun ProjectRow(
 private fun GainRow(
     gain: ExplorerGain,
     onClick: () -> Unit,
+    compact: Boolean = false,
+    /** false = bỏ hairline dưới dòng (bubble gộp: chỉ còn một vạch phân vùng). */
+    showDivider: Boolean = true,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    val line2 = buildString {
-        append("#").append(gain.rank ?: "—")
-        append(" · vol ").append(gain.vol24?.let { DeFiFormatter.formatUsdCompact(it) } ?: "—")
-        gain.volx?.let { append(" · ×").append(String.format(Locale.US, "%.1f", it)) }
+    val line2 = if (compact) {
+        null
+    } else {
+        buildString {
+            append("#").append(gain.rank ?: "—")
+            append(" · vol ").append(gain.vol24?.let { DeFiFormatter.formatUsdCompact(it) } ?: "—")
+            gain.volx?.let { append(" · ×").append(String.format(Locale.US, "%.1f", it)) }
+        }
     }
     KohiSelectableRow(
         selected = false,
         tone = colors.accent,
         onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = if (compact) 4.dp else 6.dp),
+        divider = showDivider,
     ) {
-        RemoteLogo(url = gain.img, fallback = "◆", tint = colors.accent)
+        // Bubble gộp (PA C): logo mũi tên ▲ thay vì icon của token — đây là cách
+        // nói "không phải token của mình" mà không tốn một dòng chữ "GAINERS" nào.
+        if (compact) {
+            // 18dp = size mặc định của RemoteLogo, để cột ticker thẳng hàng với
+            // các dòng token phía trên.
+            Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+                ChuText("▲", style = type.labelSmall, color = colors.textMuted)
+            }
+        } else {
+            RemoteLogo(url = gain.img, fallback = "◆", tint = colors.accent)
+        }
         Spacer(Modifier.width(6.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(
@@ -507,7 +558,8 @@ private fun GainRow(
                     maxLines = 1,
                 )
                 // 6/10 (user): GIỮ tên đầy đủ nhưng cách ticker ra — 4dp sát quá khó đọc.
-                if (gain.name.isNotBlank()) {
+                // Bubble compact: bỏ tên để hàng chỉ còn ticker + giá + %, đỡ chú thích.
+                if (!compact && gain.name.isNotBlank()) {
                     Spacer(Modifier.width(8.dp))
                     ChuText(
                         gain.name,
@@ -519,15 +571,17 @@ private fun GainRow(
                     )
                 }
             }
-            ChuText(
-                line2,
-                style = type.labelSmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontFeatureSettings = "tnum",
-                ),
-                color = colors.textMuted,
-                maxLines = 1,
-            )
+            line2?.let {
+                ChuText(
+                    it,
+                    style = type.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = colors.textMuted,
+                    maxLines = 1,
+                )
+            }
         }
         Spacer(Modifier.width(6.dp))
         Column(horizontalAlignment = Alignment.End) {

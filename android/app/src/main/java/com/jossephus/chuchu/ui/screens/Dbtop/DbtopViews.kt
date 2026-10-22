@@ -81,6 +81,11 @@ internal fun WatchlistTokenRow(
     img: String?,
     hold: String?,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    /** true = in trần số, bỏ chữ "hold" (bubble MONEY: danh sách gộp, không cần nhãn). */
+    bareHold: Boolean = false,
+    /** false = không vẽ vạch dưới hàng (bubble MONEY gộp vùng). */
+    showDivider: Boolean = true,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
@@ -91,8 +96,9 @@ internal fun WatchlistTokenRow(
         selected = false,
         tone = colors.accent,
         onClick = null,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = if (compact) 4.dp else 6.dp),
         modifier = modifier,
+        divider = showDivider,
     ) {
         RemoteLogo(url = img, fallback = "●", tint = colors.accent)
         Spacer(Modifier.width(6.dp))
@@ -107,7 +113,7 @@ internal fun WatchlistTokenRow(
             // hold = null: ẩn hẳn dòng số đang giữ (6/10 user: riêng BTC không hiện).
             hold?.let {
                 ChuText(
-                    "hold $it",
+                    if (bareHold) it else "hold $it",
                     style = type.labelSmall.copy(
                         fontFamily = FontFamily.Monospace,
                         fontFeatureSettings = "tnum",
