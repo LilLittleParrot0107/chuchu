@@ -268,7 +268,23 @@ data class ExplorerProjectRow(
     val summary: String?,
     /** Dossier quá hạn (pipeline ghi status=stale) — số TVL/g7 có thể đã cũ. */
     val stale: Boolean,
+    /**
+     * Nguồn gốc của dòng: `PROJECT` = TVL/7D/tuổi; `ACCOUNT` = account X bên
+     * subtab FOLLOW (không có TVL, ba số là followers/bài đăng/endorsers).
+     * Cùng một khuôn thẻ, khác bộ số — user chốt "gộp tất cả, đổi ba số".
+     */
+    val kind: ProjectRowKind = ProjectRowKind.PROJECT,
+    /** Chỉ ACCOUNT: handle chữ thường, dùng cho URL X khi bấm thẻ. */
+    val handle: String? = null,
+    /** Chỉ ACCOUNT: số dạng chuỗi như pipeline ghi ("17,3"). */
+    val followers: String? = null,
+    val posts: Int? = null,
+    val endorsers: Int = 0,
+    /** Chỉ ACCOUNT: bài mới nhất để lấp chỗ summary. */
+    val head: String? = null,
 )
+
+enum class ProjectRowKind { PROJECT, ACCOUNT }
 
 /** Gộp `hot.projects` + `projects` + `details` thành một danh sách, xếp TVL giảm dần. */
 fun ExplorerState.projectRows(): List<ExplorerProjectRow> {
@@ -345,5 +361,40 @@ fun ExplorerState.projectRows(): List<ExplorerProjectRow> {
         }
     }
 
-    return bySlug.values.sortedByDescending { it.tvl ?: -1.0 }
+    // 22/10 (user: "cả proj, buzz, to follow về hết thành project — mục đích cuối
+    // vẫn là săn project"): account FOLLOW cũng thành một dòng trong cùng lưới.
+    // Không khớp được với dự án nào (đo thật: 0/19 khớp qua handle, tên, hay tw)
+    // nên chúng là dòng RIÊNG, đứng sau mọi dự án; ba số đổi thành followers /
+    // bài đăng / endorsers. Thẻ dự án xếp trước vì có TVL để so, account không có.
+    follow.forEach { f ->
+        val handle = f.handle.trim().lowercase()
+        if (handle.isBlank()) return@forEach
+        val key = "acct:$handle"
+        if (bySlug.containsKey(key)) return@forEach
+        bySlug[key] = ExplorerProjectRow(
+            key = key,
+            name = f.name.ifBlank { f.handle },
+            img = f.img,
+            tvl = null,
+            g7 = null,
+            age = null,
+            chain = "@" + f.handle,
+            chainCount = 0,
+            summary = f.bio.trim().takeIf { it.isNotBlank() }
+                ?: f.head.trim().takeIf { it.isNotBlank() },
+            stale = false,
+            kind = ProjectRowKind.ACCOUNT,
+            handle = handle,
+            followers = f.followers.trim().takeIf { it.isNotBlank() },
+            posts = f.nPosts,
+            endorsers = f.endorsers.size,
+        )
+    }
+
+    // Dự án trước (có TVL để xếp), rồi account theo followers giảm dần.
+    val projects = bySlug.values.filter { it.kind == ProjectRowKind.PROJECT }
+        .sortedByDescending { it.tvl ?: -1.0 }
+    val accounts = bySlug.values.filter { it.kind == ProjectRowKind.ACCOUNT }
+        .sortedByDescending { it.endorsers }
+    return projects + accounts
 }

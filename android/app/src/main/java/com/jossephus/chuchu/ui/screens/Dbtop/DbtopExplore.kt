@@ -56,6 +56,7 @@ import com.jossephus.chuchu.data.model.explorer.ExplorerGain
 import com.jossephus.chuchu.data.model.explorer.ExplorerProject
 import com.jossephus.chuchu.data.model.explorer.ExplorerProjectDetail
 import com.jossephus.chuchu.data.model.explorer.ExplorerProjectRow
+import com.jossephus.chuchu.data.model.explorer.ProjectRowKind
 import com.jossephus.chuchu.data.model.explorer.projectRows
 import com.jossephus.chuchu.data.model.explorer.ExplorerSource
 import com.jossephus.chuchu.data.model.explorer.ExplorerState
@@ -112,6 +113,7 @@ internal fun ProjectsSubPane(
 
 @Composable
 private fun ProjectsPane(explorer: ExplorerState) {
+    val context = LocalContext.current
     var projectSheet by remember { mutableStateOf<ExplorerProject?>(null) }
     // 22/10 (user): một list tổng — gộp hot + projects + details, không để dự án
     // nào rơi khỏi tab chỉ vì nó nằm ở nguồn khác. Xếp TVL giảm dần.
@@ -125,7 +127,30 @@ private fun ProjectsPane(explorer: ExplorerState) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         items(rows, key = { it.key }) { row ->
-            ProjectCard(row = row, onClick = { projectSheet = explorer.projects.firstOrNull { it.slug == row.key } ?: explorer.hot?.projects?.firstOrNull { it.slug == row.key } })
+            ProjectCard(
+                row = row,
+                onClick = {
+                    if (row.kind == ProjectRowKind.ACCOUNT) {
+                        // Account: sang X, không có sheet nội bộ để mở.
+                        row.handle?.let { openUrl(context, "https://x.com/" + it) }
+                    } else {
+                        // Dự án chỉ còn trong details không có ExplorerProject để mở
+                        // sheet; dựng một bản mỏng từ dòng đã gộp để sheet vẫn mở
+                        // được (dossier nằm ở explorer.details như mọi dự án khác).
+                        projectSheet = explorer.projects.firstOrNull { it.slug == row.key }
+                            ?: explorer.hot?.projects?.firstOrNull { it.slug == row.key }
+                            ?: ExplorerProject(
+                                name = row.name,
+                                slug = row.key,
+                                img = row.img,
+                                tvl = row.tvl,
+                                g7 = row.g7,
+                                age = row.age,
+                                chains = listOfNotNull(row.chain),
+                            )
+                    }
+                },
+            )
         }
         if (rows.isEmpty()) {
             item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
@@ -185,10 +210,18 @@ private fun ProjectCard(
                     modifier = Modifier.heightIn(min = (13.sp.value * 1.3f * 2).dp),
                 )
             }
+            // Số chính: dự án = TVL, account = followers. Cùng một vị trí trên thẻ
+            // để hai loại dòng đọc được cùng một nhịp mắt.
+            val isAccount = row.kind == ProjectRowKind.ACCOUNT
             Column {
-                ChuText("TVL", style = type.labelSmall, color = colors.textMuted, maxLines = 1)
                 ChuText(
-                    DeFiFormatter.formatUsdCompact(row.tvl),
+                    if (isAccount) "FOLLOWERS" else "TVL",
+                    style = type.labelSmall,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                )
+                ChuText(
+                    if (isAccount) row.followers ?: "—" else DeFiFormatter.formatUsdCompact(row.tvl),
                     style = type.title.copy(
                         fontFamily = FontFamily.Monospace,
                         fontFeatureSettings = "tnum",
@@ -207,22 +240,34 @@ private fun ProjectCard(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Column(Modifier.weight(1f)) {
-                    ChuText("7 ngày", style = type.labelSmall, color = colors.textMuted, maxLines = 1)
                     ChuText(
-                        DeFiFormatter.formatPercent(row.g7, decimals = 1),
+                        if (isAccount) "Bài đăng" else "7 ngày",
+                        style = type.labelSmall,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                    )
+                    ChuText(
+                        if (isAccount) (row.posts?.toString() ?: "—")
+                        else DeFiFormatter.formatPercent(row.g7, decimals = 1),
                         style = type.label.copy(
                             fontFamily = FontFamily.Monospace,
                             fontFeatureSettings = "tnum",
                             fontWeight = FontWeight.Bold,
                         ),
-                        color = pctColor(row.g7, colors),
+                        color = if (isAccount) colors.textPrimary else pctColor(row.g7, colors),
                         maxLines = 1,
                     )
                 }
                 Column(Modifier.weight(1f)) {
-                    ChuText("Tuổi", style = type.labelSmall, color = colors.textMuted, maxLines = 1)
                     ChuText(
-                        when {
+                        if (isAccount) "Endorsers" else "Tuổi",
+                        style = type.labelSmall,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                    )
+                    ChuText(
+                        if (isAccount) "${row.endorsers}"
+                        else when {
                             row.age == null -> "—"
                             row.age == 0 -> "mới"
                             else -> "${row.age}d"

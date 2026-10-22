@@ -128,4 +128,52 @@ class ExplorerProjectRowsTest {
     fun emptySourcesGiveEmptyList() {
         assertTrue(ExplorerState().projectRows().isEmpty())
     }
+
+    @Test
+    fun followAccountsBecomeRowsAfterEveryProject() {
+        val state = ExplorerState(
+            projects = listOf(project("Metric V1", "metric-v1", tvl = 12.9)),
+            follow = listOf(
+                ExplorerFollow(handle = "prlnet", name = "Pearl Research Labs", followers = "17,3",
+                    nPosts = 2, endorsers = listOf("a", "b", "c"), bio = "Research lab."),
+                ExplorerFollow(handle = "inkonchain", name = "ink", followers = "137,6",
+                    nPosts = 8, endorsers = listOf("a"), bio = ""),
+            ),
+        )
+
+        val rows = state.projectRows()
+        assertEquals(3, rows.size)
+        // Dự án đứng trước vì có TVL để so; account xếp sau, endorsers giảm dần.
+        assertEquals("metric-v1", rows[0].key)
+        assertEquals(ProjectRowKind.PROJECT, rows[0].kind)
+        assertEquals(listOf("acct:prlnet", "acct:inkonchain"), rows.drop(1).map { it.key })
+        assertTrue(rows.drop(1).all { it.kind == ProjectRowKind.ACCOUNT })
+
+        val pearl = rows[1]
+        assertEquals("Pearl Research Labs", pearl.name)
+        assertEquals("17,3", pearl.followers)
+        assertEquals(2, pearl.posts)
+        assertEquals(3, pearl.endorsers)
+        assertEquals("Research lab.", pearl.summary)
+        assertEquals("@prlnet", pearl.chain)
+        // Account không có TVL/7D — thẻ không được bịa số.
+        assertNull(pearl.tvl)
+        assertNull(pearl.g7)
+    }
+
+    @Test
+    fun accountWithoutBioFallsBackToHeadline() {
+        val state = ExplorerState(
+            follow = listOf(
+                ExplorerFollow(handle = "strategy", name = "Strategy", bio = "", head = "Digital Credit"),
+            ),
+        )
+        assertEquals("Digital Credit", state.projectRows()[0].summary)
+    }
+
+    @Test
+    fun blankAccountHandleIsSkipped() {
+        val state = ExplorerState(follow = listOf(ExplorerFollow(handle = "  ", name = "Ghost")))
+        assertTrue(state.projectRows().isEmpty())
+    }
 }
