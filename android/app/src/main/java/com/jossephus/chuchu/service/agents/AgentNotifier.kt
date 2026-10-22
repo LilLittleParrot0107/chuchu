@@ -104,6 +104,23 @@ object AgentNotifier {
      */
     private const val CLOSE_GRACE_MS = 400L
 
+    /**
+     * Chiều cao mong muốn của bubble, tính bằng dp — SystemUI dùng nó khi nhúng
+     * activity vào TaskView, và tự clamp xuống ~90% chiều cao màn.
+     *
+     * 600 (giá trị cũ) chỉ chiếm 77% màn trên Vivo X Fold 5 (chiều cao vùng vẽ
+     * đo được là 709dp), nên phần MONEY/WATCH bị cắt sớm hơn cần thiết. 900 vượt
+     * 709dp nên trên máy đó SystemUI sẽ clamp về mức tối đa nó cho phép, còn máy
+     * thấp hơn cũng clamp — nghĩa là "cao nhất mà hệ thống cho", không phải một
+     * con số cứng.
+     *
+     * Lưu ý khi gặp máy không nở theo giá trị này: trên ROM mở activity thành
+     * task toàn màn (Vivo/OriginOS hiện tại: log ghi h=1950px = cả màn, chưa
+     * từng thấy 1500px), desiredHeight KHÔNG được tôn trọng — nó chỉ có tác dụng
+     * khi SystemUI thật sự nhúng TaskView.
+     */
+    private const val BUBBLE_DESIRED_HEIGHT_DP = 900
+
     /** Thử lại một nhịp sau khi push shortcut không thành công ngay. */
     private const val SHORTCUT_RETRY_MS = 5_000L
 
@@ -505,7 +522,7 @@ object AgentNotifier {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             return NotificationCompat.BubbleMetadata.Builder(shortcutId)
-                .setDesiredHeight(600)
+                .setDesiredHeight(BUBBLE_DESIRED_HEIGHT_DP)
                 .build()
         }
         // API 29 fallback: bubble PendingIntent phải mutable.
@@ -521,7 +538,7 @@ object AgentNotifier {
         )
         return NotificationCompat.BubbleMetadata
             .Builder(bubblePending, IconCompat.createWithResource(context, R.drawable.ic_notification))
-            .setDesiredHeight(600)
+            .setDesiredHeight(BUBBLE_DESIRED_HEIGHT_DP)
             .build()
     }
 
