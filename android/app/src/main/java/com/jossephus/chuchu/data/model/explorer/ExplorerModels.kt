@@ -16,6 +16,8 @@ data class ExplorerState(
     val tsdc: String = "",
     /** Giờ cập nhật bảng TRENDING (mkt_snap/trending) — band WATCH · TRENDING. */
     val tstr: String = "",
+    /** Lần refresh dossier dự án gần nhất (out/project_details.json). */
+    val tsdt: String = "",
     /** Sàn volume của danh sách gainer (gainers.json min_vol) — band GAINERS in "VOL ≥ …". */
     val gmin: Double? = null,
     /** {SYM: ảnh} top 500 CoinGecko — logo cho hàng token trong WATCH (mock chốt 27/9). */
@@ -25,6 +27,10 @@ data class ExplorerState(
     val projects: List<ExplorerProject> = emptyList(),
     val yields: List<ExplorerYield> = emptyList(),
     val x: List<ExplorerBuzz> = emptyList(),
+    /** Buzz V3 tách lane MARKET (macro/AI/KOL) khỏi ALPHA. App chưa render tab này. */
+    val market: List<ExplorerMarket> = emptyList(),
+    /** Dossier 24h theo slug: nguồn sự thật cho ProjectSheet và NEW-project Buzz cards. */
+    val details: Map<String, ExplorerProjectDetail> = emptyMap(),
     /** Subtab FOLLOW (29/9): account mới trên For You + chưa follow + ≥2 endorsers. */
     val follow: List<ExplorerFollow> = emptyList(),
 )
@@ -126,6 +132,74 @@ data class ExplorerYield(
 )
 
 @Serializable
+data class ExplorerProjectDetail(
+    val slug: String = "",
+    val name: String = "",
+    @SerialName("checked_at") val checkedAt: Long? = null,
+    @SerialName("as_of") val asOf: Long? = null,
+    val status: String = "",
+    val verdict: String = "UNKNOWN",
+    val confidence: Double = 0.0,
+    val summary: String = "",
+    val what: String = "",
+    val why: String = "",
+    val traction: String = "",
+    val token: String = "",
+    @SerialName("yield") val yieldText: String = "",
+    val risks: List<String> = emptyList(),
+    val catalysts: List<String> = emptyList(),
+    val team: String = "",
+    val backers: String = "",
+    val sources: List<ExplorerSource> = emptyList(),
+    val facts: ExplorerDetailFacts = ExplorerDetailFacts(),
+    val error: String? = null,
+)
+
+@Serializable
+data class ExplorerSource(
+    val label: String = "",
+    val url: String = "",
+)
+
+@Serializable
+data class ExplorerDetailFacts(
+    val tvl: Double? = null,
+    val g7: Double? = null,
+    val g30: Double? = null,
+    @SerialName("age_d") val age: Int? = null,
+    val up14: Double? = null,
+    val audits: Int? = null,
+    val chains: List<String> = emptyList(),
+    val category: String? = null,
+    val action: String? = null,
+    val token: String? = null,
+    val description: String = "",
+    val pools: List<ExplorerDetailPool> = emptyList(),
+)
+
+@Serializable
+data class ExplorerDetailPool(
+    val symbol: String? = null,
+    val chain: String? = null,
+    val apy: Double? = null,
+    val base: Double? = null,
+    val reward: Double? = null,
+    val tvl: Double? = null,
+)
+
+@Serializable
+data class ExplorerMarket(
+    val name: String = "",
+    val kind: String? = null,
+    val event: String? = null,
+    val score: Double? = null,
+    val head: String = "",
+    val url: String? = null,
+    @SerialName("when") val postTs: Long? = null,
+    val why: String = "",
+)
+
+@Serializable
 data class ExplorerBuzz(
     val name: String,
     val img: String? = null,
@@ -138,6 +212,13 @@ data class ExplorerBuzz(
     @SerialName("by") val by: List<String> = emptyList(),
     val launch: Boolean = false,
     val yields: List<String> = emptyList(),
+    /** Buzz V3: new | official | signal; NEW projects get their own dossier. */
+    val lane: String? = null,
+    val event: String? = null,
+    val why: String = "",
+    val newProject: Boolean = false,
+    val age: Int? = null,
+    val slug: String? = null,
     // 26/9 user: BUZZ phải hiện NGÀY ĐĂNG bài dẫn — epoch giây do explorer.py tính
     // từ headline_ts; x cũ sắp mới → cũ theo trường này.
     @SerialName("when") val postTs: Long? = null,

@@ -48,6 +48,8 @@ import com.jossephus.chuchu.data.model.dbtop.DeFiFormatter
 import com.jossephus.chuchu.data.model.explorer.ExplorerBuzz
 import com.jossephus.chuchu.data.model.explorer.ExplorerGain
 import com.jossephus.chuchu.data.model.explorer.ExplorerProject
+import com.jossephus.chuchu.data.model.explorer.ExplorerProjectDetail
+import com.jossephus.chuchu.data.model.explorer.ExplorerSource
 import com.jossephus.chuchu.data.model.explorer.ExplorerState
 import com.jossephus.chuchu.data.network.GeminiTranslator
 import com.jossephus.chuchu.data.repository.BuzzTranslationStore
@@ -114,7 +116,11 @@ private fun ProjectsPane(explorer: ExplorerState) {
     }
 
     projectSheet?.let { p ->
-        ProjectSheet(project = p, onDismiss = { projectSheet = null })
+        ProjectSheet(
+            project = p,
+            detail = explorer.details[p.slug],
+            onDismiss = { projectSheet = null },
+        )
     }
 }
 
@@ -140,12 +146,23 @@ private fun BuzzPane(explorer: ExplorerState, geminiKey: String) {
     }
 
     buzzSheet?.let { b ->
-        BuzzSheet(
-            buzz = b,
-            geminiKey = geminiKey,
-            onTranslated = { viTick++ },
-            onDismiss = { buzzSheet = null },
-        )
+        if (b.newProject) {
+            ProjectDetailSheet(
+                title = b.name,
+                subtitle = listOfNotNull(b.age?.let { "${it}D" }, b.event?.replace("_", " ")).joinToString(" · "),
+                detail = explorer.details[b.slug],
+                headline = b.head,
+                url = b.url,
+                onDismiss = { buzzSheet = null },
+            )
+        } else {
+            BuzzSheet(
+                buzz = b,
+                geminiKey = geminiKey,
+                onTranslated = { viTick++ },
+                onDismiss = { buzzSheet = null },
+            )
+        }
     }
 }
 
@@ -552,8 +569,15 @@ private fun BuzzCard(
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    val likes = buzz.likes?.let { if (it >= 1000) String.format(Locale.US, "%.1fk", it / 1000.0) else "$it" }
-    val meta = listOfNotNull(buzzWhen(buzz.postTs), likes?.let { "♥ $it" }).joinToString(" · ")
+    val likes = buzz.likes?.takeIf { it > 0 }?.let {
+        if (it >= 1000) String.format(Locale.US, "%.1fk", it / 1000.0) else "$it"
+    }
+    val meta = if (buzz.newProject) {
+        listOfNotNull(buzz.age?.let { "${it}D" }, buzz.event?.replace("_", " "))
+            .joinToString(" · ")
+    } else {
+        listOfNotNull(buzzWhen(buzz.postTs), likes?.let { "♥ $it" }).joinToString(" · ")
+    }
     val body = vi ?: buzz.head
     Column(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -569,6 +593,22 @@ private fun BuzzCard(
             ) {
                 RemoteLogo(url = buzz.img, fallback = "@", tint = colors.accent, size = 28.dp)
                 Spacer(Modifier.width(8.dp))
+                if (buzz.newProject) {
+                    Box(
+                        modifier = Modifier
+                            .background(colors.warning, RoundedCornerShape(2.dp))
+                            .padding(horizontal = 3.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ChuText(
+                            "NEW",
+                            style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.onAccent,
+                            maxLines = 1,
+                        )
+                    }
+                    Spacer(Modifier.width(5.dp))
+                }
                 ChuText(
                     buzz.name,
                     style = type.label.copy(fontWeight = FontWeight.Bold),
@@ -606,7 +646,11 @@ private fun BuzzCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ChuText(
-                    "${buzz.n ?: 0} accounts" + if (buzz.launch) " · launch" else "",
+                    if (buzz.newProject) {
+                        "project dossier · ${buzz.event?.replace("_", " ") ?: "new"}"
+                    } else {
+                        "${buzz.n ?: 0} accounts" + if (buzz.launch) " · launch" else ""
+                    },
                     style = type.labelSmall,
                     color = colors.textMuted,
                     maxLines = 1,
@@ -638,45 +682,172 @@ private fun BuzzCard(
 @Composable
 private fun ProjectSheet(
     project: ExplorerProject,
+    detail: ExplorerProjectDetail?,
+    onDismiss: () -> Unit,
+) {
+    ProjectDetailSheet(
+        title = project.name,
+        subtitle = listOfNotNull(project.cat, project.chains.joinToString(" · ").ifBlank { null }).joinToString(" · "),
+        detail = detail,
+        fallback = project,
+        url = project.url,
+        onDismiss = onDismiss,
+    )
+}
+
+/**
+ * One project = one dossier.  The app never uses a generic market sheet for a
+ * project: facts come from the pipeline, prose comes from the daily researcher,
+ * and every source is tappable.  If the dossier is missing/stale the sheet says
+ * so instead of silently presenting old data as fresh.
+ */
+@Composable
+private fun ProjectDetailSheet(
+    title: String,
+    subtitle: String,
+    detail: ExplorerProjectDetail?,
+    fallback: ExplorerProject? = null,
+    headline: String? = null,
+    url: String? = null,
     onDismiss: () -> Unit,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
+    val f = detail?.facts
+    val tvl = f?.tvl ?: fallback?.tvl
+    val g7 = f?.g7 ?: fallback?.g7
+    val g30 = f?.g30 ?: fallback?.g30
+    val age = f?.age ?: fallback?.age
+    val audits = f?.audits ?: fallback?.audits
+    val up14 = f?.up14 ?: fallback?.up14
+    val verdict = detail?.verdict?.takeIf { it != "UNKNOWN" }
+    val checked = detail?.checkedAt?.let {
+        SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date(it * 1000L))
+    }
+    val statusNote = when (detail?.status) {
+        "fallback" -> "FACTS ONLY · AGENT REFRESH PENDING"
+        "stale" -> "STALE · LAST GOOD DOSSIER KEPT"
+        else -> null
+    }
+
     SheetFrame(
-        title = project.name,
-        subtitle = listOfNotNull(project.cat, project.chains.joinToString(" · ").ifBlank { null }).joinToString(" · "),
+        title = title,
+        subtitle = subtitle,
+        badge = verdict,
+        badgeColor = verdictColor(verdict, colors),
         onDismiss = onDismiss,
     ) {
         SheetGrid(
             listOfNotNull(
-                "TVL" to DeFiFormatter.formatUsdCompact(project.tvl),
-                "7D" to DeFiFormatter.formatPercent(project.g7, decimals = 1),
-                "30D" to DeFiFormatter.formatPercent(project.g30, decimals = 1),
-                "AGE" to (project.age?.let { "${it}D" } ?: "—"),
-                "UP DAYS/14" to (project.up14?.let { "${kotlin.math.round(it * 14).toInt()}" } ?: "—"),
-                "AUDITS" to (project.audits?.toString() ?: "—"),
+                "TVL" to DeFiFormatter.formatUsdCompact(tvl),
+                "7D" to DeFiFormatter.formatPercent(g7, decimals = 1),
+                "30D" to DeFiFormatter.formatPercent(g30, decimals = 1),
+                "AGE" to (age?.let { "${it}D" } ?: "—"),
+                "UP DAYS/14" to (up14?.let { "${kotlin.math.round(it * 14).toInt()}" } ?: "—"),
+                "AUDITS" to (audits?.toString() ?: "—"),
             ),
         )
-        project.why?.takeIf { it.isNotBlank() }?.let { why ->
-            SheetSection("CALL")
-            ChuText(why, style = type.bodySmall, color = colors.textSecondary)
+        if (statusNote != null) {
+            ChuText(statusNote, style = type.labelSmall, color = colors.warning)
         }
-        if (project.desc.isNotBlank()) {
-            SheetSection("ABOUT")
-            ChuText(project.desc, style = type.bodySmall, color = colors.textSecondary)
+        if (detail == null) {
+            SheetSection("DAILY DOSSIER")
+            ChuText(
+                "Facts are live; the researcher dossier is refreshing. This project will never fall back to the generic market sheet.",
+                style = type.bodySmall,
+                color = colors.textSecondary,
+            )
+            headline?.takeIf { it.isNotBlank() }?.let {
+                SheetSection("LATEST SIGNAL")
+                ChuText(it, style = type.bodySmall, color = colors.textSecondary)
+            }
+            fallback?.why?.takeIf { it.isNotBlank() }?.let {
+                SheetSection("PIPELINE CALL")
+                ChuText(it, style = type.bodySmall, color = colors.textSecondary)
+            }
+            fallback?.desc?.takeIf { it.isNotBlank() }?.let {
+                SheetSection("ABOUT")
+                ChuText(it, style = type.bodySmall, color = colors.textSecondary)
+            }
+        } else {
+            SheetSection("VERDICT")
+            ChuText(
+                buildString {
+                    append(detail.verdict)
+                    append(" · confidence ").append((detail.confidence * 100).toInt()).append("%")
+                    if (checked != null) append(" · checked ").append(checked)
+                },
+                style = type.label.copy(fontWeight = FontWeight.Bold),
+                color = verdictColor(detail.verdict, colors) ?: colors.textPrimary,
+            )
+            if (detail.summary.isNotBlank()) {
+                SheetSection("SUMMARY")
+                ChuText(detail.summary, style = type.bodySmall, color = colors.textSecondary)
+            }
+            if (detail.what.isNotBlank()) {
+                SheetSection("WHAT IT DOES")
+                ChuText(detail.what, style = type.bodySmall, color = colors.textSecondary)
+            }
+            if (detail.why.isNotBlank()) {
+                SheetSection("WHY NOW")
+                ChuText(detail.why, style = type.bodySmall, color = colors.textSecondary)
+            }
+            if (detail.traction.isNotBlank()) {
+                SheetSection("TRACTION")
+                ChuText(detail.traction, style = type.bodySmall, color = colors.textSecondary)
+            }
+            if (detail.token.isNotBlank()) {
+                SheetSection("TOKEN / POINTS")
+                ChuText(detail.token, style = type.bodySmall, color = colors.textSecondary)
+            }
+            if (detail.yieldText.isNotBlank()) {
+                SheetSection("YIELD")
+                ChuText(detail.yieldText, style = type.bodySmall, color = colors.textSecondary)
+            }
+            DetailBullets("RISKS", detail.risks)
+            DetailBullets("CATALYSTS", detail.catalysts)
+            if (detail.team.isNotBlank() || detail.backers.isNotBlank()) {
+                SheetSection("TEAM / BACKERS")
+                ChuText(
+                    listOfNotNull(
+                        detail.team.takeIf { it.isNotBlank() }?.let { "Team: $it" },
+                        detail.backers.takeIf { it.isNotBlank() }?.let { "Backers: $it" },
+                    ).joinToString("\n"),
+                    style = type.bodySmall,
+                    color = colors.textSecondary,
+                )
+            }
+            if (detail.sources.isNotEmpty()) {
+                SheetSection("SOURCES")
+                detail.sources.forEach { source -> LinkLine(source.label, source.url) }
+            }
         }
-        if (project.points.isNotBlank()) {
-            SheetSection("POINTS / NEWS")
-            ChuText(project.points, style = type.bodySmall, color = colors.textSecondary)
-        }
-        val tw = project.tw?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
-        val url = project.url?.takeIf { it.isNotBlank() }
-        if (tw != null || url != null) {
+        val tw = fallback?.tw?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
+        val site = (fallback?.url ?: url)?.takeIf { it.isNotBlank() }
+        if (tw != null || site != null) {
             SheetSection("LINKS")
             tw?.let { LinkLine("x.com/$it", xUrl(it)) }
-            url?.let { LinkLine(it, httpUrl(it)) }
+            site?.let { LinkLine(it, httpUrl(it)) }
         }
     }
+}
+
+@Composable
+private fun DetailBullets(label: String, items: List<String>) {
+    if (items.isEmpty()) return
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    SheetSection(label)
+    items.forEach { item ->
+        ChuText("• $item", style = type.bodySmall, color = colors.textSecondary)
+    }
+}
+
+private fun verdictColor(verdict: String?, colors: ChuColorPalette): Color? = when (verdict) {
+    "ENTRY" -> colors.success
+    "AVOID" -> colors.error
+    "WATCH" -> colors.warning
+    else -> null
 }
 
 /** Tấm chi tiết gainer (mock 27/9): grid 5 ô + DRIVER / VÌ SAO / HỌ, nút COINGECKO ↗. */
@@ -861,6 +1032,7 @@ private fun SheetFrame(
     subtitle: String,
     onDismiss: () -> Unit,
     badge: String? = null,
+    badgeColor: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = ChuColors.current
@@ -895,7 +1067,7 @@ private fun SheetFrame(
                             Spacer(Modifier.width(5.dp))
                             Box(
                                 modifier = Modifier
-                                    .background(colors.success, RoundedCornerShape(2.dp))
+                                    .background(badgeColor ?: colors.success, RoundedCornerShape(2.dp))
                                     .padding(horizontal = 3.dp),
                             ) {
                                 ChuText(
