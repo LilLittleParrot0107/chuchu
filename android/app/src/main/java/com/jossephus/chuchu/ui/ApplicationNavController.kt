@@ -132,18 +132,11 @@ fun ApplicationNavController() {
                 // Về app: UI đầy đủ đã hiện trạng thái agent — tắt vòng trực nền và
                 // dọn alert (alert trùng với những gì user đang nhìn).
                 //
-                // 20/10 (user: "vào trong app thì bubble vẫn hiện"): đóng cửa sổ bubble
-                // TRƯỚC. Cửa sổ là surface của lúc app ở nền; user đã vào app thì nó
-                // thành một cửa sổ chat nổi đè lên chính app — hai bề mặt cho cùng một
-                // hội thoại, và cái nổi là cái không có ngữ cảnh (không tab, không
-                // terminal). Đóng cửa sổ đồng thời trả notification về cho
-                // [AgentNotifier.cancelAll] — trừ đúng các pane vừa đóng, vì
-                // notification của chúng do chính cửa sổ dọn lúc onDestroy.
-                val closedBubbles = com.jossephus.chuchu.ui.bubble.AgentBubbleActivity
-                    .closeAllWindows()
+                // Vào app: huỷ alert/bubble bằng notification chuẩn; SystemUI tự dỡ
+                // cửa sổ bubble, app không quản task.
                 com.jossephus.chuchu.service.agents.AgentWatch.stop(application)
                 com.jossephus.chuchu.service.agents.AgentNotifier
-                    .cancelAll(application, except = closedBubbles)
+                    .cancelAll(application, force = true)
             }
             if (event == Lifecycle.Event.ON_STOP) {
                 sessions.setForeground(false)
@@ -674,7 +667,6 @@ private fun QueueDestination(
         ui = ui,
         initialPane = initialPane,
         onAction = sharedQueueVm::runAction,
-        onAdd = sharedQueueVm::addTask,
         onRefresh = sharedQueueVm::refreshNow,
         onShowFeedback = sharedQueueVm::showFeedback,
         onConsumeFeedback = sharedQueueVm::consumeFeedback,
@@ -697,10 +689,6 @@ private fun QueueDestination(
         onSendChat = sharedQueueVm::sendChat,
         onAnswerBlocked = sharedQueueVm::answerBlocked,
         onSubmitBlocked = sharedQueueVm::answerBlockedMulti,
-        // Model opencode (15/10): picker trong màn CHAT.
-        ocPicker = sharedQueueVm.ocPicker.collectAsStateWithLifecycle().value,
-        onLoadOcModels = sharedQueueVm::loadOcModels,
-        onSwitchOcModel = sharedQueueVm::switchOcModel,
         // FILES + NEW SESSION (23/9, thay TIMELINE)
         portalUrl = portalUrl,
         // Ô search FILES (25/9): debounce ở UI, VM chỉ lo gọi qsrv + hồi phục auth.

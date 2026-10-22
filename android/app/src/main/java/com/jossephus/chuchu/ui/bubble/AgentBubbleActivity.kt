@@ -3,8 +3,6 @@ package com.jossephus.chuchu.ui.bubble
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import android.view.WindowManager
 import androidx.activity.SystemBarStyle
@@ -24,14 +22,15 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,20 +50,7 @@ import com.jossephus.chuchu.ui.theme.ChuTheme
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import com.jossephus.chuchu.ui.theme.GhosttyThemeRegistry
 import com.jossephus.chuchu.ui.theme.resolveActiveThemeName
-import java.util.UUID
-import java.lang.ref.WeakReference
 import kotlinx.coroutines.launch
-
-/**
- * Danh tính của MỘT cửa sổ bubble, dùng làm token cho [BubblePresence].
- *
- * Để trong ViewModel vì nó phải sống qua config change: activity dựng lại thì token
- * giữ nguyên, nên `opened(token)` lần hai là idempotent thay vì thành "cửa sổ thứ hai"
- * (đếm theo token, không theo pane — cùng pane có thể có hai instance, xem [BubblePresence]).
- */
-internal class BubbleWindowToken : ViewModel() {
-    val id: String = UUID.randomUUID().toString()
-}
 
 /** Vì sao cửa sổ bubble đang nằm ở màn khoá. */
 private enum class UnlockProblem {
@@ -80,82 +66,18 @@ private enum class UnlockProblem {
  * [BubbleShell] với QueueViewModel riêng, KHÔNG mở cả app-shell (NavHost, khóa
  * app, tab…) — bubble là chat + money, còn mọi thứ khác nằm ở MainActivity.
  *
- * `documentLaunchMode="always"` + `taskAffinity=""` (manifest): mỗi pane là một
- * bubble/task độc lập, không đè lên task chính; ⤢ mở app đầy đủ ở đúng phiên.
- *
- * Vòng đời của cửa sổ này được báo cho [BubblePresence] và [AgentNotifier]: hễ
- * cửa sổ còn sống thì notification của pane là CÁI NEO, không ai được xoá nó —
- * xoá là SystemUI dỡ luôn bubble (xem [BubblePresence]).
+ * Đây là activity bubble TIÊU CHUẨN: SystemUI sở hữu task/instance, app không
+ * tự quản task, không tự đóng instance trùng. Manifest chỉ khai `allowEmbedded`
+ * + `resizeableActivity`; mọi điều phối window do Android lo.
  */
 class AgentBubbleActivity : FragmentActivity() {
 
+    private companion object {
+        const val TAG = "KohiBubble"
+    }
+
     private var pane: String? = null
     private var queueVm: QueueViewModel? = null
-
-    /** Token của cửa sổ này; xem [BubbleWindowToken]. */
-    private val windowToken: String by lazy {
-        ViewModelProvider(this)[BubbleWindowToken::class.java].id
-    }
-
-    /** Pane của cửa sổ này, cho sổ đăng ký instance (xem [companion]). */
-    internal val windowPane: String? get() = pane
-
-    /**
-     * Sổ các cửa sổ bubble ĐANG SỐNG trong tiến trình, để giữ luật "một pane = một
-     * cửa sổ" và để app về foreground đóng được hết (20/10).
-     *
-     * Vì sao phải có: `documentLaunchMode="always"` + `taskAffinity=""` (manifest) là
-     * cấu hình đúng cho bubble, nhưng nó cho phép hệ thống tạo một task MỚI cho mỗi
-     * lần launch. Mỗi lần SystemUI nở lại bubble (hoặc một đường khác start activity
-     * này) là có thêm một instance song song: hai cửa sổ cùng một hội thoại, cửa sổ
-     * cũ không còn ai điều khiển (bấm vào không ăn), và cửa sổ mới có thể chưa kịp
-     * vẽ → "bảng trong suốt không có gì". Không thể sửa bằng manifest: phải tự đếm
-     * instance. Token (từ ViewModel) phân biệt "instance thật sự mới" với "activity
-     * dựng lại do config change" — config change thì token y nguyên, không đụng.
-     */
-    companion object {
-        private const val TAG = "KohiBubble"
-
-        private val live = mutableListOf<WeakReference<AgentBubbleActivity>>()
-
-        private fun register(activity: AgentBubbleActivity) = synchronized(live) {
-            live.removeAll { it.get() == null }
-            live += WeakReference(activity)
-        }
-
-        private fun unregister(activity: AgentBubbleActivity) = synchronized(live) {
-            live.removeAll { it.get() == null || it.get() === activity }
-        }
-
-        /**
-         * Đóng mọi cửa sổ bubble đang sống (app vừa về foreground) và trả về các pane
-         * vừa đóng.
-         *
-         * Presence được quên NGAY (đồng bộ) rồi mới `finish` — xem
-         * [BubblePresence.closeAll]. Danh sách trả về là các pane THẬT SỰ có cửa sổ,
-         * để [AgentNotifier.cancelAll] bỏ qua chúng: notification của chúng do chính
-         * cửa sổ dọn lúc `onDestroy`, huỷ sớm hơn là tạo đầu bubble mồ côi.
-         */
-        fun closeAllWindows(): Set<String> {
-            val targets = synchronized(live) {
-                live.mapNotNull { it.get() }.also { live.clear() }
-            }
-            BubblePresence.closeAll()
-            val panes = targets.mapNotNull { it.windowPane }.toSet()
-            if (targets.isNotEmpty()) {
-                Log.d(TAG, "closeAllWindows panes=$panes")
-                targets.firstOrNull()?.let {
-                    BubbleDiag.report(it, "bubble-closeall", null, panes.joinToString(","))
-                }
-                Handler(Looper.getMainLooper()).post {
-                    for (activity in targets) {
-                        runCatching { activity.finishAndRemoveTask() }
-                    }
-                }
-            }
-            return panes
-        }
-    }
 
     /** Hết khoá chưa. Đọc trong composition nên đổi là UI đổi ngay. */
     private var unlocked by mutableStateOf(true)
@@ -204,39 +126,15 @@ class AgentBubbleActivity : FragmentActivity() {
         pane = resolvedPane
         // Đăng ký TRƯỚC khi dựng UI: từ giây phút này notification là neo, mọi
         // nhịp poll (Blocked→Working sau khi user trả lời…) phải giữ nó lại.
-        resolvedPane?.let { BubblePresence.opened(it, windowToken) }
-        register(this)
-        Log.d(TAG, "onCreate pane=$resolvedPane token=${windowToken.take(8)}")
-        // taskId/isTaskRoot: biết cửa sổ này có nằm trong task riêng của bubble hay
-        // bị nhét vào task khác — hai kiểu hỏng hoàn toàn khác nhau.
+        resolvedPane?.let { BubblePresence.opened(it) }
+        Log.d(TAG, "onCreate pane=$resolvedPane")
+        // taskId/isTaskRoot: SystemUI quyết định task; log để phân biệt lỗi ROM.
         BubbleDiag.report(
             this,
             "bubble-create",
             resolvedPane,
             "task=$taskId root=$isTaskRoot multi=$isInMultiWindowMode",
         )
-        // Một pane chỉ được có MỘT cửa sổ: instance cũ cùng pane (token khác — tức là
-        // lần launch mới, không phải config change) bị đóng ngay. Giữ cửa sổ MỚI, vì
-        // đó là cửa sổ SystemUI vừa nở và đang hiện trước mặt user; cửa sổ cũ chỉ là
-        // cái xác nằm dưới, bấm không ăn.
-        resolvedPane?.let { currentPane ->
-            val duplicate = synchronized(live) {
-                live.mapNotNull { it.get() }.firstOrNull { other ->
-                    other !== this &&
-                        other.windowPane == currentPane &&
-                        other.windowToken != windowToken &&
-                        !other.isFinishing &&
-                        !other.isChangingConfigurations &&
-                        // Không đóng cửa sổ đang HIỆN: TaskView của SystemUI có thể
-                        // đang host chính nó, đóng là user nhìn thấy khung trống.
-                        !other.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-                }
-            }
-            if (duplicate != null) {
-                Log.d(TAG, "đóng cửa sổ trùng pane=$currentPane")
-                runCatching { duplicate.finishAndRemoveTask() }
-            }
-        }
 
         val appLock = SettingsRepository.getInstance(this).appLockEnabled.value
         unlocked = !appLock
@@ -252,11 +150,19 @@ class AgentBubbleActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         val decor = window?.decorView
+        // isLaunchedFromBubble separates "SystemUI embedded the TaskView" from
+        // "the activity was launched as a normal full-screen task".
+        val fromBubble = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            isLaunchedFromBubble
+        } else {
+            false
+        }
         BubbleDiag.report(
             this,
             "bubble-resume",
             pane,
-            "w=${decor?.width ?: -1} h=${decor?.height ?: -1} multi=${isInMultiWindowMode}",
+            "w=${decor?.width ?: -1} h=${decor?.height ?: -1} multi=$isInMultiWindowMode" +
+                " fromBubble=$fromBubble root=$isTaskRoot task=$taskId",
         )
         if (!unlockAsked && !unlocked) {
             unlockAsked = true
@@ -266,22 +172,17 @@ class AgentBubbleActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        pane?.let { BubblePresence.shown(it, windowToken) }
+        pane?.let { BubblePresence.shown(it) }
     }
 
     override fun onStop() {
-        pane?.let { BubblePresence.hidden(it, windowToken) }
+        pane?.let { BubblePresence.hidden(it) }
         super.onStop()
     }
 
     /**
-     * Bubble head của pane A có thể được hệ thống mở lại bằng intent của pane B
-     * (cùng activity, `documentLaunchMode="always"`). Không xử lý thì cửa sổ đang
-     * mở sẽ hiển thị nhầm hội thoại.
-     *
-     * Đổi pane phải dọn CẢ HAI đầu: sổ presence (token cũ) và notification neo của
-     * pane cũ — bỏ sót là neo mồ côi nằm lại trong shade, kèm một đầu bubble không
-     * còn cửa sổ nào.
+     * Activity bubble là single conversation instance do SystemUI quản; nếu hệ thống
+     * route một pane khác vào đây thì cập nhật lại presence + chat, không tự đóng task.
      */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -290,15 +191,13 @@ class AgentBubbleActivity : FragmentActivity() {
         val previous = pane
         if (next == previous) return
         pane = next
-        BubblePresence.opened(next, windowToken)
-        // Cửa sổ đang hiện thì pane mới cũng đang hiện — không báo thì [AgentNotifier]
-        // tưởng user không nhìn và làm ồn ngay trước mặt họ.
+        BubblePresence.opened(next)
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-            BubblePresence.shown(next, windowToken)
+            BubblePresence.shown(next)
         }
         queueVm?.openChat(next)
         if (previous != null && !isChangingConfigurations) {
-            BubblePresence.closed(previous, windowToken)
+            BubblePresence.closed(previous)
             AgentNotifier.onBubbleClosed(applicationContext, previous)
         }
     }
@@ -306,15 +205,12 @@ class AgentBubbleActivity : FragmentActivity() {
     override fun onDestroy() {
         val closing = pane
         pane = null
-        unregister(this)
         Log.d(TAG, "onDestroy pane=$closing config=$isChangingConfigurations")
         BubbleDiag.report(this, "bubble-destroy", closing, "config=$isChangingConfigurations")
-        // Config change: cửa sổ VẪN CÒN (activity mới dựng lại ngay, cùng token) — báo
-        // đóng ở đây là tự tay dỡ cái neo đang giữ cửa sổ. 19/10: trước đây chỉ
-        // onBubbleClosed được bảo vệ, còn presence thì bị đóng vô điều kiện, nên giữa hai
-        // instance có một khe mà vòng poll nền (Dispatchers.IO) có thể xoá notification.
+        // Config change: activity mới dựng lại ngay; presence được giữ để notification
+        // neo không bị xoá trong khe chuyển.
         if (closing != null && !isChangingConfigurations) {
-            BubblePresence.closed(closing, windowToken)
+            BubblePresence.closed(closing)
             AgentNotifier.onBubbleClosed(applicationContext, closing)
         }
         super.onDestroy()
@@ -350,7 +246,7 @@ class AgentBubbleActivity : FragmentActivity() {
         // Pane giả của nút "test bubble": mở hội thoại "kohi:test" không có thật thì
         // chỉ ra một cửa sổ trống — bấm vào tưởng app hỏng. Vẽ thẳng màn giải thích.
         if (pane == AgentNotifier.TEST_PANE) {
-            setContent { BubbleTestScreen(onClose = { finishAndRemoveTask() }) }
+            setContent { BubbleTestScreen(onClose = { finish() }) }
             return
         }
         val vm = ViewModelProvider(this, QueueViewModel.factory(application))
@@ -360,6 +256,7 @@ class AgentBubbleActivity : FragmentActivity() {
         setContent {
             BubbleRoot(
                 queueVm = vm,
+                pane = pane,
                 unlocked = unlocked,
                 unlockProblem = unlockProblem,
                 onRetryUnlock = {
@@ -392,6 +289,7 @@ class AgentBubbleActivity : FragmentActivity() {
 @Composable
 private fun BubbleRoot(
     queueVm: QueueViewModel,
+    pane: String?,
     unlocked: Boolean,
     unlockProblem: UnlockProblem?,
     onRetryUnlock: () -> Unit,
@@ -400,6 +298,10 @@ private fun BubbleRoot(
 ) {
     val context = LocalContext.current
     GhosttyThemeRegistry.init(context)
+    // A bubble that never draws a first frame looks identical to an empty
+    // TaskView. Report the actual Compose size + state once so the next device
+    // reproduction can separate window/task failure from chat-data failure.
+    var frameReported by remember { mutableStateOf(false) }
     val settings = SettingsRepository.getInstance(context)
     val fontName by settings.fontName.collectAsStateWithLifecycle()
     val themeName by settings.themeName.collectAsStateWithLifecycle()
@@ -414,7 +316,23 @@ private fun BubbleRoot(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(ChuColors.current.background),
+                .background(ChuColors.current.background)
+                .onGloballyPositioned { coords ->
+                    if (!frameReported && coords.size.width > 0 && coords.size.height > 0) {
+                        frameReported = true
+                        val ui = queueVm.ui.value
+                        val chat = queueVm.chat.value
+                        BubbleDiag.report(
+                            context,
+                            "bubble-first-frame",
+                            pane,
+                            "w=${coords.size.width} h=${coords.size.height}" +
+                                " agents=${ui.state.agents.size} loaded=${ui.everLoaded}" +
+                                " chat=${chat.pane ?: "-"} msgs=${chat.messages.size}" +
+                                " unlocked=$unlocked",
+                        )
+                    }
+                },
         ) {
             if (unlocked) {
                 // Bubble là một "màn hình" độc lập: app-active/queue-visible do CHÍNH

@@ -1,5 +1,6 @@
 package com.jossephus.chuchu.ui.bubble
 
+import com.jossephus.chuchu.ui.screens.Queue.QueueFeedbackTone
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,5 +30,17 @@ class BubbleShellTest {
     @Test
     fun `toan man binh thuong thi khong`() {
         assertFalse(bubbleWindowEligible(screenHeightDp = 780, inMultiWindow = false))
+    }
+
+    @Test
+    fun `bubble khong hien band gui thanh cong`() {
+        assertFalse(bubbleFeedbackBandVisible(QueueFeedbackTone.Success))
+        assertFalse(bubbleFeedbackBandVisible(QueueFeedbackTone.Info))
+    }
+
+    @Test
+    fun `bubble giu band loi va canh bao`() {
+        assertTrue(bubbleFeedbackBandVisible(QueueFeedbackTone.Error))
+        assertTrue(bubbleFeedbackBandVisible(QueueFeedbackTone.Warning))
     }
 }

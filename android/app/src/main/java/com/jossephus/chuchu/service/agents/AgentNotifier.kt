@@ -220,44 +220,6 @@ object AgentNotifier {
         ensureShortcut(context, pane, name, shortcutId, person)
 
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        // Bubble: PendingIntent trong BubbleMetadata BẮT BUỘC mutable — hệ thống
-        // nhét activity options của cửa sổ bubble vào lúc nở (NMS từ chối thẳng:
-        // "PendingIntents attached to bubbles must be mutable").
-        val bubbleFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-        // Data URI tham gia PendingIntent identity (filterEquals). Chỉ dựa vào
-        // pane.hashCode() thì hai pane trùng hash sẽ mở nhầm cửa sổ.
-        val bubbleIntent = Intent(context, AgentBubbleActivity::class.java)
-            .setAction(Intent.ACTION_VIEW)
-            .setData(Uri.parse("kohi://agent/bubble/" + Uri.encode(pane)))
-            .putExtra(EXTRA_PANE, pane)
-        // 20/10: ROM TQ (OriginOS) chặn "background activity start" — SystemUI tạo đầu
-        // bubble (notification thì được phép) nhưng lệnh mở activity bị BAL chặn im
-        // lặng: bấm không có gì xảy ra. AOSP tự đặt cờ này trong ActivityOptions của
-        // nó (`setPendingIntentBackgroundActivityStartMode(ALLOW_ALWAYS)` trong
-        // BubbleTaskViewHelper); bản fork của OEM có thể không có. Creator của
-        // PendingIntent cũng được phép khai báo — và options của creator ĐƯỢC GỘP vào
-        // lúc send, nên đây là chỗ duy nhất app tự cứu được mà không cần quyền hệ thống.
-        val bubbleOptions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            android.app.ActivityOptions.makeBasic()
-                // 20/10 (đính chính): KHÔNG phải setPendingIntentBackgroundActivityStartMode —
-                // đó là cờ dành cho người SEND. PendingIntentRecord.sendInner đọc quyền BAL
-                // từ bundle của sender; creator chỉ khai được ý định của mình bằng
-                // setPendingIntentCreatorBackgroundActivityStartMode. Bản 118/119 dùng sai
-                // tên nên gần như chắc chắn không có tác dụng.
-                .setPendingIntentCreatorBackgroundActivityStartMode(
-                    android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS,
-                )
-                .toBundle()
-        } else {
-            null
-        }
-        val bubblePending = PendingIntent.getActivity(
-            context,
-            pane.hashCode(),
-            bubbleIntent,
-            bubbleFlags,
-            bubbleOptions,
-        )
         val contentIntent = Intent(context, MainActivity::class.java)
             .setAction(ACTION_OPEN_AGENT_CHAT)
             .setData(Uri.parse("kohi://agent/open/" + Uri.encode(pane)))
@@ -326,7 +288,7 @@ object AgentNotifier {
         // đính cửa sổ bubble — dùng cho máy mà SystemUI tạo được đầu bubble nhưng không
         // nở nổi activity (đầu bubble thành rác bấm không ăn).
         val bubbleWindow = SettingsRepository.getInstance(context).bubbleWindowEnabled.value
-        val bubbleMetadata = if (!bubbleWindow) null else runCatching { buildBubbleMetadata(context, pane, shortcutId, bubblePending) }
+        val bubbleMetadata = if (!bubbleWindow) null else runCatching { buildBubbleMetadata(context, pane, shortcutId) }
             .onFailure { error ->
                 // Dựng metadata ném lỗi (shortcut không long-lived, id lạ…) thì đường
                 // ALERT vẫn phải chạy: notification không có bubble còn hơn không có
@@ -467,33 +429,22 @@ object AgentNotifier {
     /**
      * Dọn mọi alert của agent (user về app — UI đầy đủ đã hiện trạng thái).
      *
-     * [except]: các pane vừa bị đóng cửa sổ bubble trong cùng nhịp (xem
-     * `AgentBubbleActivity.closeAllWindows`). Không đụng tới chúng: notification của
-     * chúng đang được `onBubbleClosed` dọn, và huỷ notification ngay dưới một cửa sổ
-     * còn đang chạy animation đóng là đúng đường tạo ra đầu bubble mồ côi.
+     * [force] = true dùng khi app vào foreground: huỷ thẳng notification, để SystemUI
+     * dỡ bubble theo đúng cơ chế chuẩn. Không cần app tự `finishAndRemoveTask`.
+     * [force] = false giữ nguyên logic hạ alert thành neo nếu bubble còn mở.
      */
-    fun cancelAll(context: Context, except: Set<String> = emptySet()) = synchronized(lock) {
+    fun cancelAll(context: Context, force: Boolean = false) = synchronized(lock) {
         for (pane in alertedPanes.toList()) {
-            if (pane in except) continue
-            // 19/10 (rà soát bubble): KHÔNG còn bỏ qua pane đang hiện. Bản trước miễn cho
-            // pane đang nở trong bubble, nên alert user đã đọc trong đó vẫn treo
-            // "● NEEDS YOU" trong shade, và không đường nào dọn nốt: đóng cửa sổ cũng
-            // không, vì nó là alert chứ không phải neo. Giờ mọi pane đi qua đúng một cửa
-            // [cancel]: cửa sổ còn mở thì alert bị HẠ xuống neo im lặng (không mất cửa
-            // sổ), cửa sổ đã đóng thì dọn hẳn.
-            cancel(context, pane)
+            if (force) clear(context, pane) else cancel(context, pane)
         }
         // alertedPanes là bộ nhớ process. Process chết rồi mở lại thì set rỗng,
-        // các notification cũ vẫn nằm trong shade — quét active notifications để dọn,
-        // chỉ đụng channel agent_alerts. Mọi pane đều đi qua đúng một cửa [cancel]
-        // để luật "cửa sổ còn mở thì giữ lại làm neo" không bị lách ở nhánh này.
+        // các notification cũ vẫn nằm trong shade — quét active notifications để dọn.
         runCatching {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return@runCatching
             for (status in manager.activeNotifications) {
                 if (status.notification.channelId != CHANNEL_ALERTS) continue
                 val tag = status.tag ?: continue
-                if (tag in except) continue
-                cancel(context, tag)
+                if (force) clear(context, tag) else cancel(context, tag)
             }
         }.onFailure { Log.w("AgentNotifier", "cancelAll active scan failed", it) }
     }
@@ -532,34 +483,42 @@ object AgentNotifier {
     private val shortcutPushedAt = ConcurrentHashMap<String, Long>()
 
     /**
-     * Metadata bubble của notification.
+     * Metadata bubble của notification theo đúng Android conversation-bubble API.
      *
-     * API 30+ dùng [ShortcutInfoCompat]-based builder (`Builder(shortcutId)`) — đường
-     * CHUẨN của conversation bubble, và cũng là đường SystemUI thật sự dùng để nở
-     * cửa sổ (AOSP `BubbleTaskViewHelper` chỉ đi nhánh shortcut khi metadata CÓ
-     * shortcut id; còn lại bám vào PendingIntent, mà trên máy user đường đó không
-     * được gọi — log 20/10: alert có shortcut=true mà không có bubble-create nào).
-     * API 29 chưa có builder đó nên vẫn dùng (PendingIntent, icon).
+     * API 30+: [NotificationCompat.BubbleMetadata.Builder] nhận shortcutId. SystemUI
+     * tự lấy intent từ shortcut và tự dựng ActivityOptions; app không can thiệp BAL,
+     * không tự tạo task. API 29 vẫn dùng constructor PendingIntent vì chưa có
+     * shortcut-based builder.
      *
-     * desiredHeight 600dp: 17/10 user "bubble quá bé để dùng" — không set thì hệ thống
-     * nở theo mặc định thấp.
+     * Shortcut phải tồn tại trước khi post notification. Thiếu shortcut thì trả null
+     * để notification vẫn nổ dạng thường, thay vì tạo một bubble rỗng.
      */
     private fun buildBubbleMetadata(
         context: Context,
         pane: String,
         shortcutId: String,
-        bubblePending: PendingIntent,
     ): NotificationCompat.BubbleMetadata? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
-        // 20/10 (lần 2): quay lại đường PendingIntent cho MỌI API. Lý do: đó là đường
-        // duy nhất mà `ActivityOptions` của CHÍNH APP có hiệu lực (cờ cho phép
-        // background-activity-start ở trên). Đường shortcut-id (bản 114–117) để
-        // SystemUI tự dựng options — nếu ROM không đặt cờ đó thì im lặng thất bại và
-        // app không có chỗ nào can thiệp. Shortcut vẫn phải tồn tại (điều kiện để
-        // notification được coi là hội thoại và có bubble), nên vẫn kiểm ở đây.
         if (!shortcutExists(context, shortcutId)) {
             BubbleDiag.report(context, "bubble-no-shortcut", pane)
+            return null
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return NotificationCompat.BubbleMetadata.Builder(shortcutId)
+                .setDesiredHeight(600)
+                .build()
+        }
+        // API 29 fallback: bubble PendingIntent phải mutable.
+        val bubbleIntent = Intent(context, AgentBubbleActivity::class.java)
+            .setAction(Intent.ACTION_VIEW)
+            .setData(Uri.parse("kohi://agent/bubble/" + Uri.encode(pane)))
+            .putExtra(EXTRA_PANE, pane)
+        val bubblePending = PendingIntent.getActivity(
+            context,
+            pane.hashCode(),
+            bubbleIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         return NotificationCompat.BubbleMetadata
             .Builder(bubblePending, IconCompat.createWithResource(context, R.drawable.ic_notification))
             .setDesiredHeight(600)
