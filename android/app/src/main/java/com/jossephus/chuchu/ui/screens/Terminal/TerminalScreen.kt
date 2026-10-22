@@ -1094,7 +1094,7 @@ fun TerminalScreen(
                                                 }
                                             } ?: InboxUploader.Result.Failed("Cannot open file")
                                             if (r is InboxUploader.Result.Ok) {
-                                                uploadedPaths += "$inboxDir/$fileName"
+                                                uploadedPaths += "$inboxDir/${r.name}"
                                                 success++
                                                 return@forEachIndexed
                                             }

@@ -6,6 +6,9 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Day file vao inbox qua dufs — HTTP PUT tren tailnet (14/9, user chot "duong dufs luon mo").
@@ -25,7 +28,8 @@ class InboxUploader(
     private val readTimeoutMs: Int = 60_000,
 ) {
     sealed class Result {
-        object Ok : Result()
+        /** [name] is the actual remote name; it may carry a timestamp suffix. */
+        data class Ok(val name: String) : Result()
         data class Failed(val message: String) : Result()
     }
 
@@ -34,7 +38,9 @@ class InboxUploader(
      * (dufs ghi thang), khong biet thi chunked. [onProgress] nhan so byte da gui, goi moi 256 KB.
      */
     fun put(fileName: String, input: InputStream, length: Long, onProgress: (Long) -> Unit = {}): Result {
-        val url = "${baseUrl.trimEnd('/')}/${Uri.encode(fileName)}"
+        val safeName = sanitizeName(fileName)
+        val uploadName = if (remoteExists(safeName)) uniqueName(safeName) else safeName
+        val url = "${normalizedBase()}/${Uri.encode(uploadName)}"
         return try {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = connectTimeoutMs
@@ -61,7 +67,7 @@ class InboxUploader(
                     onProgress(sent)
                 }
                 val code = conn.responseCode
-                if (code in 200..299) Result.Ok
+                if (code in 200..299) Result.Ok(uploadName)
                 else Result.Failed("dufs PUT $code${conn.responseMessage?.let { " $it" } ?: ""}")
             } finally {
                 conn.disconnect()
@@ -71,6 +77,57 @@ class InboxUploader(
         } catch (e: IOException) {
             Result.Failed(e.message ?: e.javaClass.simpleName)
         }
+    }
+
+    /**
+     * Dufs returns 403 when a PUT would overwrite an existing file unless the
+     * server is started with --allow-delete.  A HEAD is cheap and lets us
+     * avoid uploading the whole file only to throw it away (the old behaviour
+     * made uploads feel slow at the very end, then fell back to SFTP).
+     */
+    private fun remoteExists(name: String): Boolean {
+        return try {
+            val conn = (URL("${normalizedBase()}/${Uri.encode(name)}").openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                connectTimeout = connectTimeoutMs
+                readTimeout = connectTimeoutMs
+                instanceFollowRedirects = false
+                useCaches = false
+            }
+            try {
+                conn.responseCode in 200..299
+            } finally {
+                conn.disconnect()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun sanitizeName(raw: String): String {
+        var name = raw.trim().replace(Regex("[/\\\\\u0000]"), "_").trim()
+        if (name.isEmpty() || name == "." || name == "..") name = "file"
+        if (name.length > 180) {
+            val ext = name.substringAfterLast('.', "").take(16)
+            name = name.take(180 - ext.length - 1).trimEnd('.') + if (ext.isBlank()) "" else ".$ext"
+        }
+        return name
+    }
+
+    private fun uniqueName(name: String): String {
+        val dot = name.lastIndexOf('.')
+        val stem = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        return "${stem}_${SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())}$ext"
+    }
+
+    private fun normalizedBase(): String {
+        val value = baseUrl.trim().trimEnd('/')
+        val scheme = value.indexOf("://")
+        if (scheme < 0) return value.replace(Regex("/{2,}"), "/")
+        val prefix = value.substring(0, scheme + 3)
+        val rest = value.substring(scheme + 3).replace(Regex("/{2,}"), "/")
+        return prefix + rest
     }
 
     private companion object {
