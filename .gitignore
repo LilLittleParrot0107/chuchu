@@ -27,3 +27,9 @@ zig-src/.zig-cache/
 zig-src/zig-out/
 zig-out/
 .comview/
+
+# APK build ra (21/10): 627MB lịch sử bản phát hành, giữ trên máy chứ không
+# trong git — mỗi bản ~9MB và không bao giờ đổi lại. Bản phát hành thật nằm
+# ở release/nightly, không ở đây.
+/apk/
+/app-release.apk
