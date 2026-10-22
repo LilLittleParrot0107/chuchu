@@ -33,6 +33,23 @@ data class ExplorerState(
     val details: Map<String, ExplorerProjectDetail> = emptyMap(),
     /** Subtab FOLLOW (29/9): account mới trên For You + chưa follow + ≥2 endorsers. */
     val follow: List<ExplorerFollow> = emptyList(),
+    /**
+     * Khối `hot` do pipeline ghi (22/10): dự án TVL tăng mạnh nhất 7 ngày, gồm
+     * `projects` · `pools` · `gainers`. App chỉ dùng `projects` — nó là nguồn
+     * DUY NHẤT có những dự án không nằm trong `projects` (dự án mới/đang nổi),
+     * nên bỏ qua là mất dự án khỏi tab PROJECTS.
+     */
+    val hot: ExplorerHot? = null,
+)
+
+/**
+ * `out/explorer.json` → `hot`: dự án có TVL tăng mạnh nhất 7 ngày (g7), cộng pool
+ * và gainer đi kèm. Chỉ `projects` được dùng; `pools`/`gainers` để dành cho
+ * band khác, khai ở đây để payload đầy đủ rõ ràng thay vì bị parser bỏ im lặng.
+ */
+@Serializable
+data class ExplorerHot(
+    val projects: List<ExplorerProject> = emptyList(),
 )
 
 /**
@@ -223,3 +240,110 @@ data class ExplorerBuzz(
     // từ headline_ts; x cũ sắp mới → cũ theo trường này.
     @SerialName("when") val postTs: Long? = null,
 )
+
+/**
+ * Một dòng của tab PROJECTS — đã GỘP mọi nguồn, sẵn sàng vẽ.
+ *
+ * Trước 22/10 tab này chỉ đọc `ExplorerState.projects`, nên dự án nằm trong
+ * `hot.projects` (TVL tăng mạnh) hoặc chỉ còn trong `details` (rớt khỏi danh sách
+ * newprojects) biến mất khỏi app dù dữ liệu vẫn còn trong file. Ba nguồn đó cùng
+ * mô tả MỘT dự án bằng `slug`, nên gộp theo slug thay vì bắt pipeline giữ đúng thứ tự.
+ *
+ * Thứ tự ưu tiên khi cùng một slug có mặt ở nhiều nguồn: `hot` → `projects` →
+ * `details`, vì `hot` mới nhất về TVL, `details` chỉ là bản dossier (có thể cũ hơn
+ * về số, nhưng là nguồn duy nhất cho dự án đã rớt khỏi hai danh sách kia).
+ */
+data class ExplorerProjectRow(
+    /** Slug để tra dossier và làm key danh sách; dự án cũ không có slug thì dùng tên. */
+    val key: String,
+    val name: String,
+    val img: String?,
+    val tvl: Double?,
+    val g7: Double?,
+    val age: Int?,
+    val chain: String?,
+    /** Số chain, để vẽ "+N" khi dự án nằm trên nhiều chain. */
+    val chainCount: Int,
+    /** Dossier của dự án (null = chưa có). */
+    val summary: String?,
+    /** Dossier quá hạn (pipeline ghi status=stale) — số TVL/g7 có thể đã cũ. */
+    val stale: Boolean,
+)
+
+/** Gộp `hot.projects` + `projects` + `details` thành một danh sách, xếp TVL giảm dần. */
+fun ExplorerState.projectRows(): List<ExplorerProjectRow> {
+    // slug → hàng; LinkedHashMap để lần xuất hiện đầu giữ vị trí, rồi sort ở cuối.
+    val bySlug = LinkedHashMap<String, ExplorerProjectRow>()
+
+    fun keyOf(slug: String?, name: String): String =
+        slug?.trim()?.takeIf { it.isNotBlank() } ?: name.trim().lowercase()
+
+    // 1) hot: ưu tiên cao nhất vì là snapshot TVL mới nhất của pipeline.
+    hot?.projects?.forEach { p ->
+        val k = keyOf(p.slug, p.name)
+        if (k.isBlank()) return@forEach
+        bySlug[k] = ExplorerProjectRow(
+            key = k,
+            name = p.name,
+            img = p.img,
+            tvl = p.tvl,
+            g7 = p.g7,
+            age = p.age,
+            chain = p.chains.firstOrNull(),
+            chainCount = p.chains.size,
+            summary = null,   // điền ở bước dossier
+            stale = false,
+        )
+    }
+    // 2) projects: chỉ thêm slug CHƯA có, không ghi đè số của hot.
+    projects.forEach { p ->
+        val k = keyOf(p.slug, p.name)
+        if (k.isBlank() || bySlug.containsKey(k)) return@forEach
+        bySlug[k] = ExplorerProjectRow(
+            key = k,
+            name = p.name,
+            img = p.img,
+            tvl = p.tvl,
+            g7 = p.g7,
+            age = p.age,
+            chain = p.chains.firstOrNull(),
+            chainCount = p.chains.size,
+            summary = null,
+            stale = false,
+        )
+    }
+    // 3) details: dự án chỉ còn trong dossier (đã rớt khỏi hai danh sách) vẫn phải
+    // hiện — đây chính là chỗ trước đây làm dự án "mất tích".
+    details.forEach { (slug, d) ->
+        val k = keyOf(slug, d.name)
+        if (k.isBlank()) return@forEach
+        val dossier = d.summary.trim().takeIf { it.isNotBlank() }
+        val existing = bySlug[k]
+        if (existing != null) {
+            // Đã có từ hot/projects: chỉ bổ sung dossier, giữ số của nguồn ưu tiên.
+            bySlug[k] = existing.copy(
+                summary = dossier,
+                img = existing.img ?: null,
+                stale = d.status.equals("stale", ignoreCase = true),
+            )
+        } else {
+            // Dự án chỉ còn trong dossier: số nằm ở `facts` (payload không lặp
+            // tvl/g7/chains ở cấp ngoài), không phải ở detail.
+            val f = d.facts
+            bySlug[k] = ExplorerProjectRow(
+                key = k,
+                name = d.name.ifBlank { slug },
+                img = null,
+                tvl = f.tvl,
+                g7 = f.g7,
+                age = f.age,
+                chain = f.chains.firstOrNull(),
+                chainCount = f.chains.size,
+                summary = dossier,
+                stale = d.status.equals("stale", ignoreCase = true),
+            )
+        }
+    }
+
+    return bySlug.values.sortedByDescending { it.tvl ?: -1.0 }
+}

@@ -40,6 +40,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jossephus.chuchu.data.model.dbtop.DataFreshness
 import com.jossephus.chuchu.data.model.dbtop.HealthRisk
 import com.jossephus.chuchu.data.model.dbtop.healthRisk
+import com.jossephus.chuchu.data.model.explorer.projectRows
 import com.jossephus.chuchu.ui.components.DAYS_PER_MONTH
 import com.jossephus.chuchu.ui.components.chart.CashflowEngine
 import com.jossephus.chuchu.ui.components.LocalDashboardRefined
@@ -252,7 +253,9 @@ fun DbtopScreen(
                 DbtopGroup.PROJ -> listOf(
                     "BUZZ" to (ui.explorer?.x?.size ?: 0),
                     "FOLLOW" to (ui.explorer?.follow?.size ?: 0),
-                    "PROJECTS" to (ui.explorer?.projects?.size ?: 0),
+                    // 22/10: đếm theo danh sách ĐÃ GỘP (hot + projects + details),
+                    // nếu không số trên tab thấp hơn số thẻ trong grid.
+                    "PROJECTS" to (ui.explorer?.projectRows()?.size ?: 0),
                 )
                 else -> null
             }

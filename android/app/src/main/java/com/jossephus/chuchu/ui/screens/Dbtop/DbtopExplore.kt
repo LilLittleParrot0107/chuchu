@@ -21,6 +21,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,11 +49,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.jossephus.chuchu.data.model.dbtop.DeFiFormatter
 import com.jossephus.chuchu.data.model.explorer.ExplorerBuzz
 import com.jossephus.chuchu.data.model.explorer.ExplorerGain
 import com.jossephus.chuchu.data.model.explorer.ExplorerProject
 import com.jossephus.chuchu.data.model.explorer.ExplorerProjectDetail
+import com.jossephus.chuchu.data.model.explorer.ExplorerProjectRow
+import com.jossephus.chuchu.data.model.explorer.projectRows
 import com.jossephus.chuchu.data.model.explorer.ExplorerSource
 import com.jossephus.chuchu.data.model.explorer.ExplorerState
 import com.jossephus.chuchu.data.network.GeminiTranslator
@@ -106,13 +113,24 @@ internal fun ProjectsSubPane(
 @Composable
 private fun ProjectsPane(explorer: ExplorerState) {
     var projectSheet by remember { mutableStateOf<ExplorerProject?>(null) }
+    // 22/10 (user): một list tổng — gộp hot + projects + details, không để dự án
+    // nào rơi khỏi tab chỉ vì nó nằm ở nguồn khác. Xếp TVL giảm dần.
+    val rows = remember(explorer) { explorer.projectRows() }
 
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
-        items(explorer.projects, key = { it.slug.ifBlank { it.name } }) { p ->
-            ProjectRow(project = p, onClick = { projectSheet = p })
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        items(rows, key = { it.key }) { row ->
+            ProjectCard(row = row, onClick = { projectSheet = explorer.projects.firstOrNull { it.slug == row.key } ?: explorer.hot?.projects?.firstOrNull { it.slug == row.key } })
         }
-        if (explorer.projects.isEmpty()) {
-            item(key = "empty") { EmptyPane("NO PROJECT DATA · CHECK PIPELINE") }
+        if (rows.isEmpty()) {
+            item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                EmptyPane("NO PROJECT DATA · CHECK PIPELINE")
+            }
         }
     }
 
@@ -122,6 +140,145 @@ private fun ProjectsPane(explorer: ExplorerState) {
             detail = explorer.details[p.slug],
             onDismiss = { projectSheet = null },
         )
+    }
+}
+
+/**
+ * Ô của grid PROJECTS (22/10, chốt từ preview `proj-real-ui.html`).
+ *
+ * Ba con số theo thứ tự đọc: tên → TVL (to nhất, vì đó là thứ người ta so) →
+ * cặp 7 ngày/tuổi. Dossier nằm ngay trên thẻ thay vì bắt mở sheet, cắt ở 3 dòng
+ * bằng dấu "…" để hai thẻ cạnh nhau luôn cân nhau.
+ *
+ * Hai vạch ngang là đủ: dưới khối TVL và trên footer. Khung thẻ đã tách các thẻ,
+ * thêm vạch giữa chúng là nhiễu.
+ */
+@Composable
+private fun ProjectCard(
+    row: ExplorerProjectRow,
+    onClick: () -> Unit,
+) {
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surface, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(start = 11.dp, end = 11.dp, top = 11.dp, bottom = 10.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                RemoteLogo(url = row.img, fallback = "◆", tint = colors.accent, size = 24.dp)
+                Spacer(Modifier.width(8.dp))
+                ChuText(
+                    row.name,
+                    style = type.label.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.heightIn(min = (13.sp.value * 1.3f * 2).dp),
+                )
+            }
+            Column {
+                ChuText("TVL", style = type.labelSmall, color = colors.textMuted, maxLines = 1)
+                ChuText(
+                    DeFiFormatter.formatUsdCompact(row.tvl),
+                    style = type.title.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontFeatureSettings = "tnum",
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                )
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 9.dp)
+                    .height(1.dp)
+                    .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(Modifier.weight(1f)) {
+                    ChuText("7 ngày", style = type.labelSmall, color = colors.textMuted, maxLines = 1)
+                    ChuText(
+                        DeFiFormatter.formatPercent(row.g7, decimals = 1),
+                        style = type.label.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = pctColor(row.g7, colors),
+                        maxLines = 1,
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    ChuText("Tuổi", style = type.labelSmall, color = colors.textMuted, maxLines = 1)
+                    ChuText(
+                        when {
+                            row.age == null -> "—"
+                            row.age == 0 -> "mới"
+                            else -> "${row.age}d"
+                        },
+                        style = type.label.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                    )
+                }
+            }
+            val summary = row.summary
+            if (summary != null) {
+                ChuText(
+                    summary,
+                    style = type.labelSmall,
+                    color = colors.textSecondary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                ChuText(
+                    "Chưa có dossier cho dự án này.",
+                    style = type.labelSmall,
+                    color = colors.textMuted,
+                    maxLines = 2,
+                )
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .height(1.dp)
+                    .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // Chấm vàng nhỏ = số TVL/g7 lấy từ dossier quá hạn. 13/31 dự án rơi
+                // vào trạng thái này, nên nó phải đọc được mà không la thành cảnh báo.
+                if (row.stale) {
+                    Box(
+                        Modifier
+                            .size(5.dp)
+                            .background(colors.warning.copy(alpha = 0.85f), RoundedCornerShape(50)),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                }
+                ChuText(
+                    buildString {
+                        append(row.chain ?: "DefiLlama")
+                        if (row.chainCount > 1) append(" +").append(row.chainCount - 1)
+                    },
+                    style = type.labelSmall,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -405,109 +562,6 @@ internal fun WatchlistMergedPane(
     }
 }
 
-@Composable
-private fun ProjectRow(
-    project: ExplorerProject,
-    onClick: () -> Unit,
-) {
-    val colors = ChuColors.current
-    val type = ChuTypography.current
-    KohiSelectableRow(
-        selected = false,
-        tone = colors.accent,
-        onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-    ) {
-        RemoteLogo(url = project.img, fallback = "◆", tint = colors.accent)
-        Spacer(Modifier.width(6.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // 26/9 user (mock chốt): dự án ≤7 ngày tuổi gắn nhãn NEW.
-                project.age?.takeIf { it <= 7 }?.let {
-                    Box(
-                        modifier = Modifier
-                            .background(colors.warning, RoundedCornerShape(2.dp))
-                            .padding(horizontal = 3.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        ChuText(
-                            "NEW",
-                            style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = colors.onAccent,
-                            maxLines = 1,
-                        )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                }
-                ChuText(
-                    project.name,
-                    style = type.label.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(6.dp))
-                ChuText(
-                    DeFiFormatter.formatPercent(project.g7, decimals = 1),
-                    style = type.label.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontFeatureSettings = "tnum",
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = pctColor(project.g7, colors),
-                    maxLines = 1,
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Dòng 2 chỉ còn chain + loại: bỏ tag action/age/flags (26/9) —
-                // mấy thứ đó nằm trong tấm chi tiết, hàng để sleek.
-                ChuText(
-                    buildList {
-                        project.chains.take(2).forEach { add(it) }
-                        project.cat?.let { add(it) }
-                    }.joinToString(" · "),
-                    style = type.labelSmall,
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                // Tuổi dự án (mock: "Flare · Risk Curators · 18D") — màu warning
-                // để mắt bắt được cái mới, TVL vẫn nằm ngoài cùng phải.
-                project.age?.let { age ->
-                    Spacer(Modifier.width(6.dp))
-                    ChuText(
-                        "${age}D",
-                        style = type.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontFeatureSettings = "tnum",
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = colors.warning,
-                        maxLines = 1,
-                    )
-                }
-                Spacer(Modifier.width(6.dp))
-                ChuText(
-                    "TVL " + DeFiFormatter.formatUsdCompact(project.tvl),
-                    style = type.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
 @Composable
 private fun GainRow(
     gain: ExplorerGain,
