@@ -92,6 +92,23 @@ Inspired by [TigerStyle](https://github.com/tigerbeetle/tigerbeetle/blob/main/do
 
 ## Progress Tracking
 
-- Keep `.plans/progress.txt` updated whenever a feature is fixed, completed, or materially advanced.
-- After each feature-level change, update the relevant phase/task status and append a dated progress log entry.
-- Do not defer progress updates; treat them as part of the same change.
+**The commit message is the only progress record.** Do not keep a parallel
+hand-written log; a second copy drifts from the diff and costs a full repeat of
+work that is already done.
+
+- Write the commit body for the person who will read it in six months. Lead with
+  *why*: what was wrong, which behaviour or contract broke, what was rejected and
+  why. A reader who never saw the session must be able to follow it.
+- Keep the subject a scoped imperative (`fix(bubble): …`). The body carries the
+  reasoning, the A/B between candidate fixes, and the non-obvious constraints.
+- Artifacts that cannot be inferred from the tree belong in the commit that
+  produces them: APK path, versionCode, SHA-256, test counts, and whether the
+  change was verified on a real device. "Built but not tested on hardware" is a
+  fact worth recording while it is still true.
+- Split by intent, not by file. A commit that mixes a fix with its own refactor
+  hides the fix. When a change needs several steps to be safe, commit each step.
+- Never leave work uncommitted across a handoff. If a change is not ready to be
+  committed, say so explicitly in the reply instead of parking it in a log.
+
+`.plans/progress.txt` is frozen history: it predates this rule, it is kept for
+its dated entries, and nothing new is appended to it.
