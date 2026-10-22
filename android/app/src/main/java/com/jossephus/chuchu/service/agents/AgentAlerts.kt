@@ -16,6 +16,16 @@ import com.jossephus.chuchu.ui.screens.Queue.AgentState
  */
 enum class AgentAlertKind { NeedsYou, Done }
 
+/**
+ * FCM chỉ là tín hiệu đánh thức, payload có thể tới trễ sau khi agent đã về idle.
+ * Trước khi post theo payload, đối chiếu state vừa fetch: done cũ không được
+ * biến thành một notification "XONG" mới chỉ vì FCM tới muộn.
+ */
+internal fun pushKindMatchesState(kind: AgentAlertKind, label: String): Boolean = when (kind) {
+    AgentAlertKind.NeedsYou -> AgentState.of(label) == AgentState.Blocked
+    AgentAlertKind.Done -> AgentState.of(label) == AgentState.Done
+}
+
 // Nhịp alarm (18/10 — user: "muốn tiết kiệm pin như Collie"): alarm KHÔNG còn là
 // kênh chính. Mạch long-poll trong tiến trình đã cho thông báo tức thì; alarm chỉ
 // là lưới dự phòng, nên không được chạy dày:

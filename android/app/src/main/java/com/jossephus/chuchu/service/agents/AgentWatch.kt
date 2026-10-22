@@ -125,9 +125,23 @@ object AgentWatch {
         val result = tick(app, waitSec = 0)
         val posted = result is Tick.Fresh && result.actions > 0
         if (!posted) {
-            AgentNotifier.postAlert(
-                app, kind, pane, agentName.ifBlank { pane }, text,
-            )
+            // FCM có thể tới trễ: qsrv đã về idle nhưng payload vẫn nói done.
+            // Chỉ fallback khi state vừa đọc khớp với payload; nếu không thì
+            // đây chính là notification "XONG" lặp lại dù user đã thấy.
+            val current = AgentWatchStore(app).savedSnaps().firstOrNull { it.pane == pane }
+            val stateKnown = result is Tick.Fresh || result is Tick.Unchanged
+            if (stateKnown && current != null && pushKindMatchesState(kind, current.label)) {
+                AgentNotifier.postAlert(
+                    app, kind, pane, agentName.ifBlank { pane }, text,
+                )
+            } else {
+                BubbleDiag.report(
+                    app,
+                    "push-stale",
+                    pane,
+                    "kind=$kind state=${current?.label ?: "-"}",
+                )
+            }
         }
         val store = AgentWatchStore(app)
         val snaps = store.savedSnaps()
