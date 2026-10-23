@@ -253,6 +253,26 @@ class AgentBubbleActivity : FragmentActivity() {
             .get(QueueViewModel::class.java)
         queueVm = vm
         pane?.let(vm::openChat)
+        // 23/10 (user: "không muốn cứ vào bubble là dựng keyboard lên"): cửa sổ mới
+        // được focus, nên control đầu tiên nhận focus được (ô soạn) kéo bàn phím lên
+        // dù user chỉ muốn ĐỌC transcript.
+        //
+        // KHÔNG dùng SOFT_INPUT_STATE_ALWAYS_HIDDEN: cờ đó áp cho CẢ cửa sổ suốt vòng
+        // đời, nên chạm vào ô soạn sau đó bàn phím cũng không hiện — đổi một khó chịu
+        // lấy một tính năng hỏng. Chỉ clearFocus một lần sau frame đầu (lúc onCreate
+        // window chưa attach, clearFocus sẽ bị bỏ), rồi để mặc định: user chạm ô soạn
+        // thì IME lên bình thường.
+        window.decorView.post {
+            if (isFinishing || isDestroyed) return@post
+            val hadFocus = window.decorView.findFocus()
+            window.decorView.clearFocus()
+            // Chẩn đoán để kiểm được trên máy: nếu bàn phím vẫn tự lên thì dòng
+            // `bubble-ime` cho biết lúc đó cái gì đang giữ focus.
+            BubbleDiag.report(
+                this, "bubble-ime", pane,
+                "had=" + (hadFocus?.javaClass?.simpleName ?: "-"),
+            )
+        }
         setContent {
             BubbleRoot(
                 queueVm = vm,

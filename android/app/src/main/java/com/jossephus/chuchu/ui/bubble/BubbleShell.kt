@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
@@ -181,10 +182,15 @@ fun BubbleShell(
             .background(colors.background)
             // Bubble thật thường không có system bar (insets = 0); split-screen thì có —
             // thiếu cái này là band chui dưới status bar / composer dưới thanh gesture.
-            // 18/10: hợp safeDrawing với IME (max mỗi phía) để bàn phím lên/xuống là
-            // layout trượt theo animation ngay trong cửa sổ, không nhường cho
-            // adjustResize (xem manifest AgentBubbleActivity) — hết nhịp nền xám.
-            .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime)),
+            //
+            // 23/10 (user: "lúc hạ keyboard xuống còn một khoảng xám"): .exclude(ime).
+            // Manifest khai windowSoftInputMode=adjustResize nên WINDOW đã tự co giãn
+            // theo bàn phím. Cộng thêm WindowInsets.ime ở đây là hai cơ chế cùng trừ
+            // một khoảng: khi bàn phím HIỆN thì trừ đôi, khi HẠ thì window giãn ra
+            // ngay còn insets IME animation chậm hơn — vài khung hình còn padding
+            // trong khi window đã cao lại, hiện ra đúng khoảng xám user thấy.
+            // Một nguồn sự thật: window lo IME, Compose chỉ lo safeDrawing.
+            .windowInsetsPadding(WindowInsets.safeDrawing.exclude(WindowInsets.ime)),
     ) {
         BubbleBand(
             title = title,
