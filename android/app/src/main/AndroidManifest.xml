@@ -96,7 +96,7 @@
             android:exported="false"
             android:allowEmbedded="true"
             android:resizeableActivity="true"
-            android:windowSoftInputMode="adjustResize"
+            android:windowSoftInputMode="adjustNothing"
             android:theme="@style/Theme.Chuchu" />
 
         <service

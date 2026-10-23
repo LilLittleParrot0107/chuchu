@@ -359,6 +359,13 @@ internal fun QueueComposer(
                 .background(colors.surfaceVariant)
                 .border(1.dp, if (canSend) colors.accent.copy(alpha = 0.45f) else colors.border)
                 .padding(horizontal = 10.dp, vertical = 5.dp),
+            // 23/10 (user: "không thấy snippet" — ô soạn khuất chữ): CenterVertically
+            // + maxLines=4 trong khung chỉ minHeight 56dp làm dòng 1 và 4 bị đẩy ra
+            // ngoài khung khi chữ xuống 3–4 dòng (4 dòng cần 80dp chữ + 10dp đệm).
+            // Căn TOP để dòng đầu luôn nằm trong khung; chiều cao Row tự lớn theo nội
+            // dung vì đây là Row trong Column không bị ép.
+            // Căn theo chiều dọc của TỪNG item không còn phù hợp: ô chữ cần chiếm hết
+            // chiều cao khung và tự căn nội dung bên trong, còn nút/attachment căn giữa.
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -387,7 +394,9 @@ internal fun QueueComposer(
                 // bằng bàn phím mềm (trước đây Enter gửi luôn, maxLines=4 vô dụng).
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                 modifier = Modifier.weight(1f)
-                    .padding(vertical = 10.dp)
+                    // đệm dọc nhỏ: khung đã có padding 5dp + minHeight 56dp lo phần
+                    // "thoáng"; 10dp nữa làm 4 dòng vượt khung và trôi khỏi tầm mắt.
+                    .padding(vertical = 4.dp)
                     .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                     // Chạm vào ô gõ = bàn phím sắp chiếm nửa màn -> panel máy
                     // phải hạ xuống, không thì nó chắn mất chỗ gõ (user 3/9).

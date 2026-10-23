@@ -90,8 +90,15 @@ class AgentBubbleActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Compose IME insets đáng tin từ API 30; Android 10 (minSdk 24) với
-        // adjustNothing sẽ để bàn phím che composer. Fallback resize cho máy cũ.
+        // 23/10 (user: "khoảng xám vẫn còn" sau khi thử adjustResize+exclude(ime)):
+        // đổi sang hướng ngược lại — manifest khai adjustNothing cho bubble, Compose
+        // tự lo IME bằng WindowInsets.ime union sẵn trong BubbleShell. Window KHÔNG
+        // co giãn theo bàn phím nên không còn hai cơ chế tranh nhau; layout trượt
+        // theo animation của chính insets, hết khung hình lệch.
+        //
+        // API < 30: insets IME chưa đáng tin (setDecorFitsSystemWindows mới có từ R,
+        // trước đó ime insets hay về 0), nên vẫn resize cho máy cũ — nó không chạy
+        // WindowInsets.ime theo animation nên không có khung hình lệch.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
