@@ -355,10 +355,15 @@ internal fun QueueComposer(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .defaultMinSize(minHeight = 56.dp)
+                // 23/10 (user: "thanh chat và nút send lệch chiều rộng"): khung gõ
+                // cao 56dp trong khi nút SEND chỉ minHeight 34dp, nên hai thứ nằm
+                // cạnh nhau mà lệch hẳn một khoảng dọc. Cho khung bằng đúng chiều cao
+                // nút (34dp) để thành MỘT hàng thẳng; khi gõ nhiều dòng khung vẫn tự
+                // cao lên vì đây là defaultMinSize, không phải height cứng.
+                .defaultMinSize(minHeight = 34.dp)
                 .background(colors.surfaceVariant)
                 .border(1.dp, if (canSend) colors.accent.copy(alpha = 0.45f) else colors.border)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .padding(horizontal = 10.dp, vertical = 2.dp),
             // 23/10 (user: "không thấy snippet" — ô soạn khuất chữ): CenterVertically
             // + maxLines=4 trong khung chỉ minHeight 56dp làm dòng 1 và 4 bị đẩy ra
             // ngoài khung khi chữ xuống 3–4 dòng (4 dòng cần 80dp chữ + 10dp đệm).
@@ -394,9 +399,9 @@ internal fun QueueComposer(
                 // bằng bàn phím mềm (trước đây Enter gửi luôn, maxLines=4 vô dụng).
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                 modifier = Modifier.weight(1f)
-                    // đệm dọc nhỏ: khung đã có padding 5dp + minHeight 56dp lo phần
-                    // "thoáng"; 10dp nữa làm 4 dòng vượt khung và trôi khỏi tầm mắt.
-                    .padding(vertical = 4.dp)
+                    // đệm dọc 2dp: khung cao 34dp, 1 dòng chữ ~20sp + 2+2 đệm + 2+2
+                    // của khung = 28dp, vừa trong 34. Nhiều dòng thì khung tự cao.
+                    .padding(vertical = 2.dp)
                     .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                     // Chạm vào ô gõ = bàn phím sắp chiếm nửa màn -> panel máy
                     // phải hạ xuống, không thì nó chắn mất chỗ gõ (user 3/9).
