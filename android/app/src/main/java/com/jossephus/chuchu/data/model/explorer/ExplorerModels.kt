@@ -26,13 +26,10 @@ data class ExplorerState(
     val gain: List<ExplorerGain> = emptyList(),
     val projects: List<ExplorerProject> = emptyList(),
     val yields: List<ExplorerYield> = emptyList(),
-    val x: List<ExplorerBuzz> = emptyList(),
-    /** Buzz V3 tách lane MARKET (macro/AI/KOL) khỏi ALPHA. App chưa render tab này. */
-    val market: List<ExplorerMarket> = emptyList(),
-    /** Dossier 24h theo slug: nguồn sự thật cho ProjectSheet và NEW-project Buzz cards. */
+    // 23/10: `x`, `market`, `follow` đã bị bỏ khỏi payload cùng pipeline BUZZ/FOLLOW.
+    // Tab PROJECTS đọc `ProjectsPayload` (out/projects.json) thay cho ba danh sách này.
+    /** Dossier 24h theo slug: nguồn sự thật cho ProjectSheet. */
     val details: Map<String, ExplorerProjectDetail> = emptyMap(),
-    /** Subtab FOLLOW (29/9): account mới trên For You + chưa follow + ≥2 endorsers. */
-    val follow: List<ExplorerFollow> = emptyList(),
     /**
      * Khối `hot` do pipeline ghi (22/10): dự án TVL tăng mạnh nhất 7 ngày, gồm
      * `projects` · `pools` · `gainers`. App chỉ dùng `projects` — nó là nguồn
@@ -40,6 +37,48 @@ data class ExplorerState(
      * nên bỏ qua là mất dự án khỏi tab PROJECTS.
      */
     val hot: ExplorerHot? = null,
+)
+
+/**
+ * `out/projects.json` (23/10) — bảng dự án duy nhất do `mkt discover2` ghi.
+ *
+ * Tách khỏi `ExplorerState`: bảng này thay cho ba sub-tab cũ (buzz/follow/projects),
+ * nên nó có nhịp cập nhật riêng và không nên phụ thuộc explorer.json.
+ * Mỗi dòng tự khai `sources` (nguồn nào bắt được) và `signals` (vì sao nó ở đây) —
+ * đó là thứ danh sách phẳng cũ không có.
+ */
+@Serializable
+data class ProjectsPayload(
+    val ts: Long = 0L,
+    val count: Int = 0,
+    val projects: List<ProjectEntry> = emptyList(),
+)
+
+@Serializable
+data class ProjectEntry(
+    /** Slug DefiLlama, hoặc `x:<handle>` / `dex:<name>` khi chưa có protocol. */
+    val key: String = "",
+    val name: String = "",
+    val img: String? = null,
+    val category: String? = null,
+    val chains: List<String> = emptyList(),
+    val tvl: Double? = null,
+    @SerialName("growth7d") val growth7d: Double? = null,
+    @SerialName("age_days") val ageDays: Double? = null,
+    @SerialName("handle_x") val handleX: String? = null,
+    val website: String? = null,
+    /** Nguồn đã xác nhận dự án: defillama · x · dexscreener · known. */
+    val sources: List<String> = emptyList(),
+    /** Vì sao nó ở đây: "list 10d", "TVL +196%/7d", "6 endorsers". */
+    val signals: List<String> = emptyList(),
+    /** Từng bị exploit — vẫn hiện nhưng không chen vào top "mới". */
+    val risky: Boolean = false,
+    /** Điểm xếp hạng do pipeline tính (nguồn + độ mới + đà tăng). */
+    val score: Double = 0.0,
+    /** Các phiên bản đã gộp vào dòng này ("Aero Basic", "Aero Lite"...). */
+    val versions: List<String> = emptyList(),
+    /** Slug của mọi phiên bản — để tra dossier của bản đã gộp. */
+    @SerialName("merged_keys") val mergedKeys: List<String> = emptyList(),
 )
 
 /**
@@ -375,43 +414,5 @@ fun ExplorerState.projectRows(): List<ExplorerProjectRow> {
         }
     }
 
-    // 22/10 (user: "cả proj, buzz, to follow về hết thành project — mục đích cuối
-    // vẫn là săn project"): account FOLLOW cũng thành một dòng trong cùng lưới.
-    // Không khớp được với dự án nào (đo thật: 0/19 khớp qua handle, tên, hay tw)
-    // nên chúng là dòng RIÊNG, đứng sau mọi dự án; ba số đổi thành followers /
-    // bài đăng / endorsers. Thẻ dự án xếp trước vì có TVL để so, account không có.
-    follow.forEach { f ->
-        val handle = f.handle.trim().lowercase()
-        if (handle.isBlank()) return@forEach
-        val key = "acct:$handle"
-        if (bySlug.containsKey(key)) return@forEach
-        bySlug[key] = ExplorerProjectRow(
-            key = key,
-            name = f.name.ifBlank { f.handle },
-            img = f.img,
-            // 23/10: TVL DefiLlama khớp qua twitter (cộng các phần cùng dự án).
-            // null = chưa có trên DefiLlama, không phải 0.
-            tvl = f.tvl,
-            g7 = null,
-            age = null,
-            chain = "@" + f.handle,
-            chainCount = 0,
-            summary = f.bio.trim().takeIf { it.isNotBlank() }
-                ?: f.head.trim().takeIf { it.isNotBlank() },
-            stale = false,
-            kind = ProjectRowKind.ACCOUNT,
-            handle = handle,
-            followers = f.followers.trim().takeIf { it.isNotBlank() },
-            posts = f.nPosts,
-            endorsers = f.endorsers.size,
-            website = f.website?.trim()?.takeIf { it.isNotBlank() },
-        )
-    }
-
-    // Dự án trước (có TVL để xếp), rồi account theo followers giảm dần.
-    val projects = bySlug.values.filter { it.kind == ProjectRowKind.PROJECT }
-        .sortedByDescending { it.tvl ?: -1.0 }
-    val accounts = bySlug.values.filter { it.kind == ProjectRowKind.ACCOUNT }
-        .sortedByDescending { it.endorsers }
-    return projects + accounts
+    return bySlug.values.sortedByDescending { it.tvl ?: -1.0 }
 }

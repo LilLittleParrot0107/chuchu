@@ -246,31 +246,9 @@ fun DbtopScreen(
                 },
             )
 
-            // Dải sub-tab giờ nằm NGOÀI pager, suy ra từ currentPage; bấm thì nhảy
-            // thẳng trang còn vuốt thì đi lần lượt qua từng sub-tab (user chốt 27/9).
-            // WATCH từ 5/10 chỉ còn một trang nên không có dải sub-tab nữa.
-            val subTabs = when (currentGroup) {
-                DbtopGroup.PROJ -> listOf(
-                    "BUZZ" to (ui.explorer?.x?.size ?: 0),
-                    "FOLLOW" to (ui.explorer?.follow?.size ?: 0),
-                    // 22/10: đếm theo danh sách ĐÃ GỘP (hot + projects + details),
-                    // nếu không số trên tab thấp hơn số thẻ trong grid.
-                    "PROJECTS" to (ui.explorer?.projectRows()?.size ?: 0),
-                )
-                else -> null
-            }
-            if (subTabs != null) {
-                KohiSubTabs(
-                    tabs = subTabs,
-                    selectedIndex = (currentPage - currentGroup.firstPage).coerceIn(0, subTabs.size - 1),
-                    onSelect = { index ->
-                        // Sub-tab cũng nhảy thẳng, cùng luật với tab chính (user 27/9).
-                        coroutineScope.launch {
-                            pagerState.scrollToPage(currentGroup.firstPage + index)
-                        }
-                    },
-                )
-            }
+            // 23/10: dải sub-tab của PROJ đã bị xoá cùng 3 sub-tab cũ (BUZZ/FOLLOW/
+            // PROJECTS). PROJ giờ là MỘT trang — bảng dự án duy nhất — nên không còn
+            // dải thứ hai nằm dưới tab band.
 
             // HorizontalPager: vuốt trái/phải đi lần lượt 6 trang — POS · SPEND ·
             // WATCH (tokens + gainers gộp) · BUZZ · FOLLOW · PROJECTS (5/10 gộp WATCH,
@@ -372,29 +350,12 @@ fun DbtopScreen(
                         moneyDisplay = ui.moneyDisplay,
                         vndRate = ui.spending?.usdVnd ?: 0.0,
                     )
-                    else -> ProjectsSubPane(
-                        sub = page - DbtopGroup.PROJ.firstPage,
-                        explorer = ui.explorer,
-                        geminiKey = geminiKey,
-                        hiddenFollows = viewModel.hiddenFollows.collectAsStateWithLifecycle().value,
-                        onHideFollow = viewModel::hideFollow,
-                        onUnhideAllFollows = viewModel::unhideAllFollows,
+                    else -> ProjectsPane(
+                        payload = ui.projects,
+                        details = ui.explorer?.details ?: emptyMap(),
+                        filter = ui.projFilter,
+                        onFilter = viewModel::setProjectFilter,
                     )
-                }
-            }
-            }
-
-            // Màn hẹp: detail là BOTTOM SHEET (user đòi 27/8 từ popup giữa màn)
-            if (!wide && currentGroup == DbtopGroup.POS) {
-                selectedRow?.let { row ->
-                    val dismiss = { viewModel.togglePosition(row.positionKey()) }
-                    com.jossephus.chuchu.ui.components.KohiBottomSheet(onDismiss = dismiss) {
-                        PositionDetailPane(
-                            row = row,
-                            showYield = currentPerDay != null && (row.expiry == null || row.expiry > nowSec),
-                            onClose = dismiss,
-                            maxHeight = 560.dp,
-                        )
                     }
                 }
             }

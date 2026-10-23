@@ -133,6 +133,17 @@ class SettingsRepository(context: Context) {
             return "$base/chuchu/market/out/explorer.json"
         }
 
+    /**
+     * Bảng dự án (23/10) — `mkt discover2` ghi riêng file này thay vì nhét vào
+     * explorer.json, để tab PROJECTS không phụ thuộc nhịp của explorer.
+     */
+    val resolvedProjectsUrl: String
+        get() {
+            val portal = _webPortalUrl.value.trim().trimEnd('/')
+            val base = if (portal.isNotEmpty()) portal else DEFAULT_WEB_PORTAL_URL.trimEnd('/')
+            return "$base/chuchu/market/out/projects.json"
+        }
+
     /** Che do hien tien cua dashboard (USD/VND/HIDDEN) — nho qua cac lan mo app. */
     var dbtopMoneyDisplay: String
         get() = prefs.getString(KEY_DBTOP_MONEY, null) ?: "USD"

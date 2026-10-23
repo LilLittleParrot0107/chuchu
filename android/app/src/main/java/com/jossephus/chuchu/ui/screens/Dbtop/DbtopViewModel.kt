@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.jossephus.chuchu.data.model.explorer.ProjectsPayload
+import com.jossephus.chuchu.ui.screens.Dbtop.ProjectFilter
 import com.jossephus.chuchu.data.model.dbtop.DappRow
 import com.jossephus.chuchu.data.model.dbtop.DataFreshness
 import com.jossephus.chuchu.data.model.dbtop.DbtopState
@@ -202,8 +204,12 @@ data class DbtopUiState(
     val spending: SpendingState? = null,
     /** flow.json (22/9): dòng USDC/USDT vào/ra ví chính; null = chưa tải được. */
     val flow: FlowState? = null,
-    /** explorer.json (26/9): gói projects/yield/X buzz cho 2 tab PROJECTS + BUZZ. */
+    /** explorer.json: dossier + trend/gain/yield. (X buzz và follow đã bỏ 23/10.) */
     val explorer: ExplorerState? = null,
+    /** projects.json (23/10): bảng dự án duy nhất — nguồn của tab PROJ. */
+    val projects: ProjectsPayload? = null,
+    /** Bộ lọc đang chọn trong tab PROJECTS (nhớ qua các lần đổi tab trong phiên). */
+    val projFilter: ProjectFilter = ProjectFilter.ALL,
     val moneyDisplay: MoneyDisplay = MoneyDisplay.USD,
 ) {
     /**
@@ -275,6 +281,8 @@ class DbtopViewModel(
     private var flowClientUrl: String? = null
     private var explorerClient: JsonFileClient<ExplorerState>? = null
     private var explorerClientUrl: String? = null
+    private var projectsClient: JsonFileClient<ProjectsPayload>? = null
+    private var projectsClientUrl: String? = null
     private val refreshMutex = Mutex()
 
     init {
@@ -374,6 +382,11 @@ class DbtopViewModel(
             _ui.update { it.copy(flow = flowResult.state) }
         }
         // explorer.json (26/9) cho tab PROJECTS + BUZZ; cùng nhịp poll, 304 giữ bản cũ.
+        // Bảng dự án: file RIÊNG, cùng nhịp poll. 304 hoặc lỗi thì giữ bản cũ.
+        val projectsResult = withContext(Dispatchers.IO) { getOrCreateProjectsClient().fetch() }
+        if (projectsResult is JsonFileClient.FetchResult.Fresh) {
+            _ui.update { it.copy(projects = projectsResult.state) }
+        }
         val explorerResult = withContext(Dispatchers.IO) { getOrCreateExplorerClient().fetch() }
         if (explorerResult is JsonFileClient.FetchResult.Fresh) {
             _ui.update { it.copy(explorer = explorerResult.state) }
@@ -446,6 +459,21 @@ class DbtopViewModel(
         return JsonFileClient(url, FlowState.serializer()).also {
             flowClient = it
             flowClientUrl = url
+        }
+    }
+
+    /** Đặt bộ lọc tab PROJECTS: chỉ đổi state cục bộ, không gọi mạng. */
+    fun setProjectFilter(f: ProjectFilter) {
+        _ui.update { it.copy(projFilter = f) }
+    }
+
+    private fun getOrCreateProjectsClient(): JsonFileClient<ProjectsPayload> {
+        val url = settings.resolvedProjectsUrl
+        val existing = projectsClient
+        if (existing != null && url == projectsClientUrl) return existing
+        return JsonFileClient(url, ProjectsPayload.serializer()).also {
+            projectsClient = it
+            projectsClientUrl = url
         }
     }
 
