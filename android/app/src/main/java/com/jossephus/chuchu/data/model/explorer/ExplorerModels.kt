@@ -68,6 +68,18 @@ data class ExplorerFollow(
     val head: String = "",
     val bio: String = "",
     val followers: String = "",
+    /**
+     * TVL DefiLlama khớp cho dự án này (23/10). Cộng các protocol cùng `twitter`
+     * nếu một dự án có nhiều phần (paradex = Bridge+Perps+Spot+Options). null =
+     * DefiLlama chưa có — KHÔNG phải 0, và không được vẽ thành $0.
+     */
+    val tvl: Double? = null,
+    @SerialName("llama_slug") val llamaSlug: String? = null,
+    /**
+     * Website dự án tự khai trên X (khối UserUrl). Khi DefiLlama không có dự án,
+     * đây là trang để agent đọc trước khi viết dossier; app cũng hiện link này.
+     */
+    val website: String? = null,
 )
 
 /** Một dòng TRENDING: thứ tự = hạng trending CoinGecko, mc_rank = hạng vốn hoá. */
@@ -282,6 +294,8 @@ data class ExplorerProjectRow(
     val endorsers: Int = 0,
     /** Chỉ ACCOUNT: bài mới nhất để lấp chỗ summary. */
     val head: String? = null,
+    /** Chỉ ACCOUNT: website dự án tự khai trên X — mở được, và là trang agent đọc. */
+    val website: String? = null,
 )
 
 enum class ProjectRowKind { PROJECT, ACCOUNT }
@@ -375,7 +389,9 @@ fun ExplorerState.projectRows(): List<ExplorerProjectRow> {
             key = key,
             name = f.name.ifBlank { f.handle },
             img = f.img,
-            tvl = null,
+            // 23/10: TVL DefiLlama khớp qua twitter (cộng các phần cùng dự án).
+            // null = chưa có trên DefiLlama, không phải 0.
+            tvl = f.tvl,
             g7 = null,
             age = null,
             chain = "@" + f.handle,
@@ -388,6 +404,7 @@ fun ExplorerState.projectRows(): List<ExplorerProjectRow> {
             followers = f.followers.trim().takeIf { it.isNotBlank() },
             posts = f.nPosts,
             endorsers = f.endorsers.size,
+            website = f.website?.trim()?.takeIf { it.isNotBlank() },
         )
     }
 

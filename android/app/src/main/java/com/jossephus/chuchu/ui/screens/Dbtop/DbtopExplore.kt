@@ -131,8 +131,14 @@ private fun ProjectsPane(explorer: ExplorerState) {
                 row = row,
                 onClick = {
                     if (row.kind == ProjectRowKind.ACCOUNT) {
-                        // Account: sang X, không có sheet nội bộ để mở.
-                        row.handle?.let { openUrl(context, "https://x.com/" + it) }
+                        // Account: có website tự khai thì mở trang dự án (đúng chỗ
+                        // agent đọc), không có mới rơi về hồ sơ X.
+                        val web = row.website
+                        if (!web.isNullOrBlank()) {
+                            openUrl(context, httpUrl(web))
+                        } else {
+                            row.handle?.let { openUrl(context, "https://x.com/" + it) }
+                        }
                     } else {
                         // Dự án chỉ còn trong details không có ExplorerProject để mở
                         // sheet; dựng một bản mỏng từ dòng đã gộp để sheet vẫn mở
@@ -213,15 +219,27 @@ private fun ProjectCard(
             // Số chính: dự án = TVL, account = followers. Cùng một vị trí trên thẻ
             // để hai loại dòng đọc được cùng một nhịp mắt.
             val isAccount = row.kind == ProjectRowKind.ACCOUNT
+            // 23/10: account là DỰ ÁN — có TVL thì hiện TVL như mọi dự án, chỉ
+            // khi DefiLlama chưa có mới lui về followers. Không vẽ "$0" cho dự án
+            // chưa có TVL (người đọc sẽ tưởng dự án chết).
+            val hasTvl = row.tvl != null && row.tvl > 0.0
             Column {
                 ChuText(
-                    if (isAccount) "FOLLOWERS" else "TVL",
+                    when {
+                        !isAccount -> "TVL"
+                        hasTvl -> "TVL"
+                        else -> "FOLLOWERS"
+                    },
                     style = type.labelSmall,
                     color = colors.textMuted,
                     maxLines = 1,
                 )
                 ChuText(
-                    if (isAccount) row.followers ?: "—" else DeFiFormatter.formatUsdCompact(row.tvl),
+                    when {
+                        !isAccount -> DeFiFormatter.formatUsdCompact(row.tvl)
+                        hasTvl -> DeFiFormatter.formatUsdCompact(row.tvl)
+                        else -> row.followers ?: "—"
+                    },
                     style = type.title.copy(
                         fontFamily = FontFamily.Monospace,
                         fontFeatureSettings = "tnum",
@@ -319,8 +337,15 @@ private fun ProjectCard(
                 }
                 ChuText(
                     buildString {
-                        append(row.chain ?: "DefiLlama")
-                        if (row.chainCount > 1) append(" +").append(row.chainCount - 1)
+                        // Account có website tự khai thì hiện nó — đó là trang agent
+                        // đọc khi DefiLlama không có dự án, và bấm được để mở.
+                        val web = row.website
+                        if (isAccount && !web.isNullOrBlank()) {
+                            append(web)
+                        } else {
+                            append(row.chain ?: "DefiLlama")
+                            if (row.chainCount > 1) append(" +").append(row.chainCount - 1)
+                        }
                     },
                     style = type.labelSmall,
                     color = colors.textMuted,

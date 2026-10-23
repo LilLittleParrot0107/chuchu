@@ -176,4 +176,37 @@ class ExplorerProjectRowsTest {
         val state = ExplorerState(follow = listOf(ExplorerFollow(handle = "  ", name = "Ghost")))
         assertTrue(state.projectRows().isEmpty())
     }
+
+    @Test
+    fun accountWithDefiLlamaTvlShowsTvlNotFollowers() {
+        // 23/10: account là dự án — khớp được DefiLlama thì phải mang TVL như dự án
+        // thường, vì đó mới là số người ta so. followers chỉ là chỗ lui khi chưa có.
+        val state = ExplorerState(
+            follow = listOf(
+                ExplorerFollow(handle = "paradex", name = "Paradex", followers = "65,3",
+                    tvl = 26_117_472.06, llamaSlug = "paradex-bridge", website = "app.paradex.trade"),
+            ),
+        )
+        val row = state.projectRows().single()
+        assertEquals(ProjectRowKind.ACCOUNT, row.kind)
+        assertEquals(26_117_472.06, row.tvl!!, 0.01)
+        assertEquals("app.paradex.trade", row.website)
+        assertEquals("65,3", row.followers)
+    }
+
+    @Test
+    fun accountWithoutTvlKeepsTvlNull() {
+        // null = DefiLlama chưa có, KHÔNG phải 0 — thẻ phải lui về followers chứ
+        // không vẽ "$0" (người đọc sẽ tưởng dự án đã chết).
+        val state = ExplorerState(
+            follow = listOf(
+                ExplorerFollow(handle = "axisrobotics", name = "Axis Robotics", followers = "67,1",
+                    website = "linktr.ee/axisrobotics"),
+            ),
+        )
+        val row = state.projectRows().single()
+        assertNull(row.tvl)
+        assertEquals("67,1", row.followers)
+        assertEquals("linktr.ee/axisrobotics", row.website)
+    }
 }
