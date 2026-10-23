@@ -134,7 +134,18 @@ class ChatSnapshotCache(private val maxPanes: Int = MAX_CHAT_SNAPSHOTS) {
     /** Cất snapshot đang xem; bỏ qua trang trắng để khỏi đè cache cũ. */
     fun store(pane: String, snapshot: ChatUiState) {
         if (snapshot.messages.isEmpty() && snapshot.rev.isBlank()) return
-        snapshots[pane] = snapshot
+        // 23/10 (user: nút SEND kẹt ở "[…]", không bấm được): snapshot là ảnh chụp
+        // để MỞ LẠI màn chat, không phải để khôi phục thao tác đang bay. `sending`
+        // (và `answering`/`loading`) là trạng thái của một request cụ thể — lưu nó
+        // vào cache rồi `openChat` làm `cached.copy(...)` là nút bị khoá vĩnh viễn
+        // cho tới khi có request mới thành công, mà request đó không bao giờ chạy
+        // vì nút đã khoá. Đúng vòng lặp chết người dùng gặp.
+        snapshots[pane] = snapshot.copy(
+            sending = false,
+            answering = false,
+            loading = false,
+            error = null,
+        )
     }
 
     /** Đổi server (saveConfig): snapshot cũ là của qsrv khác — bỏ hết. */
