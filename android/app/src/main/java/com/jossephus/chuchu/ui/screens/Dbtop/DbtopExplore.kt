@@ -310,8 +310,13 @@ private fun ProjectCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             } else {
+                // 23/10 (user: "vẫn hiển thị nhưng coi như là không thu thập được"):
+                // account không khớp DefiLlama và không có website thì nói đúng sự
+                // thật là chưa thu thập được, thay vì "chưa có dossier" (câu đó dành
+                // cho dự án đã biết tới nhưng dossier chưa viết xong).
                 ChuText(
-                    "Chưa có dossier cho dự án này.",
+                    if (isAccount) "Chưa thu thập được thông tin dự án."
+                    else "Chưa có dossier cho dự án này.",
                     style = type.labelSmall,
                     color = colors.textMuted,
                     maxLines = 2,
