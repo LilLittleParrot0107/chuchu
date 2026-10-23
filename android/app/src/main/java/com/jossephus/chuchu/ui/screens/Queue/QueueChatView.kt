@@ -564,15 +564,29 @@ internal fun ParasFold(key: String, paras: List<String>, textSize: TextUnit, ton
     if (paras.isEmpty()) return
     val colors = ChuColors.current
     val type = ChuTypography.current
-    var open by remember(key) { mutableStateOf(false) }
+    // 23/10 (user: "chat không load được phản hồi"): DSH ghi MỖI tool-call là một
+    // assistant/message, nên một lượt dài thành 40–50 đoạn và tất cả bị gộp vào đây,
+    // chỉ còn đoạn cuối hiện ra. Đo trên /chat thật của một session: 50 message ->
+    // 3 bubble, 49 đoạn nằm sau nút "earlier" đóng sẵn — người đọc thấy như mất phản
+    // hồi. Trên ngưỡng này thì MỞ SẴN: gộp vẫn giữ được nhịp đọc khi lượt ngắn, còn
+    // lượt dài thì nội dung phải hiện, không bắt người dùng đi tìm.
+    val autoOpen = paras.size >= AUTO_OPEN_PARAS
+    var open by remember(key) { mutableStateOf(autoOpen) }
     ChuText(
         text = if (open) "▴ ${paras.size} earlier" else "· ${paras.size} earlier ▾",
         style = type.labelSmall,
-        color = colors.textMuted,
+        color = if (autoOpen) colors.textSecondary else colors.textMuted,
         modifier = Modifier.noRippleClickable { open = !open }.padding(vertical = 2.dp),
     )
     if (open) paras.forEach { MiniMarkdownText(it, fontSize = textSize, tone = tone) }
 }
+
+/**
+ * Số đoạn dẫn trước mà từ đó nội dung mở sẵn. 6 là ngưỡng thực dụng: dưới đó là
+ * "một lượt có vài bước" (gộp lại đọc gọn hơn), trên đó là "một lượt dài" — giấu đi
+ * thì thành mất phản hồi.
+ */
+private const val AUTO_OPEN_PARAS = 6
 
 /**
  * Một lần gọi tool — mục 4 (duyệt 17/9): tool THÀNH CÔNG chỉ còn một dòng nhỏ

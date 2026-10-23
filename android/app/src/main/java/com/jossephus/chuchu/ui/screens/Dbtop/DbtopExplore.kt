@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -66,6 +67,7 @@ import com.jossephus.chuchu.data.repository.BuzzTranslationStore
 import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuCard
+import com.jossephus.chuchu.ui.components.noRippleClickable
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.components.KohiCompactAction
@@ -118,7 +120,15 @@ internal fun ProjectsPane(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(rows, key = { it.key }) { entry ->
-                ProjectCard(entry = entry, onClick = { openEntry = entry })
+                // 23/10 (user: "để cho các card cùng size"): aspectRatio cố định
+                // khiến mọi ô trong lưới cao BẰNG NHAU, bất kể tên 1 hay 2 dòng,
+                // có signals hay không. Không có nó, LazyVerticalGrid cho mỗi ô cao
+                // theo nội dung và lưới so le ngay từ hàng đầu.
+                ProjectCard(
+                    entry = entry,
+                    onClick = { openEntry = entry },
+                    modifier = Modifier.aspectRatio(CARD_ASPECT),
+                )
             }
             if (rows.isEmpty()) {
                 item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
@@ -145,11 +155,95 @@ internal fun ProjectsPane(
                 onDismiss = { openEntry = null },
             )
         } else {
-            // Chưa có dossier: mở trang dự án (đúng trang agent đọc), không có website
-            // thì mở hồ sơ X, không có nữa thì giữ sheet đóng vì không có gì để mở.
-            val target = entry.website ?: entry.handleX?.let { "https://x.com/$it" }
-            if (target != null) openUrl(context, httpUrl(target))
-            openEntry = null
+            // 23/10 (user: "ấn vào thì lại không ra được tóm tắt"): đo trên payload
+            // thật, chỉ 28/201 dự án có dossier — 173 cái còn lại bấm vào là nhảy
+            // web hoặc không làm gì, người dùng tưởng app hỏng. Giờ mở MỘT SHEET nói
+            // rõ chưa có dossier và cho chọn: mở trang dự án, hoặc mở X. Không có
+            // link nào thì sheet vẫn hiện để câu trả lời không phải là im lặng.
+            PendingDossierSheet(
+                entry = entry,
+                onOpen = { target ->
+                    openUrl(context, httpUrl(target))
+                    openEntry = null
+                },
+                onDismiss = { openEntry = null },
+            )
+        }
+    }
+}
+
+/**
+ * Dự án CHƯA có dossier. Thay vì im lặng hoặc tự nhảy sang browser (làm người dùng
+ * tưởng bấm hụt), sheet nói rõ tình trạng và đưa các đường đi có thật.
+ */
+@Composable
+private fun PendingDossierSheet(
+    entry: ProjectEntry,
+    onOpen: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    val site = entry.website
+    val x = entry.handleX
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.55f))
+            .clickable(onClick = onDismiss),
+        contentAlignment = Alignment.Center,
+    ) {
+        ChuCard(
+            modifier = Modifier
+                .fillMaxWidth(0.9f)
+                .clickable(enabled = false) {},
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ChuText(
+                    entry.name,
+                    style = type.title.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                ChuText(
+                    "Chưa có dossier cho dự án này. Dossier do agent viết, mỗi lượt "
+                        + "làm được vài dự án nên phần lớn bảng còn chờ.",
+                    style = type.labelSmall,
+                    color = colors.textSecondary,
+                )
+                val why = entry.signals.joinToString(" · ")
+                if (why.isNotBlank()) {
+                    ChuText("Tín hiệu: $why", style = type.labelSmall, color = colors.textMuted)
+                }
+                if (!site.isNullOrBlank()) {
+                    ChuText(
+                        "↗ ${site}",
+                        style = type.label.copy(fontWeight = FontWeight.Bold),
+                        color = colors.accent,
+                        modifier = Modifier.noRippleClickable { onOpen(site) },
+                    )
+                }
+                if (!x.isNullOrBlank()) {
+                    ChuText(
+                        "↗ x.com/$x",
+                        style = type.label.copy(fontWeight = FontWeight.Bold),
+                        color = colors.accent,
+                        modifier = Modifier.noRippleClickable { onOpen("https://x.com/$x") },
+                    )
+                }
+                ChuText(
+                    "đóng",
+                    style = type.labelSmall,
+                    color = colors.textMuted,
+                    modifier = Modifier
+                        .noRippleClickable(onClick = onDismiss)
+                        .padding(top = 4.dp),
+                )
+            }
         }
     }
 }
@@ -196,22 +290,32 @@ private fun ProjectFilterBar(
     }
 }
 
+/**
+ * Tỉ lệ mỗi ô trong lưới PROJECTS (rộng : cao). 0.78 cho thẻ 2 cột trên màn 390dp
+ * ra khoảng 175 × 224dp — đủ cho tên 2 dòng, TVL, cặp số, 2 dòng tín hiệu và footer.
+ * Cố định để mọi ô cao bằng nhau; đổi số này là đổi chiều cao cả lưới.
+ */
+private const val CARD_ASPECT = 0.78f
+
 @Composable
 private fun ProjectCard(
     entry: ProjectEntry,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     // KHÔNG bo góc: app dùng RectangleShape cho mọi card (xem ChuCard.kt).
     ChuCard(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
     ) {
         Column(
-            modifier = Modifier.padding(start = 11.dp, end = 11.dp, top = 11.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 11.dp, end = 11.dp, top = 11.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(verticalAlignment = Alignment.Top) {
                 RemoteLogo(url = entry.img, fallback = "◆", tint = colors.accent, size = 24.dp)
@@ -287,6 +391,9 @@ private fun ProjectCard(
                 color = colors.textSecondary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                // weight: khối này ăn hết chỗ còn lại, đẩy footer xuống đáy ô — nhờ
+                // vậy hai card cạnh nhau luôn kết thúc ở cùng một đường.
+                modifier = Modifier.weight(1f),
             )
             Box(
                 Modifier
