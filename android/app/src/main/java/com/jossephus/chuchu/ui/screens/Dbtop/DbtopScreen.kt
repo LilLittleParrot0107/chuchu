@@ -87,10 +87,13 @@ fun DbtopScreen(
     }
     // %APR ung voi moi 1 USD/ngay — chinh he so bien truc USD thanh truc APR.
     val aprFactor = remember(capForKpi) { if (capForKpi > 0.0) 365.0 / capForKpi * 100.0 else null }
-    // 3/10 (user): GROSS APR theo 30d — chỉ ngày đo đủ (coverage >= MIN_COVERAGE,
-    // cùng ngưỡng với chart) mới vào trung bình; helper trong engine để test được.
-    val gross30Apr = remember(ratePoints, capForKpi) {
-        CashflowEngine.grossApr30(ratePoints, capForKpi)
+    // 24/10 (ảnh user: NET RUN-RATE APR +38,0% > GROSS APR 29,3% — vô lý vì net
+    // phải nhỏ hơn gross): dùng gross trên CÙNG cửa sổ trailing với net. Trước đây
+    // gross lấy trung bình 30 ngày còn net lấy currentPerDay tức thời, nên hai số
+    // đo hai thời điểm khác nhau và không so sánh được.
+    // grossApr30() vẫn giữ nguyên cho chỗ khác cần khung 30 ngày.
+    val gross30Apr = remember(ratePoints, capForKpi, currentPerDay) {
+        CashflowEngine.grossAprTrailing(currentPerDay, ratePoints, capForKpi)
     }
     val kpiSummary = remember(capForKpi, currentPerDay, gross30Apr, ratePoints, windowedPoints) {
         CashflowEngine.computeKpis(capForKpi, currentPerDay, gross30Apr, ratePoints.lastOrNull()?.trailSpend, windowedPoints)

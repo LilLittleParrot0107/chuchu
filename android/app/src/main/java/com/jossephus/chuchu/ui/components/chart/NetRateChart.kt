@@ -277,6 +277,37 @@ object CashflowEngine {
         if (rates.isEmpty() || cap <= 0.0) return null
         return rates.average() * 365.0 / cap * 100.0
     }
+
+    /**
+     * GROSS APR trên CÙNG cửa sổ trailing với [computeKpis] — để hai số cạnh nhau
+     * so sánh được.
+     *
+     * 24/10 (ảnh user: NET RUN-RATE APR +38,0% cao hơn GROSS APR 29,3%): hai số này
+     * trước đây đo hai khung KHÁC NHAU — gross lấy trung bình 30 ngày, net lấy
+     * `currentPerDay` tức thời. Net > gross vì thế không phải lỗi số học mà là so
+     * hai thứ khác thời gian, và người đọc không có cách nào biết. Net = gross − chi
+     * tiêu chỉ đúng khi cả hai cùng khung.
+     *
+     * `dailyGross` ở đây tính y như trong computeKpis (ưu tiên currentPerDay, thiếu
+     * thì suy từ tổng/cov) nên net ≤ gross theo đúng định nghĩa.
+     */
+    fun grossAprTrailing(
+        currentPerDay: Double?,
+        points: List<NetRatePoint>,
+        cap: Double,
+    ): Double? {
+        if (cap <= 0.0) return null
+        val n = points.size.coerceAtLeast(1)
+        val totalGross = points.sumOf { it.gross }
+        val totalCov = points.sumOf { it.coverage }
+        val dailyGross = currentPerDay ?: when {
+            totalGross <= 0.0 -> 0.0
+            totalCov > MIN_COVERAGE -> totalGross / totalCov
+            else -> totalGross / n
+        }
+        if (dailyGross <= 0.0) return null
+        return dailyGross * 365.0 / cap * 100.0
+    }
 }
 
 /**

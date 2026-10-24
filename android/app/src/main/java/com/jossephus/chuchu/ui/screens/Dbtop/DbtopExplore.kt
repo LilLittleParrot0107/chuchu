@@ -280,10 +280,12 @@ private fun ProjectFilterBar(
     ) {
         ProjectFilter.entries.forEach { f ->
             val count = payload.projects.count { f.accepts(it) }
-            // Nhãn kèm số để biết chip nào còn nội dung — chip rỗng là dấu hiệu bộ lọc
-            // không khớp dữ liệu thật (bản nháp đầu có chip "Mới" đúng 1 dự án).
+            // 24/10 (ảnh user: chip "Đang tăng" và "Chưa list" KHÔNG có số, chỉ chip
+            // đang chọn mới có): số phải hiện ở MỌI chip, nếu không người đọc không
+            // biết bộ lọc nào còn nội dung — và một chip 0 trông y hệt chip có dữ liệu.
+            // Chip 0 vẫn hiện "0" để thấy rõ là rỗng.
             KohiCompactAction(
-                label = if (filter == f) "${f.label} $count" else f.label,
+                label = "${f.label} $count",
                 onClick = { onFilter(f) },
             )
         }
@@ -306,10 +308,13 @@ private fun ProjectCard(
     val colors = ChuColors.current
     val type = ChuTypography.current
     // KHÔNG bo góc: app dùng RectangleShape cho mọi card (xem ChuCard.kt).
+    // 24/10 (user: "thẻ cao gần 500dp mà nội dung chỉ 1/4"): `.fillMaxWidth()` SAU
+    // `aspectRatio` làm mất tỉ lệ — modifier xếp theo thứ tự, fillMaxWidth đặt chiều
+    // rộng tuyệt đối rồi aspectRatio tính lại từ đó, và trong LazyVerticalGrid ô đã
+    // được đo theo cột nên thẻ ra VUÔNG thay vì 0.78. Để caller quyết kích thước,
+    // ở đây chỉ thêm clickable.
     ChuCard(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
+        modifier = modifier.clickable(onClick = onClick),
     ) {
         Column(
             modifier = Modifier
@@ -385,15 +390,20 @@ private fun ProjectCard(
                 }
             }
             // Vì sao dự án này ở đây — thứ danh sách phẳng cũ không có.
+            // 24/10: lọc "đã biết" khỏi phần hiện. Đó là ghi chú nội bộ của pipeline
+            // ("slug này có trong explorer.json cũ"), không phải tín hiệu về dự án —
+            // 29/201 card mang nó và nó chỉ làm dòng chữ dài thêm.
             ChuText(
-                entry.signals.joinToString(" · ").ifBlank { "chưa có tín hiệu riêng" },
+                entry.signals.filterNot { it == "đã biết" }.joinToString(" · ")
+                    .ifBlank { "chưa có tín hiệu riêng" },
                 style = type.labelSmall,
                 color = colors.textSecondary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                // weight: khối này ăn hết chỗ còn lại, đẩy footer xuống đáy ô — nhờ
-                // vậy hai card cạnh nhau luôn kết thúc ở cùng một đường.
-                modifier = Modifier.weight(1f),
+                // KHÔNG weight (24/10): `weight(1f)` ăn hết chỗ trống và đẩy footer
+                // xuống đáy, tạo khoảng rỗng ~380px giữa nội dung và chân thẻ — xấu
+                // hơn hẳn việc footer nằm ngay sau nội dung. Thẻ đã cùng chiều cao
+                // nhờ aspectRatio ở trên, nên footer lệch vài dp cũng không sao.
             )
             Box(
                 Modifier
