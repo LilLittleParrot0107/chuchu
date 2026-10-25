@@ -63,9 +63,8 @@ class ChatPageParseTest {
     fun clockAndAge() {
         assertEquals("", chatClock("rác"))
         assertEquals(5, chatClock("2026-09-16T05:04:31.123Z").length)
-        // 4B (duyệt preview 16/10): bỏ tiền tố "updated " — meta gọn, màn gập còn thấy cwd.
-        assertEquals("12s ago", chatAge(1_000_000L, 1_012_000L))
-        assertEquals("3m ago", chatAge(1_000_000L, 1_000_000L + 3 * 60_000L))
-        assertEquals("", chatAge(0L))
+        // 26/10: chatAge() đã bị xoá — hàng meta của chat chỉ còn thư mục làm việc
+        // (user: "giữ đc đúng cái file location thôi"), nên không còn tuổi tin nhắn
+        // để định dạng. Test của nó đi cùng hàm.
     }
 }

@@ -326,7 +326,11 @@ fun QueueScreen(
                 title = if (chatOpen) cleanSessionName(chat.name) else "QUEUE",
                 // Tên phiên tô màu theo loại agent khi mở CHAT (như roster).
                 titleColor = if (chatOpen) AgentKind.of(chatAgent?.agent).sessionColor(chatAgent?.name ?: chat.name) else colors.textPrimary,
-                status = if (chatOpen) "· CHAT" else status,
+                // 26/10 (user: "ai cũng biết đây là chat rồi"): bỏ hậu tố "· CHAT".
+                // Màn này chỉ có một nghĩa — đang mở hội thoại — nên nhãn lặp lại
+                // điều người dùng vừa bấm để vào. Khi không mở chat thì vẫn hiện
+                // status thật của QUEUE (đang tải, tạm dừng, có việc chờ).
+                status = if (chatOpen) "" else status,
                 statusColor = if (chatOpen) colors.textSecondary else statusColor,
                 // Không có nút back trong app (user chốt 16/9): back hệ thống đóng chat (BackHandler) hoặc rời màn.
                 onBack = null,
@@ -661,7 +665,7 @@ internal fun ChatThreadView(
     // Tuổi chat phải nhích theo đồng hồ, không đóng băng ở lúc compose.
     val now by rememberTicking(30_000L)
     Column(modifier = modifier) {
-        ChatMetaRow(chat, chatAgent, now)
+        ChatMetaRow(chat)
         QueueChatView(
             chat = chat,
             onLoadOlder = onLoadOlder,
@@ -686,50 +690,40 @@ internal fun ChatThreadView(
 }
 
 /**
- * Hàng meta của chat: trạng thái · tuổi · cwd. Model picker đã bị bỏ (20/10):
- * model do profile/agent tự quyết, không đổi trong conversation.
+ * Hàng meta của chat: CHỈ còn thư mục làm việc.
+ *
+ * Model picker bỏ 20/10 (profile/agent tự quyết). Trạng thái, loại agent và tuổi
+ * tin nhắn bỏ 26/10 — cả ba đã hiện ở chỗ khác, xem chú thích trong hàm.
  */
 @Composable
-private fun ChatMetaRow(
-    chat: ChatUiState,
-    chatAgent: QueueAgent?,
-    now: Long,
-) {
+private fun ChatMetaRow(chat: ChatUiState) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    val kind = AgentKind.of(chatAgent?.agent)
-    val meta = buildString {
-        if (kind == AgentKind.DSH) append("DSH · ")
-        append(chatAgent?.label?.lowercase() ?: "…")
-        chatAge(chat.updatedAt, now).takeIf { it.isNotEmpty() }?.let { append(" · $it") }
-        if (chat.cwd.isNotBlank()) {
-            val home = chat.home.trimEnd('/')
-            val shortCwd = if (home.isNotBlank() && chat.cwd.startsWith(home)) {
-                "~" + chat.cwd.removePrefix(home)
-            } else {
-                chat.cwd
-            }
-            append(" · $shortCwd")
-        }
+    // 26/10 (user: "trong dải này có quá nhiều phần thừa… giữ đúng cái file
+    // location thôi"). Bỏ bốn thứ, mỗi thứ đều lặp điều người dùng đã biết:
+    //   • "DSH ·"       — loại agent đã hiện bằng màu tên phiên ở band trên
+    //   • "working"     — trạng thái đã có ở danh sách agent và ở nút gửi
+    //   • "0s ago"      — tuổi tin nhắn; trong hội thoại đang mở thì luôn là "vừa xong"
+    //   • chấm màu      — cùng thông tin với chữ "working", thêm một ký tự để đọc
+    // Còn lại đúng một thứ KHÔNG suy ra được từ chỗ khác: thư mục đang làm việc.
+    val cwd = chat.cwd.trim()
+    if (cwd.isBlank()) return
+    val home = chat.home.trimEnd('/')
+    val shortCwd = if (home.isNotBlank() && cwd.startsWith(home)) {
+        "~" + cwd.removePrefix(home)
+    } else {
+        cwd
     }
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ChuText(
-            chatAgent?.let { "${runtimeDot(it)} " } ?: "… ",
-            style = type.labelSmall,
-            color = chatAgent?.let { sessionStatusColor(it) } ?: colors.textMuted,
-        )
-        ChuText(
-            meta,
-            style = type.labelSmall,
-            color = colors.textMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-    }
+    ChuText(
+        shortCwd,
+        style = type.labelSmall,
+        color = colors.textMuted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    )
 }
 
 /** Việc cần làm với một cú back khi đang ở màn Queue. */
