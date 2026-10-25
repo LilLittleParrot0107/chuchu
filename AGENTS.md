@@ -90,6 +90,42 @@ Inspired by [TigerStyle](https://github.com/tigerbeetle/tigerbeetle/blob/main/do
 - Explain *why* the code exists, not *what* it does
 - Document non-obvious thresholds, timing values, protocol details
 
+## UI: no labels that repeat what the reader knows
+
+The user should not have to point out each redundant element one at a time.
+`python3 tools/ui_slop.py` encodes the five rules below; `python3 test/test_ui_slop.py`
+proves the tool catches the real regressions and does not cry wolf on clean code.
+
+**L1 — a label that repeats the screen name.** `· CHAT` in the chat header: the
+screen has exactly one meaning, and the user just tapped to get here.
+
+**L2 — one state painted twice in a composable.** A coloured dot plus the word
+`working` plus the send button's state: three renderings of one fact.
+
+**L3 — stacked separators.** `TITLE · · CHAT`, from a separator appended to a
+string that already ended in one.
+
+**L4 — an age that is always zero.** `0s ago` in the header of the conversation
+you are reading. Dashboard freshness is different: there `JUST NOW` tells you
+whether the data is stale, so it stays.
+
+**L5 — a word that adds nothing.** An all-caps one-word label duplicating its own
+screen name, or a label whose neighbouring value already says it.
+
+The test is not "is this element useful" — almost everything is useful in
+isolation. It is **"can the reader derive this from something already on the
+screen?"** If yes, it is noise, and a second copy costs attention every time the
+screen is opened.
+
+What stays, and why: tab names (the only thing saying where you are), section
+labels (`SectionLabel("USAGE")` names its region), fallback labels
+(`ifBlank { "MACHINE" }` covers empty data), enum values and `when` branches
+(data, not labels), and anything that differs between the two places it appears.
+
+When a rule fires, read the source line before changing it — the tool reports
+context precisely because these distinctions need judgement. When a rule is
+wrong, tighten the rule and add a test; do not silence the finding.
+
 ## Progress Tracking
 
 **The commit message is the only progress record.** Do not keep a parallel
