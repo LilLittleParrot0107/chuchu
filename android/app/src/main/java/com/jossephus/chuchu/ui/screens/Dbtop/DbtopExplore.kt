@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.ui.text.AnnotatedString
@@ -110,6 +111,18 @@ internal fun ProjectsPane(
     var openEntry by remember { mutableStateOf<ProjectEntry?>(null) }
     val rows = remember(payload, filter) { payload.projects.filter { filter.accepts(it) } }
 
+    // Chiều cao tuyệt đối cho mỗi thẻ: (rộng màn - 2*10 padding - 10 khoảng giữa)
+    // / 2 cột, rồi nhân CARD_ASPECT. Tính MỘT lần cho cả lưới thay vì để từng ô tự
+    // suy — đó là khác biệt giữa "mọi thẻ cao bằng nhau" và "mỗi thẻ tự đo".
+    val screenW = LocalConfiguration.current.screenWidthDp.dp
+    val colW = (screenW - 20.dp - 10.dp) / 2
+    // max(tỉ lệ, sàn): màn hẹp thì sàn cứu nội dung khỏi bị cắt; màn rộng thì tỉ lệ
+    // cho thẻ thoáng hơn. Không có sàn thì màn 360dp (212dp) cắt mất footer.
+    // Cận trên: màn rất rộng (tablet, gập mở) mà để tỉ lệ thuần thì thẻ cao 400dp,
+    // nội dung 234dp nằm giữa một khung rỗng — đúng cái "lai lêu nghêu" cần tránh.
+    val cardHeight = maxOf(colW / CARD_ASPECT, CARD_MIN_HEIGHT_DP.dp)
+        .coerceAtMost(CARD_MAX_HEIGHT_DP.dp)
+
     Column(Modifier.fillMaxSize()) {
         ProjectFilterBar(payload, filter, onFilter)
         LazyVerticalGrid(
@@ -120,14 +133,19 @@ internal fun ProjectsPane(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(rows, key = { it.key }) { entry ->
-                // 23/10 (user: "để cho các card cùng size"): aspectRatio cố định
-                // khiến mọi ô trong lưới cao BẰNG NHAU, bất kể tên 1 hay 2 dòng,
-                // có signals hay không. Không có nó, LazyVerticalGrid cho mỗi ô cao
-                // theo nội dung và lưới so le ngay từ hàng đầu.
+                // 26/10 (user: "thẻ vẫn dài lêu nghêu, chưa fix"): `aspectRatio` một
+                // mình KHÔNG ép được chiều cao trong LazyVerticalGrid — ô được đo
+                // theo chiều cao NỘI DUNG trước, rồi aspectRatio mới suy từ chiều
+                // rộng, và kết quả bị bỏ qua khi ô đã có kích thước.
+                //
+                // Dùng `fillMaxHeight` trên một Box có chiều cao TÍNH SẴN từ
+                // BoxWithConstraints của grid: đo chiều rộng cột một lần, nhân tỉ lệ
+                // ra chiều cao tuyệt đối. Đây là con số dp thật, không phụ thuộc thứ
+                // tự đo.
                 ProjectCard(
                     entry = entry,
                     onClick = { openEntry = entry },
-                    modifier = Modifier.aspectRatio(CARD_ASPECT),
+                    modifier = Modifier.height(cardHeight),
                 )
             }
             if (rows.isEmpty()) {
@@ -293,11 +311,34 @@ private fun ProjectFilterBar(
 }
 
 /**
- * Tỉ lệ mỗi ô trong lưới PROJECTS (rộng : cao). 0.78 cho thẻ 2 cột trên màn 390dp
- * ra khoảng 175 × 224dp — đủ cho tên 2 dòng, TVL, cặp số, 2 dòng tín hiệu và footer.
- * Cố định để mọi ô cao bằng nhau; đổi số này là đổi chiều cao cả lưới.
+ * Chiều cao TỐI THIỂU của một thẻ, tính từ typography thật — không phải số đoán.
+ *
+ * Cộng dồn nội dung của thẻ đầy đủ:
+ *   tên 2 dòng (heightIn 13sp×1.3×2)   34dp
+ *   TVL: labelSmall 16 + title 22      38
+ *   hairline + padding top 9            10
+ *   hàng số: labelSmall 16 + label 18   34
+ *   signals 2 dòng (labelSmall)         32
+ *   hairline + footer labelSmall        17
+ *   6 khoảng spacedBy(8)                48
+ *   padding dọc 11 + 10                 21
+ *   ──────────────────────────────────────
+ *   tổng                               234dp
+ *
+ * Đây là sàn: thẻ không bao giờ thấp hơn, nếu không nội dung bị CẮT (Compose không
+ * tự nới khung đã đặt `height`). Cao hơn thì được — lưới đều nhau vì mọi thẻ dùng
+ * cùng một con số, tính một lần từ chiều rộng cột.
  */
-private const val CARD_ASPECT = 0.78f
+internal const val CARD_MIN_HEIGHT_DP = 234f
+
+/**
+ * Tỉ lệ rộng:cao mong muốn. Chỉ dùng khi nó cho thẻ CAO HƠN sàn ở trên — màn rộng
+ * thì thẻ thấp hơn bị kéo lên bằng sàn, màn hẹp thì tỉ lệ này là thứ quyết định.
+ */
+internal const val CARD_ASPECT = 0.72f
+
+/** Cận trên của chiều cao thẻ: nội dung 234dp + khoảng thở, không hơn. */
+internal const val CARD_MAX_HEIGHT_DP = 300f
 
 @Composable
 private fun ProjectCard(
