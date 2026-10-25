@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import com.jossephus.chuchu.service.agents.BubbleDiag
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -69,6 +70,22 @@ fun DbtopScreen(
     val currentPerDay = ui.currentPerDay(nowSec)
     val selectedRow = ui.state.rows.firstOrNull { it.positionKey() == ui.selectedPositionKey }
     val watchlistItems = remember(ui.state, ui.spending) { ui.state.buildWatchlist(ui.spending?.px24 ?: emptyMap()) }
+    // 26/10 (user: "scan token bên dashboard ngỏm"): tab WATCH trống. Logic
+    // `buildWatchlist` đã có test chạy trên chính số dư thật và cho ra MON + BTC,
+    // nên nếu trên máy vẫn trống thì nguyên nhân nằm ở dữ liệu app NHẬN được, không
+    // phải ở phép tính. Dòng log này ghi đúng những con số quyết định kết quả:
+    // bao nhiêu row/walletToken/px, và watchlist ra mấy dòng.
+    val diagCtx = LocalContext.current
+    LaunchedEffect(watchlistItems, ui.state, ui.spending) {
+        BubbleDiag.report(
+            diagCtx,
+            "dbtop-watch",
+            detail = "rows=${ui.state.rows.size} wallet=${ui.state.walletTokens.size} " +
+                "px=${ui.state.px.size} px24=${ui.spending?.px24?.size ?: -1} " +
+                "bench=${ui.state.benchmarks} out=${watchlistItems.size} " +
+                "syms=${watchlistItems.joinToString("/") { it.symbol }.take(60)}",
+        )
+    }
     // Bang summary va chart NET RATE dung CHUNG mot bo so KPI (user chot 26/9):
     // tinh mot lan o day roi truyen xuong, thay vi moi noi tu tinh lai.
     val spendByDay = ui.spending?.byDay ?: emptyMap()
