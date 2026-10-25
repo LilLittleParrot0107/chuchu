@@ -19,6 +19,9 @@ import kotlinx.coroutines.flow.asStateFlow
 
 class SettingsRepository(context: Context) {
 
+    /** Giữ lại để các tầng khác (diag) ghi được log mà không phải truyền Context. */
+    val appContext: Context = context.applicationContext
+
     /** Rev transcript đã xem theo pane (tab Queue · CHAT, 16/9): "CHAT · MỚI" khi rev đổi. */
     private val chatSeenPrefs: SharedPreferences =
         context.getSharedPreferences("queue_chat_seen", Context.MODE_PRIVATE)

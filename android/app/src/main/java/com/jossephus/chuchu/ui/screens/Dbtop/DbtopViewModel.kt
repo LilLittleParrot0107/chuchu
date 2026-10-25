@@ -16,6 +16,7 @@ import com.jossephus.chuchu.data.network.DbtopClient
 import com.jossephus.chuchu.data.network.JsonFileClient
 import com.jossephus.chuchu.data.repository.DbtopCacheManager
 import com.jossephus.chuchu.data.repository.SettingsRepository
+import com.jossephus.chuchu.service.agents.BubbleDiag
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -387,9 +388,16 @@ class DbtopViewModel(
         if (projectsResult is JsonFileClient.FetchResult.Fresh) {
             _ui.update { it.copy(projects = projectsResult.state) }
         }
+        // 26/10 (user: "cả lô token cũng mất luôn"): tab WATCH trống cả danh sách
+        // token LẪN gainers, cả hai đều đọc từ `ui.explorer`. Trước đây nhánh này
+        // IM LẶNG khi fail — `FetchResult.Failed` không được ghi đi đâu, nên màn chỉ
+        // hiện trạng thái rỗng mà không ai biết vì sao. Ghi lại để lần sau có dấu vết.
         val explorerResult = withContext(Dispatchers.IO) { getOrCreateExplorerClient().fetch() }
-        if (explorerResult is JsonFileClient.FetchResult.Fresh) {
-            _ui.update { it.copy(explorer = explorerResult.state) }
+        when (explorerResult) {
+            is JsonFileClient.FetchResult.Fresh ->
+                _ui.update { it.copy(explorer = explorerResult.state) }
+            is JsonFileClient.FetchResult.Failed -> diagExplorer(settings.resolvedExplorerUrl)
+            JsonFileClient.FetchResult.Unchanged -> Unit
         }
 
         when (val result = withContext(Dispatchers.IO) { httpClient.fetch(forceRefresh = !isBackgroundPoll) }) {
@@ -465,6 +473,12 @@ class DbtopViewModel(
     /** Đặt bộ lọc tab PROJECTS: chỉ đổi state cục bộ, không gọi mạng. */
     fun setProjectFilter(f: ProjectFilter) {
         _ui.update { it.copy(projFilter = f) }
+    }
+
+    /** Ghi một dòng chẩn đoán khi explorer.json không đọc được (xem chỗ gọi). */
+    private fun diagExplorer(url: String) {
+        val app = settings.appContext
+        BubbleDiag.report(app, "dbtop-explorer", detail = "fail url=${url.take(80)}")
     }
 
     private fun getOrCreateProjectsClient(): JsonFileClient<ProjectsPayload> {
