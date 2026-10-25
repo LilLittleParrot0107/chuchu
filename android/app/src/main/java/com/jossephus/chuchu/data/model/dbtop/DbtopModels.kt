@@ -386,7 +386,8 @@ object DeFiFormatter {
      * Định dạng tiền tệ đầy đủ: $83,266.16 hoặc $83,266
      */
     fun formatUsd(amount: Double?, decimals: Int = 2): String {
-        if (amount == null) return "$0"
+        // 25/10 — cùng luật với formatUsdCompact: null là "chưa có số", không phải $0.
+        if (amount == null) return "—"
         val absVal = abs(amount)
         val sign = if (amount < 0) "-" else ""
         return String.format(Locale.US, "%s$%,.${decimals}f", sign, absVal)
@@ -395,16 +396,40 @@ object DeFiFormatter {
     /**
      * Định dạng tiền tệ thu gọn (Compact): $83.2k, $1.2M, $543
      */
+    /**
+     * 25/10 — ba lỗi biên, đo bằng cách chạy chính công thức này:
+     *
+     *   $999,999   -> "$1000.0k"   (phải là "$1.0M": làm tròn vượt ngưỡng đơn vị)
+     *   $999,999,999 -> "$1000.0M" (phải là "$1.0B")
+     *   $999.5     -> "$1,000"     (mất hậu tố k, phải là "$1.0k")
+     *   $0.99999   -> "$1.0000"    (làm tròn lên 1.0000 trong khi vẫn ở nhánh <$1)
+     *
+     * Cách sửa: chọn đơn vị theo giá trị ĐÃ LÀM TRÒN, không theo giá trị thô. Ngưỡng
+     * đổi sang 999_950 (nửa bước làm tròn của hàng nghìn) để số hiện ra không bao
+     * giờ vượt 1000 trong một đơn vị nhỏ hơn.
+     *
+     * `null` trả "—" chứ không "$0": chưa có số khác với bằng không.
+     */
     fun formatUsdCompact(amount: Double?): String {
-        if (amount == null) return "$0"
+        if (amount == null) return "—"
         val absVal = abs(amount)
         val sign = if (amount < 0) "-" else ""
         return when {
-            absVal >= 1_000_000 -> String.format(Locale.US, "%s$%.1fM", sign, absVal / 1_000_000.0)
-            absVal >= 1_000 -> String.format(Locale.US, "%s$%.1fk", sign, absVal / 1_000.0)
+            absVal >= 999_950_000_000.0 ->
+                String.format(Locale.US, "%s$%.1fT", sign, absVal / 1_000_000_000_000.0)
+            absVal >= 999_950_000.0 ->
+                String.format(Locale.US, "%s$%.1fB", sign, absVal / 1_000_000_000.0)
+            absVal >= 999_950.0 ->
+                String.format(Locale.US, "%s$%.1fM", sign, absVal / 1_000_000.0)
+            absVal >= 999.5 ->
+                String.format(Locale.US, "%s$%.1fk", sign, absVal / 1_000.0)
             absVal >= 100 -> String.format(Locale.US, "%s$%,.0f", sign, absVal)
             absVal >= 1 -> String.format(Locale.US, "%s$%,.2f", sign, absVal)
-            else -> String.format(Locale.US, "%s$%,.4f", sign, absVal)
+            // 0 thật phải là "$0", không phải "<$0.0001": dự án có TVL bằng 0 vẫn
+            // khác dự án chưa có số. Chỉ số KHÁC 0 mà quá nhỏ mới dùng dấu "<".
+            absVal == 0.0 -> "$0"
+            absVal >= 0.0001 -> String.format(Locale.US, "%s$%,.4f", sign, absVal)
+            else -> String.format(Locale.US, "%s<$0.0001", sign)
         }
     }
 
@@ -435,8 +460,15 @@ object DeFiFormatter {
     /**
      * Định dạng tỷ lệ phần trăm: +10.19%, -0.36%, 21.05%
      */
+    /**
+     * 25/10 — `null` KHÁC `0`. Trước đây trả "0.0%" cho null, nên 42/185 dự án chưa
+     * có `growth7d` (dự án chỉ có X, hoặc DefiLlama không trả change_7d) hiện "0.0%"
+     * màu xám — người đọc hiểu là "dự án đứng yên", sự thật là "không có số".
+     * Cùng lỗi với `formatUsdCompact(null)` → "$0" (dự án chết) trong khi thật ra
+     * chưa list DefiLlama.
+     */
     fun formatPercent(pct: Double?, showPlusSign: Boolean = true, decimals: Int = 2): String {
-        if (pct == null) return "0.0%"
+        if (pct == null) return "—"
         val prefix = if (showPlusSign && pct > 0) "+" else ""
         return String.format(Locale.US, "%s%,.${decimals}f%%", prefix, pct)
     }

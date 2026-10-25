@@ -126,4 +126,43 @@ class DbtopModelsTest {
         assertEquals("-0.36%", DeFiFormatter.formatPercent(-0.36))
     }
 
+    /**
+     * Bốn lỗi biên của `formatUsdCompact`, đo bằng cách chạy chính công thức cũ:
+     *
+     *     $999,999     -> "$1000.0k"   (vượt ngưỡng đơn vị, phải "$1.0M")
+     *     $999,999,999 -> "$1000.0M"   (phải "$1.0B")
+     *     $999.5       -> "$1,000"     (mất hậu tố k, phải "$1.0k")
+     *     $0.99999     -> "$1.0000"    (làm tròn lên trong khi vẫn ở nhánh <$1)
+     *
+     * Nguyên nhân chung: chọn đơn vị theo giá trị THÔ rồi mới làm tròn, nên số đã
+     * làm tròn có thể vượt ngưỡng của đơn vị nhỏ hơn.
+     */
+    @Test
+    fun testUsdCompactRoundingBoundaries() {
+        assertEquals("$1.0M", DeFiFormatter.formatUsdCompact(999_999.0))
+        assertEquals("$1.0M", DeFiFormatter.formatUsdCompact(999_950.0))
+        assertEquals("$1.0B", DeFiFormatter.formatUsdCompact(999_999_999.0))
+        assertEquals("$1.0k", DeFiFormatter.formatUsdCompact(999.5))
+        // $999.4 vẫn phải ở dạng số đầy đủ, không nhảy lên 1.0k.
+        assertEquals("$999", DeFiFormatter.formatUsdCompact(999.4))
+        // Dưới $1: làm tròn 4 chữ số không được vượt lên 1.0000.
+        assertEquals("$1.0000", DeFiFormatter.formatUsdCompact(0.99999))
+        assertEquals("$0.5000", DeFiFormatter.formatUsdCompact(0.5))
+        assertEquals("<$0.0001", DeFiFormatter.formatUsdCompact(0.00001))
+    }
+
+    /**
+     * `null` KHÁC `0`. 42/185 dự án chưa có `growth7d` và 19 chưa có TVL — hiện
+     * "0.0%"/"$0" khiến người đọc tưởng dự án đứng yên hoặc đã chết, trong khi sự
+     * thật là chưa có số.
+     */
+    @Test
+    fun testNullIsNotZero() {
+        assertEquals("—", DeFiFormatter.formatPercent(null))
+        assertEquals("—", DeFiFormatter.formatUsdCompact(null))
+        // Số 0 thật thì vẫn phải hiện 0.
+        assertEquals("0.00%", DeFiFormatter.formatPercent(0.0))
+        assertEquals("$0", DeFiFormatter.formatUsdCompact(0.0))
+    }
+
 }

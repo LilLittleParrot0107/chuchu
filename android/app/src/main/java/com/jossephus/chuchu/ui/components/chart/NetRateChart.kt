@@ -226,7 +226,6 @@ object CashflowEngine {
         avgDailySpend: Double?,
         points: List<DailyCashflowPoint>,
     ): CashflowKpiSummary {
-        val safeCap = if (cap > 0.0) cap else 1.0
         val n = points.size.coerceAtLeast(1)
         val totalGross = points.sumOf { it.gross }
         val totalSpend = points.sumOf { it.spend }
@@ -243,7 +242,12 @@ object CashflowEngine {
         }
         val runRatePerDay = dailyGross - avgDailySpend
 
-        val netApr = if (cap > 0.0) (runRatePerDay * 365.0 / safeCap) * 100.0 else null
+        // 25/10 — KHÔNG còn `safeCap = if (cap > 0) cap else 1.0`. Hằng số đó khiến
+        // một thay đổi nhỏ ở điều kiện dưới đây (vd bỏ phép kiểm `cap > 0`) sẽ tính
+        // APR trên vốn $1 và in ra 365.000% — sai theo kiểu không ai ngờ. Giờ `cap`
+        // dùng trực tiếp, và vốn <= 0 thì netApr = null như grossApr. Không còn
+        // hằng số dự phòng nào để lọt qua.
+        val netApr = if (cap > 0.0) (runRatePerDay * 365.0 / cap) * 100.0 else null
 
         // Tieu ma khong co yield thi ty le "tren yield" khong dinh nghia duoc —
         // tra null de UI hien "--", dung bao 100% (nghe nhu vua du, thuc ra dang an vao von).
