@@ -1,0 +1,194 @@
+package com.jossephus.chuchu.ui.render
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import androidx.activity.ComponentActivity
+import org.robolectric.Robolectric
+import org.robolectric.RuntimeEnvironment
+import com.jossephus.chuchu.ui.theme.ChuColors
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.dp
+import com.jossephus.chuchu.data.model.dbtop.DappDetail
+import com.jossephus.chuchu.data.model.dbtop.DappRow
+import com.jossephus.chuchu.data.model.dbtop.DbtopState
+import com.jossephus.chuchu.data.model.dbtop.TokenPosition
+import com.jossephus.chuchu.data.model.dbtop.WalletToken
+import com.jossephus.chuchu.data.model.explorer.ProjectEntry
+import com.jossephus.chuchu.data.model.explorer.ProjectsPayload
+import com.jossephus.chuchu.ui.screens.Dbtop.ProjectFilter
+import com.jossephus.chuchu.ui.screens.Dbtop.ProjectsPane
+import com.jossephus.chuchu.ui.screens.Dbtop.WatchlistMergedPane
+import com.jossephus.chuchu.ui.screens.Dbtop.buildWatchlist
+import com.jossephus.chuchu.ui.theme.ChuTheme
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+/**
+ * Render UI THẬT của app ra PNG, trong unit test, không cần máy.
+ *
+ * 26/10 (user: "prototype đ liên quan gì đến cái hiện tại"): HTML chỉ là hình vẽ
+ * lại bằng tay — nó không trả lời được "Compose sẽ vẽ cái này thành gì", vì chỉ
+ * Compose mới biết. Test này dựng đúng composable của app với theme thật, đo ở
+ * nhiều bề rộng, rồi ghi PNG vào `app/build/reports/ui/`.
+ *
+ * Dùng Robolectric (Android trên JVM) + `captureToImage()` của compose-ui-test.
+ * Chạy: `./gradlew :app:testDebugUnitTest --tests "*UiRenderTest*"`
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
+class UiRenderTest {
+
+    private val outDir = File("build/reports/ui").apply { mkdirs() }
+
+    // ─────────────────────────── dữ liệu thật ───────────────────────────
+
+    private fun project(name: String, tvl: Double, g7: Double, age: Double, sig: List<String>) =
+        ProjectEntry(
+            key = name.lowercase().replace(' ', '-'),
+            name = name,
+            tvl = tvl,
+            growth7d = g7,
+            ageDays = age,
+            chains = listOf("Robinhood Chain", "Base"),
+            signals = sig,
+            sources = listOf("defillama"),
+        )
+
+    private val projects = ProjectsPayload(
+        count = 8,
+        projects = listOf(
+            project("Metric V1", 16_974_774.0, 140.9, 10.0, listOf("list 10d", "TVL +141%/7d")),
+            project("Nullmask", 222_958.0, 131.1, 17.0, listOf("list 17d")),
+            project("Goo Exchange CLMM", 182_815.0, 88.4, 5.0, listOf("list 5d", "TVL +88%/7d")),
+            project("Nysa", 64_528.0, 41.2, 3.0, listOf("list 3d")),
+            project("Ace.Pro", 204_469.0, 33.8, 9.0, listOf("list 9d")),
+            project("Borro", 47_131.0, 22.5, 6.0, listOf("list 6d")),
+            project("Aero V2", 38_316_708.0, 795.0, 2.0, listOf("list 2d", "TVL +795%/7d")),
+            project("Morpho Midnight", 114_210_544.0, 1_132.0, 93.0, listOf("TVL +1132%/7d")),
+        ),
+    )
+
+    private val state = DbtopState(
+        px = mapOf("ETH" to 2351.78, "HYPE" to 77.164, "MON" to 0.0213, "BTC" to 80567.53),
+        benchmarks = listOf("BTC"),
+        walletTokens = listOf(
+            WalletToken(sym = "ETH", amt = 0.0033, usd = 7.93, px = 2351.78),
+        ),
+        rows = listOf(
+            DappRow(
+                proto = "Lending",
+                name = "Monad lending",
+                cap = 40_000.0,
+                perday = 12.4,
+                apr = 11.3,
+                detail = DappDetail(
+                    supply = listOf(
+                        TokenPosition(sym = "shMON", amt = 1000.0, px = 38.12, usd = 38_124.31),
+                        TokenPosition(sym = "WMON", amt = 117_000.0, px = 0.0214, usd = 2_512.0),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    // ─────────────────────────── helper ───────────────────────────
+
+    /**
+     * Dựng content trong một `ComposeView` thật rồi vẽ ra Bitmap.
+     *
+     * Không dùng `captureToImage()` của compose-ui-test: hàm đó cần window thật
+     * của Android và Robolectric không có — nó treo 2 giây rồi ném
+     * `ComposeTimeoutException`. `ComposeView` + `draw(Canvas)` chạy được ở
+     * Robolectric NATIVE (Skia thật), cho ra pixel thật.
+     */
+    private fun shoot(name: String, widthDp: Int, content: @Composable () -> Unit) {
+        val ctx = RuntimeEnvironment.getApplication()
+        val w = (widthDp * ctx.resources.displayMetrics.density).toInt()
+        val h = (900 * ctx.resources.displayMetrics.density).toInt()
+        lateinit var view: ComposeView
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().get().also { act ->
+            act.setContentView(ComposeView(act).also { view = it })
+            view.setContent {
+                ChuTheme {
+                    Box(Modifier.fillMaxSize().background(ChuColors.current.background)) { content() }
+                }
+            }
+            // Đo + bố cục + vẽ: ba bước tường minh vì không có vòng lặp frame của
+            // Android để tự làm.
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY),
+            )
+            view.layout(0, 0, w, h)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            canvas.drawColor(0xFF11111B.toInt())
+            view.draw(canvas)
+            File(outDir, "$name.png").outputStream().use {
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
+    }
+
+    // ─────────────────────────── các cảnh ───────────────────────────
+
+    /** PROJECTS ở bề rộng MÀN NGOÀI (410dp) — bố cục hiện tại. */
+    @Test
+    fun projectsCompact() {
+        shoot("projects-410", 410) {
+            ProjectsPane(
+                payload = projects,
+                details = emptyMap(),
+                filter = ProjectFilter.ALL,
+            )
+        }
+    }
+
+    /** PROJECTS ở bề rộng MÀN TRONG (853dp) — chỗ số cột cứng 2 lộ ra. */
+    @Test
+    fun projectsExpanded() {
+        shoot("projects-853", 853) {
+            ProjectsPane(
+                payload = projects,
+                details = emptyMap(),
+                filter = ProjectFilter.ALL,
+            )
+        }
+    }
+
+    /** WATCH ở 410dp. */
+    @Test
+    fun watchCompact() {
+        shoot("watch-410", 410) {
+            WatchlistMergedPane(
+                items = state.buildWatchlist(),
+                explorer = null,
+            )
+        }
+    }
+
+    /** WATCH ở 853dp — một cột danh sách trải hết chiều ngang. */
+    @Test
+    fun watchExpanded() {
+        shoot("watch-853", 853) {
+            WatchlistMergedPane(
+                items = state.buildWatchlist(),
+                explorer = null,
+            )
+        }
+    }
+}

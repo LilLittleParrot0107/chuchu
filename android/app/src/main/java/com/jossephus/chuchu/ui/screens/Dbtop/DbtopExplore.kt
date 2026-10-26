@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +59,7 @@ import com.jossephus.chuchu.data.model.explorer.ExplorerProject
 import com.jossephus.chuchu.data.model.explorer.ExplorerProjectDetail
 import com.jossephus.chuchu.data.model.explorer.ExplorerProjectRow
 import com.jossephus.chuchu.data.model.explorer.ProjectEntry
+import com.jossephus.chuchu.ui.layout.gridColumns
 import com.jossephus.chuchu.data.model.explorer.ProjectsPayload
 import com.jossephus.chuchu.data.model.explorer.ProjectRowKind
 import com.jossephus.chuchu.data.model.explorer.projectRows
@@ -114,19 +116,29 @@ internal fun ProjectsPane(
     // Chiều cao tuyệt đối cho mỗi thẻ: (rộng màn - 2*10 padding - 10 khoảng giữa)
     // / 2 cột, rồi nhân CARD_ASPECT. Tính MỘT lần cho cả lưới thay vì để từng ô tự
     // suy — đó là khác biệt giữa "mọi thẻ cao bằng nhau" và "mỗi thẻ tự đo".
-    val screenW = LocalConfiguration.current.screenWidthDp.dp
-    val colW = (screenW - 20.dp - 10.dp) / 2
+    // 26/10: số cột theo BỀ RỘNG THẬT, không cố định 2. Ở màn trong foldable
+    // (853dp) 2 cột cho thẻ 407dp trong khi nội dung cần ~204dp — thẻ thành chữ
+    // nhật ngang, dư nửa dưới. 4 cột ở đó cho thẻ 204dp, tỉ lệ 0.72 tự đúng và
+    // trần 300dp không còn cần thiết.
+    // Bề rộng PANE, không phải bề rộng màn: `LocalConfiguration.screenWidthDp`
+    // trả bề rộng cửa sổ hệ thống, nên trong test render ở 853dp nó vẫn đọc 411dp
+    // và cho ra 1 cột. `BoxWithConstraints` đo đúng khung được cấp.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val paneW = maxWidth
+    val cols = gridColumns(paneW - 20.dp, MIN_CARD_WIDTH_DP.dp)
+    val colW = (paneW - 20.dp - 10.dp * (cols - 1)) / cols
     // max(tỉ lệ, sàn): màn hẹp thì sàn cứu nội dung khỏi bị cắt; màn rộng thì tỉ lệ
     // cho thẻ thoáng hơn. Không có sàn thì màn 360dp (212dp) cắt mất footer.
-    // Cận trên: màn rất rộng (tablet, gập mở) mà để tỉ lệ thuần thì thẻ cao 400dp,
-    // nội dung 234dp nằm giữa một khung rỗng — đúng cái "lai lêu nghêu" cần tránh.
-    val cardHeight = maxOf(colW / CARD_ASPECT, CARD_MIN_HEIGHT_DP.dp)
-        .coerceAtMost(CARD_MAX_HEIGHT_DP.dp)
+    // 26/10: chiều cao = ĐÚNG nội dung cần, không theo tỉ lệ. Tỉ lệ 0.72 ở 4 cột
+    // cho 278dp trong khi nội dung cần 234dp — dư 44dp đáy trông như thẻ rỗng.
+    // Thẻ đều nhau vì mọi thẻ dùng cùng một con số, và con số đó là tổng đo từ
+    // typography thật (xem CARD_MIN_HEIGHT_DP).
+    val cardHeight = CARD_MIN_HEIGHT_DP.dp
 
     Column(Modifier.fillMaxSize()) {
         ProjectFilterBar(payload, filter, onFilter)
         LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
+            columns = GridCells.Fixed(cols),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -154,6 +166,7 @@ internal fun ProjectsPane(
                 }
             }
         }
+    }
     }
 
     openEntry?.let { entry ->
@@ -329,6 +342,13 @@ private fun ProjectFilterBar(
  * tự nới khung đã đặt `height`). Cao hơn thì được — lưới đều nhau vì mọi thẻ dùng
  * cùng một con số, tính một lần từ chiều rộng cột.
  */
+/**
+ * Bề rộng tối thiểu của một thẻ. 200dp là chỗ đủ cho tên 2 dòng + TVL + cặp số
+ * mà không phải Ellipsis quá sớm. Số cột = `floor(bề rộng / 200)`:
+ * 410dp → 2 cột · 853dp → 4 cột · 1000dp → 4 cột.
+ */
+internal const val MIN_CARD_WIDTH_DP = 200f
+
 internal const val CARD_MIN_HEIGHT_DP = 234f
 
 /**

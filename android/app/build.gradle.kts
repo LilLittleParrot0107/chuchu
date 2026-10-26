@@ -140,6 +140,13 @@ android {
         compose = true
         buildConfig = true
     }
+    // Robolectric cần tài nguyên Android thật (theme, string, drawable) để dựng
+    // môi trường — thiếu cờ này thì mọi test render UI đều ném ResourcesNotFound.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+    }
 }
 
 dependencies {
@@ -166,6 +173,17 @@ dependencies {
     // org.json cua Android chi la stub trong unit test (moi ham nem
     // "not mocked"). Them ban that de test parser hang doi chay duoc tren JVM.
     testImplementation("org.json:json:20240303")
+    // 26/10: render UI THẬT ra PNG trong unit test, không cần máy. Prototype HTML
+    // không trả lời được "Compose sẽ vẽ cái này thành gì" — chỉ Compose mới biết.
+    // Robolectric dựng môi trường Android trên JVM, ui-test-junit4 cho phép
+    // captureToImage(), rồi ghi PNG vào build/reports/ui/.
+    testImplementation("org.robolectric:robolectric:4.17")
+    // Robolectric 4.17 keo bcprov 1.85 nhung may offline chi co 1.86 — ep len ban
+    // co san thay vi bo test render (khong co mang de tai 1.85).
+    testImplementation("org.bouncycastle:bcprov-jdk18on:1.86")
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation("androidx.compose.ui:ui-test-manifest")
     androidTestImplementation(libs.androidx.junit)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material.icons.core)
