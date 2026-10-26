@@ -30,6 +30,8 @@ import com.jossephus.chuchu.ui.screens.Dbtop.SpendingView
 import com.jossephus.chuchu.data.model.explorer.ExplorerProjectDetail
 import com.jossephus.chuchu.data.model.explorer.ProjectEntry
 import com.jossephus.chuchu.data.model.explorer.ProjectsPayload
+import com.jossephus.chuchu.data.model.explorer.ExplorerState
+import com.jossephus.chuchu.data.model.explorer.ExplorerGain
 import com.jossephus.chuchu.ui.screens.Dbtop.ProjectFilter
 import com.jossephus.chuchu.ui.screens.Dbtop.ProjectsPane
 import com.jossephus.chuchu.ui.screens.Dbtop.WatchlistMergedPane
@@ -173,6 +175,29 @@ class UiRenderTest {
                     ),
                 ),
             ),
+        ),
+    )
+
+    /**
+     * Explorer có gainer THẬT. Trước đây các cảnh WATCH truyền `explorer = null`
+     * nên cột phải luôn hiện "NO EXPLORER DATA" — ảnh không chứng minh được bố cục
+     * hai cột, chỉ chứng minh nhánh rỗng. Fixture phải đủ dữ liệu để lộ vấn đề.
+     */
+    private val explorer = ExplorerState(
+        ts = "26/10 16:00",
+        gain = listOf(
+            ExplorerGain(sym = "CAP", asset = "cap-4", name = "Cap", rank = 194,
+                mcap = 169_189_522.0, vol24 = 114_153_163.0, volx = 2.78,
+                chg24 = 36.8, chg7d = 57.3, chg30d = 108.1, px = 0.108417),
+            ExplorerGain(sym = "AERO", asset = "aerodrome", name = "Aerodrome", rank = 88,
+                mcap = 1_120_000_000.0, vol24 = 88_000_000.0, volx = 1.9,
+                chg24 = 21.4, chg7d = 33.2, chg30d = 41.0, px = 1.24),
+            ExplorerGain(sym = "MORPHO", asset = "morpho", name = "Morpho", rank = 61,
+                mcap = 2_410_000_000.0, vol24 = 41_000_000.0, volx = 1.4,
+                chg24 = 18.2, chg7d = 22.8, chg30d = 30.1, px = 2.31),
+            ExplorerGain(sym = "NYSA", asset = "nysa", name = "Nysa", rank = 412,
+                mcap = 64_500_000.0, vol24 = 9_100_000.0, volx = 3.1,
+                chg24 = 14.7, chg7d = 41.2, chg30d = 55.0, px = 0.42),
         ),
     )
 
@@ -430,7 +455,7 @@ class UiRenderTest {
     @Test
     fun appWatchFold() {
         shootApp("app-watch-853", 853, DbtopGroup.WATCH) {
-            WatchlistMergedPane(items = state.buildWatchlist(), explorer = null)
+            WatchlistMergedPane(items = state.buildWatchlist(), explorer = explorer)
         }
     }
 
