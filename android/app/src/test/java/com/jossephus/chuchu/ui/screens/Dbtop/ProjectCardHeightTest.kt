@@ -1,65 +1,70 @@
 package com.jossephus.chuchu.ui.screens.Dbtop
 
+import com.jossephus.chuchu.ui.layout.WindowSize
+import com.jossephus.chuchu.ui.layout.gridColumns
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Chiều cao thẻ PROJECTS. Lỗi thật 26/10: thẻ "dài lêu nghêu" — nội dung bị cắt
- * hoặc khung rỗng, tuỳ màn hình.
+ * Số cột và chiều cao thẻ PROJECTS.
  *
- * `aspectRatio` một mình KHÔNG ép được chiều cao trong `LazyVerticalGrid`: ô được
- * đo theo nội dung trước, rồi tỉ lệ mới suy từ chiều rộng và kết quả bị bỏ qua.
- * Nên chiều cao phải là một con số dp tính sẵn, có SÀN (nội dung không bị cắt) và
- * TRẦN (không thành khung rỗng trên màn rộng).
+ * 26/10: bỏ `CARD_ASPECT` và `CARD_MAX_HEIGHT_DP`. Hai hằng số đó tồn tại chỉ để
+ * chứa lỗi "grid luôn 2 cột": ở 853dp, 2 cột cho thẻ 407dp trong khi nội dung
+ * cần 234dp, nên phải có tỉ lệ để kéo chiều cao lên và trần để chặn nó lại.
+ * Khi số cột theo bề rộng thì thẻ hẹp lại, chiều cao = đúng nội dung, cả hai
+ * hằng số thành vô dụng — để lại chỉ làm người đọc sau tưởng chúng còn tác dụng.
  */
 class ProjectCardHeightTest {
 
-    // Bản sao công thức trong DbtopExplore.kt — giữ hai bên khớp nhau.
-    private fun cardHeight(screenW: Float): Float {
-        val colW = (screenW - 20f - 10f) / 2f
-        return (colW / CARD_ASPECT).coerceAtLeast(CARD_MIN_HEIGHT_DP)
-            .coerceAtMost(CARD_MAX_HEIGHT_DP)
+    @Test
+    fun `so cot theo be rong that`() {
+        // (bề rộng pane - 20 padding) / 200dp mỗi thẻ
+        assertEquals(2, gridColumns(410.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
+        assertEquals(4, gridColumns(853.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
+        // Màn rất hẹp vẫn phải có ít nhất 1 cột, không ra 0.
+        assertEquals(1, gridColumns(120.dp, 200.dp))
+        // Trần 12 cột để lưới không vỡ trên màn siêu rộng.
+        assertEquals(12, gridColumns(4000.dp, 200.dp))
     }
 
     @Test
-    fun `moi man hinh deu du cho noi dung`() {
-        // 234dp là tổng đo từ typography thật; thẻ thấp hơn là cắt mất footer.
-        listOf(320f, 360f, 390f, 412f, 480f, 600f, 800f).forEach { w ->
-            val h = cardHeight(w)
+    fun `man trong foldable ra 4 cot`() {
+        // 853dp là màn trong Vivo X Fold 5 (2200px / 2.58).
+        assertEquals(4, gridColumns(853.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
+    }
+
+    @Test
+    fun `man ngoai ra 2 cot`() {
+        // 410dp là màn ngoài (1172px / 2.86).
+        assertEquals(2, gridColumns(410.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
+    }
+
+    @Test
+    fun `be rong the khong bao gio duoi 200dp`() {
+        // Nếu thẻ hẹp hơn 200dp thì tên dự án Ellipsis quá sớm — bất biến của lưới.
+        listOf(410, 600, 853, 1000, 1400).forEach { w ->
+            val cols = gridColumns(w.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp)
+            val cardW = (w.dp - 20.dp - 10.dp * (cols - 1)) / cols
             assertTrue(
-                "màn $w dp cho thẻ ${h}dp, thiếu so với ${CARD_MIN_HEIGHT_DP}dp",
-                h >= CARD_MIN_HEIGHT_DP,
+                "ở ${w}dp: $cols cột cho thẻ ${cardW.value}dp < ${MIN_CARD_WIDTH_DP}dp",
+                cardW.value >= MIN_CARD_WIDTH_DP,
             )
         }
     }
 
     @Test
-    fun `man hep thi san quyet dinh`() {
-        // 360dp: tỉ lệ 0.72 chỉ cho 229dp < 234dp, nên sàn phải thắng.
-        assertEquals(CARD_MIN_HEIGHT_DP, cardHeight(360f), 0.01f)
-        assertEquals(CARD_MIN_HEIGHT_DP, cardHeight(320f), 0.01f)
-    }
-
-    @Test
-    fun `man rong thi tran chan lai`() {
-        // Không có trần thì 800dp cho thẻ ~530dp: nội dung 234dp nằm giữa khung
-        // rỗng, đúng cái "lai lêu nghêu" cần tránh.
-        assertEquals(CARD_MAX_HEIGHT_DP, cardHeight(800f), 0.01f)
-        assertEquals(CARD_MAX_HEIGHT_DP, cardHeight(600f), 0.01f)
-    }
-
-    @Test
-    fun `man thuong thi ti le quyet dinh`() {
-        // 390dp: 180/0.72 = 250dp, nằm giữa sàn và trần.
-        assertEquals(250f, cardHeight(390f), 0.5f)
-    }
-
-    @Test
-    fun `tran phai cao hon san`() {
-        assertTrue(
-            "trần ${CARD_MAX_HEIGHT_DP}dp phải > sàn ${CARD_MIN_HEIGHT_DP}dp",
-            CARD_MAX_HEIGHT_DP > CARD_MIN_HEIGHT_DP,
-        )
+    fun `ba bac cua WindowSize khop hai man cua may`() {
+        // 410dp (màn ngoài) -> Compact; 853dp (màn trong) -> Expanded.
+        assertEquals(WindowSize.Compact, WindowSize.of(410.dp))
+        assertEquals(WindowSize.Expanded, WindowSize.of(853.dp))
+        // Cửa sổ freeform 614dp (bubble ghi trong diag) -> Medium.
+        assertEquals(WindowSize.Medium, WindowSize.of(614.dp))
+        // Biên: 599 vẫn Compact, 600 lên Medium, 839 vẫn Medium, 840 lên Expanded.
+        assertEquals(WindowSize.Compact, WindowSize.of(599.dp))
+        assertEquals(WindowSize.Medium, WindowSize.of(600.dp))
+        assertEquals(WindowSize.Medium, WindowSize.of(839.dp))
+        assertEquals(WindowSize.Expanded, WindowSize.of(840.dp))
     }
 }

@@ -55,8 +55,18 @@ fun windowSizeOf(width: Dp): WindowSize = WindowSize.of(width)
  * tháng/ngày của SPEND. Ở 853dp, 4 cột cho ra ô 208dp trong khi nội dung cần
  * ~120dp — lãng phí 47% chiều ngang, và các con số nằm cách xa nhau.
  */
-fun gridColumns(width: Dp, minCellWidth: Dp): Int {
+fun gridColumns(width: Dp, minCellWidth: Dp, gap: Dp = 0.dp): Int {
     if (minCellWidth <= 0.dp) return 1
-    val n = (width.value / minCellWidth.value).toInt()
-    return n.coerceIn(1, 12)
+    // Trừ gap TRƯỚC khi chia: với n cột thì có (n-1) khoảng, nên chia thô
+    // `width / minCellWidth` cho ra n cột nhưng mỗi ô thật lại hẹp hơn ngưỡng
+    // (600dp / 190 = 3 cột, nhưng 3 cột + 2 gap 10dp chỉ còn 186dp/ô).
+    // Lặp xuống tới khi bề rộng ô thật >= ngưỡng.
+    var n = ((width.value + gap.value) / (minCellWidth.value + gap.value)).toInt()
+    n = n.coerceIn(1, 12)
+    while (n > 1) {
+        val cell = (width.value - gap.value * (n - 1)) / n
+        if (cell >= minCellWidth.value) break
+        n--
+    }
+    return n
 }

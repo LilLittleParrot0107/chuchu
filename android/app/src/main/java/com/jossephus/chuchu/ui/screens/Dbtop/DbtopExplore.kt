@@ -114,19 +114,13 @@ internal fun ProjectsPane(
     var openEntry by remember { mutableStateOf<ProjectEntry?>(null) }
     val rows = remember(payload, filter) { payload.projects.filter { filter.accepts(it) } }
 
-    // Chiều cao tuyệt đối cho mỗi thẻ: (rộng màn - 2*10 padding - 10 khoảng giữa)
-    // / 2 cột, rồi nhân CARD_ASPECT. Tính MỘT lần cho cả lưới thay vì để từng ô tự
-    // suy — đó là khác biệt giữa "mọi thẻ cao bằng nhau" và "mỗi thẻ tự đo".
-    // 26/10: số cột theo BỀ RỘNG THẬT, không cố định 2. Ở màn trong foldable
-    // (853dp) 2 cột cho thẻ 407dp trong khi nội dung cần ~204dp — thẻ thành chữ
-    // nhật ngang, dư nửa dưới. 4 cột ở đó cho thẻ 204dp, tỉ lệ 0.72 tự đúng và
-    // trần 300dp không còn cần thiết.
-    // Bề rộng PANE, không phải bề rộng màn: `LocalConfiguration.screenWidthDp`
+    // Số cột và chiều cao thẻ tính MỘT lần cho cả lưới, từ bề rộng PANE.
+    // Bề rộng PANE chứ không phải bề rộng màn: `LocalConfiguration.screenWidthDp`
     // trả bề rộng cửa sổ hệ thống, nên trong test render ở 853dp nó vẫn đọc 411dp
     // và cho ra 1 cột. `BoxWithConstraints` đo đúng khung được cấp.
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val paneW = maxWidth
-    val cols = gridColumns(paneW - 20.dp, MIN_CARD_WIDTH_DP.dp)
+    val cols = gridColumns(paneW - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp)
     val colW = (paneW - 20.dp - 10.dp * (cols - 1)) / cols
     // max(tỉ lệ, sàn): màn hẹp thì sàn cứu nội dung khỏi bị cắt; màn rộng thì tỉ lệ
     // cho thẻ thoáng hơn. Không có sàn thì màn 360dp (212dp) cắt mất footer.
@@ -344,11 +338,14 @@ private fun ProjectFilterBar(
  * cùng một con số, tính một lần từ chiều rộng cột.
  */
 /**
- * Bề rộng tối thiểu của một thẻ. 200dp là chỗ đủ cho tên 2 dòng + TVL + cặp số
- * mà không phải Ellipsis quá sớm. Số cột = `floor(bề rộng / 200)`:
- * 410dp → 2 cột · 853dp → 4 cột · 1000dp → 4 cột.
+ * Bề rộng tối thiểu của một thẻ, chọn từ hai màn THẬT của máy.
+ *
+ * 190dp chứ không phải 200: màn ngoài 410dp cho `(410-20)/200 = 1.95` → floor = **1
+ * cột**, tức bản sửa đầu tiên làm màn ngoài TỆ HƠN (trước là 2 cột cố định). Ở 190dp
+ * thì 390/190 = 2.05 → 2 cột, giữ đúng bố cục cũ; và 853dp vẫn ra 4 cột vì
+ * 833/190 = 4.38. Test `ProjectCardHeightTest` khoá cả hai con số này.
  */
-internal const val MIN_CARD_WIDTH_DP = 200f
+internal const val MIN_CARD_WIDTH_DP = 190f
 
 /**
  * Từ bề rộng này thì WATCH tách hai cột (token | gainer). 720dp: mỗi cột còn
@@ -359,14 +356,6 @@ internal const val WATCH_TWO_COL_MIN_DP = 720f
 
 internal const val CARD_MIN_HEIGHT_DP = 234f
 
-/**
- * Tỉ lệ rộng:cao mong muốn. Chỉ dùng khi nó cho thẻ CAO HƠN sàn ở trên — màn rộng
- * thì thẻ thấp hơn bị kéo lên bằng sàn, màn hẹp thì tỉ lệ này là thứ quyết định.
- */
-internal const val CARD_ASPECT = 0.72f
-
-/** Cận trên của chiều cao thẻ: nội dung 234dp + khoảng thở, không hơn. */
-internal const val CARD_MAX_HEIGHT_DP = 300f
 
 @Composable
 private fun ProjectCard(

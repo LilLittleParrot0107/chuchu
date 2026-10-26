@@ -85,11 +85,16 @@ class UiRenderTest {
         ),
     )
 
+    // 26/10 (tự phản biện): fixture cũ chỉ có 2 token nên ảnh WATCH-853 trông
+    // trống và KHÔNG đánh giá được bố cục hai cột. Một fixture phải đủ dữ liệu để
+    // lộ vấn đề — nếu không thì ảnh chỉ chứng minh "không crash", không phải "đúng".
     private val state = DbtopState(
         px = mapOf("ETH" to 2351.78, "HYPE" to 77.164, "MON" to 0.0213, "BTC" to 80567.53),
         benchmarks = listOf("BTC"),
         walletTokens = listOf(
             WalletToken(sym = "ETH", amt = 0.0033, usd = 7.93, px = 2351.78),
+            WalletToken(sym = "HYPE", amt = 1.2, usd = 92.6, px = 77.164),
+            WalletToken(sym = "MON", amt = 1_800.0, usd = 38.3, px = 0.0213),
         ),
         rows = listOf(
             DappRow(
@@ -102,6 +107,31 @@ class UiRenderTest {
                     supply = listOf(
                         TokenPosition(sym = "shMON", amt = 1000.0, px = 38.12, usd = 38_124.31),
                         TokenPosition(sym = "WMON", amt = 117_000.0, px = 0.0214, usd = 2_512.0),
+                    ),
+                ),
+            ),
+            DappRow(
+                proto = "Morpho",
+                name = "Morpho Midnight",
+                cap = 22_000.0,
+                perday = 5.1,
+                apr = 8.4,
+                detail = DappDetail(
+                    supply = listOf(
+                        TokenPosition(sym = "WETH", amt = 8.2, px = 2351.78, usd = 19_284.6),
+                        TokenPosition(sym = "USDC", amt = 2_400.0, px = 1.0, usd = 2_400.0),
+                    ),
+                ),
+            ),
+            DappRow(
+                proto = "Hyperliquid",
+                name = "HL perps",
+                cap = 7_400.0,
+                perday = 2.9,
+                apr = 14.1,
+                detail = DappDetail(
+                    supply = listOf(
+                        TokenPosition(sym = "HYPE", amt = 96.0, px = 77.164, usd = 7_407.7),
                     ),
                 ),
             ),

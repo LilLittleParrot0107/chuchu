@@ -300,7 +300,7 @@ internal fun SpendingView(
     // rộng PANE (`BoxWithConstraints`, không phải screenWidthDp — cái đó trả bề
     // rộng cửa sổ, sai khi pane nằm trong layout chia đôi).
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val spendCols = gridColumns(maxWidth - 20.dp, SPEND_CELL_MIN_W_DP.dp)
+    val spendCols = gridColumns(maxWidth - 20.dp, SPEND_CELL_MIN_W_DP.dp, gap = 8.dp)
     val monthRows = overview.months.chunked(spendCols)
     val dayRows = overview.days.chunked(spendCols)
 
