@@ -17,8 +17,6 @@ data class BackupPayload(
     val keys: List<BackupSshKey>,
     val hosts: List<BackupHostProfile>,
 ) {
-    fun toEntities(): Pair<List<SshKey>, List<HostProfile>> =
-        keys.map { it.toEntity() } to hosts.map { it.toEntity() }
 }
 
 data class BackupSshKey(

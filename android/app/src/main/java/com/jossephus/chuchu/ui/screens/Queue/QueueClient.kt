@@ -101,8 +101,8 @@ class QueueClient(
     }
 
     sealed interface Act {
-        data class Ok(val rev: String, val taskId: Int? = null) : Act
-        /** Hàng đợi đã đổi từ lúc đọc — phải tải lại rồi thao tác lại. */
+        data class Ok(val rev: String) : Act
+        /** Prompt/agent state đã đổi từ lúc đọc — phải tải lại rồi thao tác lại. */
         data class Conflict(val rev: String) : Act
         data class Failed(val message: String, val needsAuth: Boolean = false) : Act
     }
@@ -334,18 +334,6 @@ class QueueClient(
      * Trang thai may. Cung duong, cung auth voi hang doi — tab Queue chay duoc
      * thi tab nay cung chay duoc.
      */
-    /** Đồng bộ blocklist FOLLOW lên server (29/9): gửi FULL-SET để 2 bên tự khớp
-     *  (replace) — lần sau online là lành dù lần trước rớt mạng. Trả true nếu nhận. */
-    fun followHideSync(handles: Set<String>): Boolean = try {
-        val arr = org.json.JSONArray()
-        handles.forEach { arr.put(it) }
-        val (code, _) = request("/follow/hide",
-            JSONObject().put("handles", arr).toString().toByteArray(Charsets.UTF_8))
-        code == HttpURLConnection.HTTP_OK
-    } catch (e: Exception) {
-        false
-    }
-
     fun machine(quota: String? = null): MachineFetch = try {
         // quota=1 chi gui khi nguoi dung dang XEM trang USAGE: server se lam moi
         // cache quota (ton mot tien trinh claude ~5s/380MB), con binh thuong thi
@@ -405,24 +393,6 @@ class QueueClient(
         }
     }
 
-    fun act(op: String, id: Int?, rev: String?): Act {
-        val payload = JSONObject().apply {
-            put("op", op)
-            if (id != null) put("id", id)
-            if (!rev.isNullOrEmpty()) put("rev", rev)
-        }
-        return send("/act", payload)
-    }
-
-    fun add(text: String, target: String?, mode: String? = null): Act {
-        val payload = JSONObject().apply {
-            put("text", text)
-            if (!target.isNullOrEmpty()) put("target", target)
-            if (!mode.isNullOrEmpty()) put("mode", mode)
-        }
-        return send("/add", payload)
-    }
-
     /**
      * `POST /agy/switch`: đổi tài khoản Antigravity sang [target]. [reloadSessions] mặc định TẮT:
      * bật là server gõ `/exit` + `agy --conversation` vào mọi pane agy "xong" không được nhìn —
@@ -469,10 +439,7 @@ class QueueClient(
         val (code, body) = request(path, payload.toString().toByteArray(Charsets.UTF_8))
         val o = runCatching { JSONObject(body) }.getOrNull()
         when (code) {
-            HttpURLConnection.HTTP_OK -> Act.Ok(
-                rev = o?.optString("rev").orEmpty(),
-                taskId = o?.takeIf { it.has("id") }?.optInt("id"),
-            )
+            HttpURLConnection.HTTP_OK -> Act.Ok(rev = o?.optString("rev").orEmpty())
             HttpURLConnection.HTTP_CONFLICT -> Act.Conflict(o?.optString("rev").orEmpty())
             HttpURLConnection.HTTP_UNAUTHORIZED ->
                 Act.Failed("The token is invalid or has changed", needsAuth = true)

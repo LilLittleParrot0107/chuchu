@@ -10,7 +10,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import com.jossephus.chuchu.ui.screens.Files.MachineUiState
-import com.jossephus.chuchu.ui.theme.AgentKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -172,8 +171,6 @@ class QueueViewModel(
         }
     }
 
-    private val _ambientSummary = MutableStateFlow(QueueAmbientSummary.Empty)
-
     // ── Dải trạng thái máy trên ô nhập ────────────────────────────────────
     // Đứng ở Queue là lúc quyết giao việc, nên bốn số cần là RAM/CPU ("máy còn
     // tải nổi không") và quota 5H/tuần ("còn lượt không") — user chốt 3/9.
@@ -193,8 +190,6 @@ class QueueViewModel(
         },
     )
     val machine: StateFlow<MachineUiState> get() = machinePoller.state
-    private var machineJob: Job? = null
-
     /** True khi trang USAGE đang hiện — chỉ khi đó mới xin server làm mới quota. */
     @Volatile private var quotaWanted = false
 
@@ -269,8 +264,6 @@ class QueueViewModel(
         machinePoller.setWanted("queue", active)
     }
 
-    val ambientSummary: StateFlow<QueueAmbientSummary> = _ambientSummary.asStateFlow()
-
     private var pollJob: Job? = null
     private var pollingMode = QueuePollingMode.Stopped
     /** SSE (/events): qsrv hỗ trợ thì thay long-poll — lúc rảnh 0 request; 404 = server cũ. */
@@ -278,7 +271,6 @@ class QueueViewModel(
     @Volatile private var eventsConn: java.net.HttpURLConnection? = null
     private var isAppActive = false
     private var isQueueVisible = false
-    private val actionJobs = mutableMapOf<String, Job>()
     private var cachedClientUrl = ""
     private var cachedClientToken = ""
     private var cachedClient: QueueClient? = null
@@ -327,7 +319,7 @@ class QueueViewModel(
 
     fun chatSeenRev(pane: String): String? = _chatSeen.value[pane] ?: settings.chatSeenRev(pane)
 
-    /** Ô trên dải machine (28/9): user chọn trong QUEUE SETTINGS, áp dụng ngay. */
+    /** Ô trên dải machine (28/9): user chọn trong CHAT SETTINGS, áp dụng ngay. */
     val stripCells: StateFlow<List<String>> get() = settings.stripCells
     fun saveStripCells(ids: List<String>) = settings.setStripCells(ids)
     /** Bật/tắt một ô, giữ nguyên thứ tự còn lại (bật lại thì về cuối). */
@@ -622,11 +614,7 @@ class QueueViewModel(
         }
     }
 
-    /**
-     * Gửi từ màn chat (user chốt 16/9): agent ĐANG CHẠY thì xếp vào hàng đợi taskq để qd gõ
-     * khi nó rảnh (không chen giữa việc đang làm); đang chờ duyệt/bị chặn/rảnh/xong thì gõ
-     * thẳng vào pane — chờ duyệt mà xếp hàng là kẹt cả hai bên.
-     */
+    /** Gửi từ màn chat. DSH tự xếp sau lượt đang chạy; agent khác nhận trực tiếp. */
     fun sendChat(text: String) {
         sendToPane(_chat.value.pane ?: return, text, fromChat = true)
     }
@@ -634,21 +622,15 @@ class QueueViewModel(
     /**
      * Gửi tới một pane từ hàng HỘI THOẠI (chip đang chọn) — cùng luật với màn chat, chỉ
      * khác không phụ thuộc màn chat đang mở. Khoá busyOps theo pane để nút GỬI biết chờ.
+     *
+     * Luôn gõ thẳng vào session (27/10, user: "nhắn thì cứ send cho session thôi") —
+     * agent đang chạy thì TUI của nó tự nhận tin làm follow-up.
      */
     fun sendToPane(pane: String, text: String, fromChat: Boolean = false) {
         if (pane.isBlank() || text.isBlank()) return
-        val key = QueueOperationKey.chatSend(pane)
+        val key = "chat-send:$pane"
         if (key in _ui.value.busyOps) return
         val agent = _ui.value.state.agents.firstOrNull { it.pane == pane }
-        // DSH TUI/headless sessions use qsrv's CHAT transport, not taskq/qd:
-        // the TUI accepts typed follow-ups, and headless sessions have their own
-        // qsrv turn queue. `dsh:` is the optional headless fallback pane id.
-        val dsh = pane.startsWith("dsh:") || AgentKind.of(agent?.agent) == AgentKind.DSH
-        val dshQueued = dsh && agent?.state == AgentState.Working
-        if (agent?.state == AgentState.Working && !dsh) {
-            addTask(text, pane, null)
-            return
-        }
         _ui.update { it.copy(busyOps = it.busyOps + key) }
         if (fromChat) _chat.update { it.copy(sending = true) }
         viewModelScope.launch {
@@ -659,12 +641,7 @@ class QueueViewModel(
                 val name = agent?.name?.takeIf { it.isNotBlank() } ?: pane
                 when (r) {
                     is QueueClient.Act.Ok -> {
-                        postFeedback(
-                            "",
-                            if (dshQueued) "Queued for $name · after current DSH turn"
-                            else "Sent to $name",
-                            QueueFeedbackTone.Success,
-                        )
+                        postFeedback("", "Sent to $name", QueueFeedbackTone.Success)
                         // Đừng đợi long-poll 25s mới thấy tin mình vừa gửi. Đá
                         // một vòng chat ngay; long-poll cũ tự bỏ vì seq đã nhích.
                         if (_chat.value.pane == pane) {
@@ -769,10 +746,9 @@ class QueueViewModel(
         SseOutcome.Connected
     }
 
-    /** Áp state đẩy từ /events — cùng đường với refreshOnce.Fresh (lock + autoClearDone). */
+    /** Áp state đẩy từ /events — cùng đường với refreshOnce.Fresh. */
     private suspend fun applyPushedState(state: QueueState) {
         refreshMutex.withLock { applyStateLocked(state) }
-        autoClearDone(state)
     }
 
     private fun applyStateLocked(state: QueueState) {
@@ -780,7 +756,6 @@ class QueueViewModel(
             it.copy(state = state, loading = false, everLoaded = true,
                     error = null, needsSetup = false)
         }
-        _ambientSummary.value = QueueAmbientSummary.from(state, null)
     }
 
     private fun launchForegroundPolling(): Job = viewModelScope.launch {
@@ -834,15 +809,14 @@ class QueueViewModel(
     /**
      * Trả về true nếu lần đọc này hỏng (để phía gọi giãn nhịp poll ra).
      * Mutex CHỈ bọc phần áp kết quả, KHÔNG bọc cú mạng: long-poll giữ tới 25s, mà
-     * runAction/refreshNow cũng gọi hàm này — giữ mutex xuyên mạng là bấm SEND xong
-     * phải đợi long-poll xả mới thấy hàng đợi đổi. Hai kết quả về gần nhau thì áp
+     * refreshNow cũng gọi hàm này — giữ mutex xuyên mạng là bấm SYNC xong phải đợi
+     * long-poll xả mới thấy state đổi. Hai kết quả về gần nhau thì áp
      * theo thứ tự về (server luôn trả trạng thái tại lúc trả), không cần đánh số.
      */
     private suspend fun refreshOnce(forceFull: Boolean = false, waitSec: Int = 0): Boolean {
         val c = client() ?: run {
             refreshMutex.withLock {
                 _ui.update { it.copy(needsSetup = true, loading = false, error = null) }
-                _ambientSummary.value = QueueAmbientSummary.from(_ui.value.state, null)
             }
             return true
         }
@@ -851,13 +825,9 @@ class QueueViewModel(
 
         val result = withContext(Dispatchers.IO) { c.fetch(since, waitSec) }
         persistAuthRecovery(c)
-        // State mới nhất được giữ lại đây để gọi autoClearDone SAU khi nhả mutex:
-        // nó bắn HTTP riêng qua viewModelScope, không được nằm trong khoá poll.
-        var fresh: QueueState? = null
-        val failed = refreshMutex.withLock { when (val r = result) {
+        return refreshMutex.withLock { when (val r = result) {
             is QueueClient.Fetch.Fresh -> {
                 applyStateLocked(r.state)
-                fresh = r.state
                 false
             }
             QueueClient.Fetch.Unchanged -> {
@@ -873,13 +843,9 @@ class QueueViewModel(
                 _ui.update {
                     it.copy(loading = false, error = r.message, needsSetup = r.needsAuth)
                 }
-                _ambientSummary.value = QueueAmbientSummary.from(_ui.value.state, r.message)
                 true
             }
         } }
-        // Việc đã xong tự biến khỏi hàng đợi (user chốt 17/9) — thay hẳn nút CLR.
-        fresh?.let(::autoClearDone)
-        return failed
     }
 
     fun refreshNow() {
@@ -892,141 +858,6 @@ class QueueViewModel(
         viewModelScope.launch { chatRefreshOnce(pane, waitSec = 0) }
     }
 
-
-    /** One operation key can own only one request, including blocking HTTP. */
-    fun runAction(action: QueueAction, taskId: Int?) {
-        val key = action.operationKey(taskId)
-        if (actionJobs[key]?.isActive == true) return
-        actionJobs[key] = viewModelScope.launch {
-            _ui.update { it.copy(busyOps = it.busyOps + key) }
-            try {
-                val c = client() ?: run {
-                    _ui.update { it.copy(needsSetup = true) }
-                    return@launch
-                }
-                // Chỉ kèm rev khi server nói op này cần — kèm bừa thì thao tác
-                // vô hại như xoá cũng hỏng chỉ vì phiên khác vừa động vào hàng đợi.
-                val rev = if (action.needsRev) _ui.value.state.rev else null
-                val result = withContext(Dispatchers.IO) { c.act(action.op, taskId, rev) }
-                persistAuthRecovery(c)
-                when (val r = result) {
-                    is QueueClient.Act.Ok -> {
-                        _ui.update { it.copy(error = null) }
-                        postFeedback("", "Queue updated", QueueFeedbackTone.Success)
-                        refreshOnce()
-                    }
-                    is QueueClient.Act.Conflict -> {
-                        postFeedback(
-                            "The Queue changed in another session; latest state loaded",
-                            "Queue reloaded",
-                            QueueFeedbackTone.Warning,
-                        )
-                        refreshOnce()
-                    }
-                    is QueueClient.Act.Failed -> {
-                        _ui.update { it.copy(needsSetup = r.needsAuth) }
-                        postFeedback(r.message, "Action failed", QueueFeedbackTone.Error)
-                    }
-                }
-            } finally {
-                _ui.update { it.copy(busyOps = it.busyOps - key) }
-                actionJobs.remove(key)
-            }
-        }
-    }
-
-    fun addTask(text: String, target: String?, mode: String? = null) {
-        if (text.isBlank()) return
-        val key = QueueOperationKey.ADD
-        if (key in _ui.value.busyOps) return
-        _ui.update { it.copy(busyOps = it.busyOps + key) }
-        viewModelScope.launch {
-            try {
-                val c = client() ?: run {
-                    _ui.update { it.copy(needsSetup = true) }
-                    return@launch
-                }
-                val result = withContext(Dispatchers.IO) { c.add(text.trim(), target, mode) }
-                persistAuthRecovery(c)
-                when (val r = result) {
-                    is QueueClient.Act.Ok -> {
-                        _ui.update { it.copy(error = null) }
-                        val agent = _ui.value.state.agents.firstOrNull { it.pane == target }
-                        val destination = agent?.name?.takeIf(String::isNotBlank) ?: target ?: "agent"
-                        val waiting = agent?.tone == QueueTone.Accent ||
-                            agent?.tone == QueueTone.Warn || agent?.tone == QueueTone.Error
-                        val queued = buildString {
-                            append("Queued")
-                            r.taskId?.let { append(" #$it") }
-                            append(" for $destination")
-                            append(if (waiting) " · waiting for the agent" else " · dispatching to the agent")
-                        }
-                        postFeedback("", queued, QueueFeedbackTone.Success)
-                        refreshOnce()
-                    }
-                    is QueueClient.Act.Conflict -> {
-                        postFeedback(
-                            "The Queue changed in another session; submit the task again",
-                            "Submit the task again",
-                            QueueFeedbackTone.Warning,
-                        )
-                        refreshOnce()
-                    }
-                    is QueueClient.Act.Failed -> {
-                        _ui.update { it.copy(needsSetup = r.needsAuth) }
-                        postFeedback(r.message, "Could not add the task", QueueFeedbackTone.Error)
-                    }
-                }
-            } finally {
-                _ui.update { it.copy(busyOps = it.busyOps - key) }
-            }
-        }
-    }
-
-    /**
-     * Tự dọn việc đã xong (user chốt 17/9: "tự động xoá queue message ... để không
-     * cần dùng CLR nữa" — thời điểm chốt lại là KHI AGENT LÀM XONG). Mỗi vòng
-     * /state mới, task nào `done` thì gửi `del` im lặng: không feedback, không
-     * busyOps — đây là vệ sinh nền, không phải hành động user bấm.
-     *
-     * `failed`/`unknown` cố tình giữ lại: đó là việc cần người xem.
-     */
-    private val autoCleared = mutableSetOf<Int>()
-    private val autoClearJobs = mutableMapOf<Int, Job>()
-
-    private fun autoClearDone(state: QueueState) {
-        for (task in state.tasks) {
-            if (!task.isCompleted || !autoCleared.add(task.id)) continue
-            if (autoClearJobs[task.id]?.isActive == true) continue
-            autoClearJobs[task.id] = viewModelScope.launch {
-                try {
-                    val c = client() ?: return@launch
-                    // `del` không nằm trong OPS_NEED_REV của qsrv (chỉ top/up) — gửi
-                    // rev null để xoá trúng cả khi hàng đợi vừa nhích rev vì tin khác.
-                    val rm = task.actions.firstOrNull {
-                        it.op == "rm" || it.op == "del" || it.op == "delete" || it.danger
-                    }
-                    val rev = if (rm?.needsRev == true) state.rev else null
-                    val r = withContext(Dispatchers.IO) { c.act(rm?.op ?: "del", task.id, rev) }
-                    persistAuthRecovery(c)
-                    when (r) {
-                        // Xoá xong đọc lại state NGAY: /state cũ (còn task này) vẫn
-                        // nằm trong cửa sổ so sánh rev — chờ nhịp poll sau thì hàng đã
-                        // xoá còn hiện thêm một nhịp nữa.
-                        is QueueClient.Act.Ok -> {
-                            refreshOnce()
-                        }
-                        // Xoá hỏng (mất mạng, 409...) thì trả id về để nhịp poll sau
-                        // thử lại — không kẹt task cũ trong danh sách mãi.
-                        else -> autoCleared.remove(task.id)
-                    }
-                } finally {
-                    autoClearJobs.remove(task.id)
-                }
-            }
-        }
-    }
-
     /** Cỡ chữ terminal (Settings, sp) — màn CHAT dùng đúng cỡ này cho tin (user 16/9). */
     val terminalFontSize: StateFlow<Float> = settings.terminalFontSize
     val queueUrl: StateFlow<String> = settings.queueUrl
@@ -1035,7 +866,6 @@ class QueueViewModel(
     fun saveConfig(url: String, token: String) {
         settings.setQueueUrl(url)
         settings.setQueueToken(token)
-        autoCleared.clear()
         // Server mới: thử lại SSE từ đầu (server cũ 404 thì đã lùi long-poll) + cắt stream
         // đang mở của server cũ để vòng poll nối lại đúng chỗ mới.
         sseUnsupported = false
@@ -1049,9 +879,6 @@ class QueueViewModel(
         _chat.value = ChatUiState()
         _chatSeen.value = emptyMap()
         settings.clearChatSeenRevs()
-        // Summary ambient phải reset cùng state: nếu không, pill/FAB vẫn hiển thị
-        // số liệu của qsrv CŨ trong khoảng thời gian trước khi refreshNow() kịp về.
-        _ambientSummary.value = QueueAmbientSummary.Empty
         _ui.update {
             it.copy(
                 state = QueueState.Empty,

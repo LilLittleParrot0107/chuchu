@@ -117,19 +117,6 @@ class AddServerViewModel(
         _form.value = _form.value.copy(keyPassphrase = passphrase)
     }
 
-    fun selectStoredKey(keyId: Long?) {
-        viewModelScope.launch {
-            val selected = keyId?.let { id ->
-                keys.value.firstOrNull { it.id == id } ?: sshKeyRepository.getById(id)
-            }
-            _form.value = _form.value.copy(
-                keyId = keyId,
-                privateKeyPem = selected?.privateKeyPem ?: "",
-                publicKeyOpenSsh = selected?.publicKeyOpenSsh ?: "",
-            )
-        }
-    }
-
     fun generateKey(nameHint: String = "") {
         viewModelScope.launch {
             val current = _form.value
@@ -155,22 +142,6 @@ class AddServerViewModel(
                 privateKeyPem = key.privateKeyPem,
                 publicKeyOpenSsh = key.publicKeyOpenSsh,
             )
-        }
-    }
-
-    fun deleteStoredKey(keyId: Long) {
-        val current = _form.value
-        if (current.keyId == keyId) {
-            _form.value = current.copy(
-                keyId = null,
-                privateKeyPem = "",
-                publicKeyOpenSsh = "",
-                keyPassphrase = "",
-            )
-        }
-        viewModelScope.launch {
-            hostRepository.clearKeyReference(keyId)
-            sshKeyRepository.deleteById(keyId)
         }
     }
 

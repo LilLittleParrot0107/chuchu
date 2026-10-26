@@ -42,7 +42,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jossephus.chuchu.data.model.dbtop.DataFreshness
 import com.jossephus.chuchu.data.model.dbtop.HealthRisk
 import com.jossephus.chuchu.data.model.dbtop.healthRisk
-import com.jossephus.chuchu.data.model.explorer.projectRows
 import com.jossephus.chuchu.ui.components.DAYS_PER_MONTH
 import com.jossephus.chuchu.ui.components.chart.CashflowEngine
 import com.jossephus.chuchu.ui.components.LocalDashboardRefined
@@ -64,8 +63,6 @@ fun DbtopScreen(
     val colors = ChuColors.current
     val haptics = LocalHapticFeedback.current
     val ui by viewModel.ui.collectAsStateWithLifecycle()
-    // Khoá Gemini của nút DỊCH trong buzz (27/9) — Settings đổi là sheet nhận ngay.
-    val geminiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
     // Lấy từ VM: nó nhích theo MỌI poll, kể cả khi server chết (xem DbtopUiState.nowSec).
     val nowSec = ui.nowSec
     val currentPerDay = ui.currentPerDay(nowSec)

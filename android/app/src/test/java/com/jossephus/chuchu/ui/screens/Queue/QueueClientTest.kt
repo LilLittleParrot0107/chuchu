@@ -91,32 +91,18 @@ class QueueClientTest {
         withServer(handler = { request ->
             payloads += request.body
             if (request.headers["authorization"] == null) {
-                StubHttpResponse(200, """{"note":"added","rev":"r3"}""")
+                StubHttpResponse(200, """{"ok":true}""")
             } else {
                 StubHttpResponse(401, """{"error":"bad token"}""")
             }
         }) { baseUrl ->
             val client = QueueClient(baseUrl, "stale-token", 1_000, 1_000)
-            val result = client.add("run tests", "w3:p1")
+            val result = client.chatSend("w3:p1", "run tests")
 
             assertTrue(result is QueueClient.Act.Ok)
-            assertEquals(null, (result as QueueClient.Act.Ok).taskId)
             assertEquals(2, payloads.size)
             assertEquals(payloads[0], payloads[1])
             assertTrue(client.recoveredWithoutToken)
-        }
-    }
-
-    @Test
-    fun `add doc duoc task id de ui bao dung la moi xep hang`() {
-        withServer(handler = {
-            StubHttpResponse(200, """{"id":51,"rev":"r51","dedup":false}""")
-        }) { baseUrl ->
-            val result = QueueClient(baseUrl, "", 1_000, 1_000).add("do work", "w3:p12")
-
-            assertTrue(result is QueueClient.Act.Ok)
-            assertEquals(51, (result as QueueClient.Act.Ok).taskId)
-            assertEquals("r51", result.rev)
         }
     }
 

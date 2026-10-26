@@ -295,13 +295,6 @@ internal fun QueueConversationList(
     }
 }
 
-@Composable
-private fun CenterNote(text: String) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        ChuText(text, style = ChuTypography.current.labelSmall, color = ChuColors.current.textMuted)
-    }
-}
-
 /**
  * Composer mot dong gan nhu terminal prompt: recipient + '>' va o nhap nam trong
  * CUNG khung, nut send o ben phai trong khung do — bo cuc rieng le lam input

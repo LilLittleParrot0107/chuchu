@@ -76,7 +76,6 @@ import androidx.compose.ui.unit.dp
 
 private val MAIN_TAB_ROUTES = setOf("servers", "dashboard", "queue")
 
-private const val QUEUE_NET_TAG = "QueueNet"
 
 /**
  * Queue mo tu accessory bar trong terminal. Route rieng voi tab QUEUE de
@@ -223,7 +222,6 @@ fun ApplicationNavController() {
     }
 
     val sharedQueueVm: QueueViewModel = viewModel(factory = QueueViewModel.factory(application))
-    val queueAmbientSummary by sharedQueueVm.ambientSummary.collectAsStateWithLifecycle()
     // Chat đang mở — tách riêng Boolean + distinctUntilChanged để shell không recompose
     // theo từng tin chat (trước đây đọc cả ChatUiState ở tham số hideRail).
     val chatOpen by remember(sharedQueueVm) {
@@ -292,7 +290,6 @@ fun ApplicationNavController() {
     Box(modifier = Modifier.fillMaxSize()) {
     KohiNavShell(
         selectedRoute = currentRoute,
-        queueBadge = queueAmbientSummary.takeIf { it.totalActive > 0 }?.totalActive,
         // Vào thread chat trên máy gập (28/9): ẩn rail trái cho chat tràn màn.
         // Chỉ nghe pane!=null + distinctUntilChanged (cand-2 pattern) — không đọc cả
         // ChatUiState để app-shell khỏi recompose theo từng tin chat.
@@ -480,7 +477,6 @@ fun ApplicationNavController() {
             val themeMode by settingsRepo.themeMode.collectAsStateWithLifecycle()
             val terminalFontSize by settingsRepo.terminalFontSize.collectAsStateWithLifecycle()
             val lightThemeName by settingsRepo.lightThemeName.collectAsStateWithLifecycle()
-            val geminiApiKey by settingsRepo.geminiApiKey.collectAsStateWithLifecycle()
             val startTabPref by settingsRepo.startTab.collectAsStateWithLifecycle()
             SettingsScreen(
                 currentTheme = themeName,
@@ -529,8 +525,6 @@ fun ApplicationNavController() {
                 currentTerminalFontSize = terminalFontSize,
                 onTerminalFontSizeChanged = settingsRepo::setTerminalFontSize,
                 onTerminalCustomActionsChanged = settingsRepo::setTerminalCustomKeyGroups,
-                geminiApiKey = geminiApiKey,
-                onGeminiApiKeyChanged = settingsRepo::setGeminiApiKey,
                 backupViewModel = backupViewModel,
                 onBack = {
                     val currentRoute = navController.currentBackStackEntry?.destination?.route
@@ -666,7 +660,6 @@ private fun QueueDestination(
     QueueScreen(
         ui = ui,
         initialPane = initialPane,
-        onAction = sharedQueueVm::runAction,
         onRefresh = sharedQueueVm::refreshNow,
         onShowFeedback = sharedQueueVm::showFeedback,
         onConsumeFeedback = sharedQueueVm::consumeFeedback,

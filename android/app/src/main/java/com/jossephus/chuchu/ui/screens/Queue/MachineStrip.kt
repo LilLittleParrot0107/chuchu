@@ -181,7 +181,7 @@ internal fun MachineStrip(
      */
     asPage: Boolean = false,
     /**
-     * Ô vẽ trên dải (28/9, user tự chọn trong QUEUE SETTINGS). null = mặc định
+     * Ô vẽ trên dải (28/9, user tự chọn trong CHAT SETTINGS). null = mặc định
      * RAM·CPU·CL5H·CLWK — chỗ gọi chưa luồn setting thì giữ nguyên như cũ.
      */
     cells: List<String>? = null,

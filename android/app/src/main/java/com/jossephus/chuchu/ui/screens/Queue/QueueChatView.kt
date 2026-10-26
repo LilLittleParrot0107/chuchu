@@ -74,16 +74,6 @@ import java.util.TimeZone
  * khi có tin mới và đang ở đáy thì tự trôi theo.
  */
 /**
- * Bề rộng tối đa của vùng đọc trong chat.
- *
- * JetBrains Mono ở 13sp có advance ≈ 0,6em = **7,8dp/ký tự**, nên 76 ký tự là
- * 76 × 7,8 ≈ **593dp**. Bản trước ghi 547dp với giả định 7,2dp/ký tự — con số đó
- * ứng với 12sp, không phải 13sp, nên thực tế chỉ được 70 ký tự.
- * Chọn 76 ký tự vì 80 là ngưỡng trên của khoảng đọc thoải mái.
- */
-internal const val CHAT_READ_MAX_DP = 593f
-
-/**
  * Cùng giới hạn nhưng tính theo `sp` của theme, không theo dp cứng.
  *
  * 26/10: 593dp ở trên là con số ĐÚNG cho font mặc định 13sp, nhưng sai khi người
@@ -106,9 +96,6 @@ internal fun QueueChatView(
      * QueueScreen tính một lần để dòng đếm và chip dùng chung.
      */
     messages: List<ChatMessage>,
-    /** Task còn trong hàng đợi của pane này — hiện như bubble của anh + nút xoá. */
-    queuedTasks: List<QueueTask> = emptyList(),
-    onTaskAction: (QueueAction, Int) -> Unit = { _, _ -> },
     /** Cỡ chữ (sp) cho tin của anh và của agent; ≤ 0 = cỡ body của theme. */
     fontSizeSp: Float = 0f,
     /** Loại agent của phiên — tin của agent tô màu như terminal từng tool (user chốt 16/9, 2B). */
@@ -141,8 +128,8 @@ internal fun QueueChatView(
     }
     // Bản gộp giữ key ĐẦU của lượt để không đổi chỗ, nên phải theo cả ts (đổi mỗi
     // đoạn mới về) thì tin mới của đúng lượt cuối vẫn kéo được đáy đang ghim.
-    // Queued task và thẻ NEEDS YOU nằm sau transcript — hiện ra cũng kéo đáy như tin mới.
-    val lastIndex = messages.size + queuedTasks.size + (if (blocked != null) 1 else 0)
+    // Thẻ NEEDS YOU nằm sau transcript — hiện ra cũng kéo đáy như tin mới.
+    val lastIndex = messages.size + (if (blocked != null) 1 else 0)
     // Bàn phím mở làm viewport co lại: nếu trước đó đang ở đáy thì giữ đáy,
     // đừng để tin mới nhất trượt ra sau bàn phím.
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
@@ -154,20 +141,18 @@ internal fun QueueChatView(
     // đọc. Nhớ pane: mở hội thoại khác thì neo lại từ đầu; đóng mở lại cũng neo lại vì
     // view rời cây UI. Sau đó tin mới / kéo trang cũ vẫn theo luật pinnedToBottom cũ.
     var anchoredPane by remember { mutableStateOf<String?>(null) }
-    val queuedSignature = queuedTasks.joinToString("|") { "${it.id}:${it.state}:${it.text}" }
     LaunchedEffect(
         messages.lastOrNull()?.key,
         messages.lastOrNull()?.ts,
         messages.size,
-        queuedSignature,
         blocked?.signature,
     ) {
         if (lastIndex <= 0) return@LaunchedEffect
         if (anchoredPane != chat.pane) {
             anchoredPane = chat.pane
-            if (blocked != null || queuedTasks.isNotEmpty()) {
-                // Có câu hỏi/tin đang chờ: mở thẳng tới item cuối, không neo
-                // vào tin cuối của anh rồi để nó nằm dưới đáy.
+            if (blocked != null) {
+                // Có câu hỏi đang chờ: mở thẳng tới thẻ, không neo vào tin
+                // cuối của anh rồi để thẻ nằm dưới đáy.
                 listState.scrollToItem(lastIndex)
             } else {
                 val idx = lastUserMessageIndex(messages)
@@ -253,9 +238,6 @@ internal fun QueueChatView(
                         // think/tin rỗng đã bị collapseAssistantTurns bỏ ở tầng đọc.
                         else -> Unit
                     }
-                }
-                items(queuedTasks, key = { "queued:${it.id}" }) { task ->
-                    QueuedTaskRow(task = task, bodyStyle = bodyStyle, onAction = onTaskAction)
                 }
                 if (blocked != null) item(key = "blocked") {
                     BlockedCard(
@@ -477,66 +459,6 @@ private fun UserRow(m: ChatMessage, bodyStyle: androidx.compose.ui.text.TextStyl
     }
 }
 
-/**
- * Tin của anh đang nằm trong queue, hiện ngay trong transcript thay vì bảng TASKS
- * riêng. Đây là bubble optimistic: qsrv trả task state=pending/failed, chưa gõ vào
- * agent nên transcript chưa có tin. Khi task được gửi, nó biến mất khỏi đây và
- * transcript thật tiếp quản.
- */
-@Composable
-private fun QueuedTaskRow(
-    task: QueueTask,
-    bodyStyle: androidx.compose.ui.text.TextStyle,
-    onAction: (QueueAction, Int) -> Unit,
-) {
-    val colors = ChuColors.current
-    val failed = task.isFailed
-    val badgeColor = if (failed) colors.error else colors.warning
-    val delete = task.actions.firstOrNull { it.op == "del" }
-    val retry = task.actions.firstOrNull { it.op == "retry" }
-    TintBox(fillColor = userColor().copy(alpha = 0.10f), fraction = 0.88f, alignEnd = true) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ChuText(
-                if (failed) "FAILED" else "QUEUED",
-                style = ChuTypography.current.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = badgeColor,
-            )
-            Spacer(Modifier.width(6.dp))
-            ChuText(
-                "#${task.id} · ${task.stateLabel}",
-                style = ChuTypography.current.labelSmall,
-                color = colors.textMuted,
-            )
-            Spacer(Modifier.weight(1f))
-            if (failed && retry != null) {
-                ChuText(
-                    "RETRY",
-                    style = ChuTypography.current.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = colors.error,
-                    modifier = Modifier.noRippleClickable { onAction(retry, task.id) }.padding(4.dp),
-                )
-            }
-            if (delete != null) {
-                ChuText(
-                    "×",
-                    style = ChuTypography.current.label.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textMuted,
-                    modifier = Modifier.noRippleClickable { onAction(delete, task.id) }.padding(horizontal = 5.dp, vertical = 2.dp),
-                )
-            }
-        }
-        LinkifiedText(
-            text = task.text,
-            style = bodyStyle,
-            color = colors.textPrimary,
-            modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
-        )
-    }
-}
-
 @Composable
 private fun AssistantRow(m: ChatMessage, textSize: TextUnit, tone: ChatTone?, bubbleColor: androidx.compose.ui.graphics.Color) {
     val colors = ChuColors.current
@@ -704,10 +626,6 @@ internal fun chatClock(ts: String): String {
         ""
     }
 }
-
-/** epoch giây → "12:04" theo giờ máy (vạch giờ của DÒNG THỜI GIAN). */
-internal fun epochClock(sec: Long): String =
-    SimpleDateFormat("HH:mm", Locale.US).format(java.util.Date(sec * 1000L))
 
 /**
  * Giờ ngắn cho hàng HỘI THOẠI (UI G1): "vừa xong" · "12′" · "20:59" (hôm nay) · "3d" ·

@@ -76,14 +76,13 @@ import com.jossephus.chuchu.ui.theme.ChuTypography
 import kotlinx.coroutines.delay
 
 /**
- * Native Queue follows qq's hierarchy: command band, agent rows, task rows,
- * one contextual detail pane, then a fixed composer.
+ * Tab CHAT: command band, danh sách hội thoại agent | FILES, mở một hội thoại thì
+ * transcript + ô gõ. Tin gửi đi gõ thẳng vào session — không có hàng đợi ở giữa.
  */
 @Composable
 fun QueueScreen(
     ui: QueueUiState,
     initialPane: String? = null,
-    onAction: (QueueAction, Int?) -> Unit,
     onRefresh: () -> Unit,
     onShowFeedback: (String, QueueFeedbackTone) -> Unit = { _, _ -> },
     onConsumeFeedback: (Long) -> Unit = {},
@@ -92,7 +91,7 @@ fun QueueScreen(
     onSaveConfig: (String, String) -> Unit,
     onBack: () -> Unit = {},
     machine: MachineUiState = MachineUiState(),
-    /** Ô trên dải machine (28/9): user chọn trong QUEUE SETTINGS. */
+    /** Ô trên dải machine (28/9): user chọn trong CHAT SETTINGS. */
     stripCells: List<String> = StripCells.DEFAULT,
     onToggleStripCell: (String) -> Unit = {},
     onMachineVisible: (Boolean) -> Unit = {},
@@ -253,15 +252,6 @@ fun QueueScreen(
     // Dọn "response thừa" (user duyệt 17/9): một lượt assistant nhiều đoạn về BỌT một
     // bubble, think ẩn. Tính ở đây để dòng đếm, danh sách và chip dùng chung một nguồn.
     val chatMessages = remember(chat.messages) { collapseAssistantTurns(chat.messages) }
-    // Việc đang chờ của đúng pane này: hiện ngay trong thread như bubble của anh,
-    // thay cho bảng TASKS riêng. Khi task được gửi, nó rời danh sách này và
-    // transcript thật tiếp quản.
-    val chatQueuedTasks = remember(ui.state.tasks, chat.pane) {
-        val pane = chat.pane ?: ""
-        ui.state.tasks.filter {
-            it.target == pane && (it.isQueuedInChat || it.isFailed)
-        }
-    }
     LaunchedEffect(ui.feedback?.id) {
         ui.feedback?.let { feedback ->
             delay(FEEDBACK_TTL_MS)
@@ -308,30 +298,27 @@ fun QueueScreen(
                 .fillMaxSize()
                 .statusBarsPadding(),
         ) {
-            // Status ngan de title QUEUE khong bi ep thanh "QU…"; so luong agent
-            // da co o band AGENTS, khong lap lai o day.
-            val pendingCount = ui.state.tasks.count { !it.isCompleted && !it.isRunning }
+            // Status ngan de title khong bi ep; so luong agent da co o band
+            // AGENTS, khong lap lai o day.
             // Text status la logic thuan -> ham non-composable queueStatusText;
             // mau phu thuoc ChuColors.current nen van map tai cho goi.
             val status = queueStatusText(ui)
             val statusColor = when {
                 ui.error != null -> colors.error
-                ui.state.paused -> colors.warning
                 ui.loading || !ui.everLoaded -> colors.textMuted
-                pendingCount > 0 -> colors.accent
                 else -> colors.success
             }
             KohiCommandBand(
                 // 1B (duyệt preview 16/10): bỏ tiền tố "OC |" (màu band đã báo loại
                 // agent) và bỏ .take(16) cắt cứng GIỮA TỪ — band tự Ellipsis theo
                 // độ rộng thật của màn (mở 760dp hay gập 390dp đều dùng hết chỗ).
-                title = if (chatOpen) cleanSessionName(chat.name) else "QUEUE",
+                title = if (chatOpen) cleanSessionName(chat.name) else "CHAT",
                 // Tên phiên tô màu theo loại agent khi mở CHAT (như roster).
                 titleColor = if (chatOpen) AgentKind.of(chatAgent?.agent).sessionColor(chatAgent?.name ?: chat.name) else colors.textPrimary,
                 // 26/10 (user: "ai cũng biết đây là chat rồi"): bỏ hậu tố "· CHAT".
                 // Màn này chỉ có một nghĩa — đang mở hội thoại — nên nhãn lặp lại
                 // điều người dùng vừa bấm để vào. Khi không mở chat thì vẫn hiện
-                // status thật của QUEUE (đang tải, tạm dừng, có việc chờ).
+                // status kết nối thật (đang quét, offline, live).
                 status = if (chatOpen) "" else status,
                 statusColor = if (chatOpen) colors.textSecondary else statusColor,
                 // Không có nút back trong app (user chốt 16/9): back hệ thống đóng chat (BackHandler) hoặc rời màn.
@@ -342,8 +329,8 @@ fun QueueScreen(
                 // 17/10 (user: "tăng kích thước font của tên session ở trên cùng,
                 // scale theo font chữ"): tiêu đề phiên bám cỡ chữ terminal (mặc định
                 // 14sp): 14 → ~19sp, font to thì tiêu đề to theo (linear) — trần 26sp
-                // cho band không vỡ, sàn 16sp. QUEUE (không phải tên phiên) giữ 18sp
-                // (user chốt 17/9 "tăng kích thước chữ Queue").
+                // cho band không vỡ, sàn 16sp. Tiêu đề tab (không phải tên phiên) giữ
+                // 18sp (user chốt 17/9 "tăng kích thước chữ Queue").
                 titleSize = if (chatOpen) {
                     val baseFont = chatFontSizeSp.takeIf { it > 0f } ?: 14f
                     (baseFont * 1.35f).coerceIn(16f, 26f).sp
@@ -359,23 +346,11 @@ fun QueueScreen(
                         chatScope.launch { if (chatMessages.isNotEmpty()) chatListState.scrollToItem(chatMessages.size) }
                     })
                 }
-                // PAUSE/RESUME bỏ khỏi band (user chốt 17/9): không ai dùng, mà chip
-                // nằm ngay cạnh band làm band chật. Trạng thái PAUSED vẫn hiện ở status.
-                if (!chatOpen) ui.state.globalActions
-                    .firstOrNull { it.op != "pause" && it.op != "resume" }?.let { action ->
-                    val busy = action.operationKey(null) in ui.busyOps
-                    KohiCompactAction(
-                        label = if (busy) "WAIT" else action.label.uppercase(),
-                        enabled = !busy,
-                        danger = action.danger,
-                        onClick = { onAction(action, null) },
-                    )
-                }
                 if (!chatOpen) KohiCompactAction(label = "SYNC", onClick = onRefresh)
                 if (!chatOpen) KohiCompactAction(label = "CFG", onClick = { configOpen = true })
             }
 
-            // Chat là surface duy nhất có composer; queue task đã nằm trong transcript.
+            // Chat là surface duy nhất có composer.
             val queueBottomBar: @Composable () -> Unit = {
                 Column(Modifier.navigationBarsPadding()) {
                 MachineStrip(machine, preview = true, cells = stripCells)
@@ -455,8 +430,6 @@ fun QueueScreen(
                                 chat = chat,
                                 chatAgent = chatAgent,
                                 chatMessages = chatMessages,
-                                queuedTasks = chatQueuedTasks,
-                                onTaskAction = onAction,
                                 chatFontSizeSp = chatFontSizeSp,
                                 chatListState = chatListState,
                                 onLoadOlder = onLoadOlderChat,
@@ -477,8 +450,6 @@ fun QueueScreen(
                         chat = chat,
                         chatAgent = chatAgent,
                         chatMessages = chatMessages,
-                        queuedTasks = chatQueuedTasks,
-                        onTaskAction = onAction,
                         chatFontSizeSp = chatFontSizeSp,
                         chatListState = chatListState,
                         onLoadOlder = onLoadOlderChat,
@@ -501,14 +472,13 @@ fun QueueScreen(
                     }
                 }
             } else {
-            // Paused da hien trong status cua command band -> khong lap lai
-            // bang mot notice band 28dp nua.
-            val notice = ui.error ?: ui.state.banner?.text
-                ?.takeUnless { ui.state.paused && it.contains("paused", ignoreCase = true) }
+            // Lỗi mạng của app, hoặc qsrv không đọc được herdr (agents rỗng KHÔNG có
+            // nghĩa là hết phiên) — cả hai đều phải nói ra, không để danh sách trống im.
+            val notice = ui.error ?: ui.state.agentsError?.let { "Could not read agents: $it" }
             if (!notice.isNullOrBlank()) {
                 KohiNoticeBand(
                     text = notice,
-                    color = if (ui.error != null) colors.error else ui.state.banner?.tone?.color() ?: colors.warning,
+                    color = colors.error,
                     urgent = ui.error != null,
                 )
             }
@@ -623,19 +593,14 @@ fun QueueScreen(
 /**
  * WHY: text status la logic thuan, khong cham Compose state — cung mot
  * QueueUiState luon ra cung mot chuoi, test duoc khong can compose harness.
- * Thu tu if LA nghiep vu: loading nuot error (dang quet lai), error nuot
- * paused...; mau tuong ung van map rieng tai composable.
+ * Thu tu if LA nghiep vu: loading nuot error (dang quet lai); mau tuong ung
+ * van map rieng tai composable.
  */
-private fun queueStatusText(ui: QueueUiState): String {
-    val pendingCount = ui.state.tasks.count { !it.isCompleted && !it.isRunning }
-    return when {
-        ui.loading -> "SCANNING"
-        ui.error != null -> "OFFLINE"
-        ui.state.paused -> "PAUSED"
-        !ui.everLoaded -> "NOT SCANNED"
-        pendingCount > 0 -> "$pendingCount PENDING"
-        else -> "LIVE"
-    }
+private fun queueStatusText(ui: QueueUiState): String = when {
+    ui.loading -> "SCANNING"
+    ui.error != null -> "OFFLINE"
+    !ui.everLoaded -> "NOT SCANNED"
+    else -> "LIVE"
 }
 
 private const val FEEDBACK_TTL_MS = 3_200L
@@ -651,8 +616,6 @@ internal fun ChatThreadView(
     chat: ChatUiState,
     chatAgent: QueueAgent?,
     chatMessages: List<ChatMessage>,
-    queuedTasks: List<QueueTask> = emptyList(),
-    onTaskAction: (QueueAction, Int) -> Unit = { _, _ -> },
     chatFontSizeSp: Float,
     chatListState: LazyListState,
     onLoadOlder: () -> Unit,
@@ -672,8 +635,6 @@ internal fun ChatThreadView(
             chat = chat,
             onLoadOlder = onLoadOlder,
             messages = chatMessages,
-            queuedTasks = queuedTasks,
-            onTaskAction = onTaskAction,
             fontSizeSp = chatFontSizeSp,
             kind = AgentKind.of(chatAgent?.agent),
             listState = chatListState,

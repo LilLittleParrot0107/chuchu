@@ -704,3 +704,11 @@ fun NetRateChart(
         }
     }
 }
+
+/** Cache brush theo hình học canvas, dùng chung cho các chart trong package. */
+internal class GradientBrushHolder {
+    var geometry: Float = Float.NaN
+    /** Toạ độ đường zero lúc dựng brush — thang đổi thì zero dời dù geometry y nguyên. */
+    var zero: Float = Float.NaN
+    var brush: Brush? = null
+}

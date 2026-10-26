@@ -249,31 +249,6 @@ class DbtopViewModel(
     private val _ui = MutableStateFlow(DbtopUiState())
     val ui: StateFlow<DbtopUiState> = _ui.asStateFlow()
 
-    /** Khoá Gemini cho nút DỊCH của buzz — Settings đổi là màn dashboard nhận ngay. */
-    val geminiApiKey: StateFlow<String> = settings.geminiApiKey
-    val hiddenFollows: StateFlow<Set<String>> = settings.hiddenFollows
-    /** Ẩn: local tức thì + đẩy full-set lên server (pipeline khỏi đề xuất lại).
-     *  Rớt mạng thì im lặng — lần đổi sau online là khớp (server replace theo set). */
-    fun hideFollow(handle: String) {
-        settings.hideFollow(handle)
-        pushFollowHides()
-    }
-    fun unhideAllFollows() {
-        settings.unhideAllFollows()
-        pushFollowHides()
-    }
-    private fun pushFollowHides() {
-        val url = settings.queueUrl.value
-        if (url.isBlank()) return
-        val snapshot = settings.hiddenFollows.value
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                com.jossephus.chuchu.ui.screens.Queue.QueueClient(url, settings.queueToken.value)
-                    .followHideSync(snapshot)
-            }
-        }
-    }
-
     private var pollJob: Job? = null
     private var client: DbtopClient? = null
     private var clientConfig: ClientConfig? = null

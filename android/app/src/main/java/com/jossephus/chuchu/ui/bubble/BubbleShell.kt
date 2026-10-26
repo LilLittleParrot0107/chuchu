@@ -71,8 +71,6 @@ import com.jossephus.chuchu.ui.screens.Queue.QueueComposer
 import com.jossephus.chuchu.ui.screens.Queue.QueueViewModel
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.screens.Queue.collapseAssistantTurns
-import com.jossephus.chuchu.ui.screens.Queue.isFailed
-import com.jossephus.chuchu.ui.screens.Queue.isQueuedInChat
 import com.jossephus.chuchu.ui.theme.AgentKind
 import com.jossephus.chuchu.ui.theme.CHU_HAIRLINE_ALPHA
 import com.jossephus.chuchu.ui.theme.ChuColors
@@ -350,12 +348,6 @@ private fun BubbleChatPane(
     val agents = ui.state.agents
     val chatAgent = agents.firstOrNull { it.pane == chat.pane }
     val chatMessages = remember(chat.messages) { collapseAssistantTurns(chat.messages) }
-    val queuedTasks = remember(ui.state.tasks, chat.pane) {
-        val pane = chat.pane ?: ""
-        ui.state.tasks.filter {
-            it.target == pane && (it.isQueuedInChat || it.isFailed)
-        }
-    }
     val composerFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -379,8 +371,6 @@ private fun BubbleChatPane(
                     chat = chat,
                     chatAgent = chatAgent,
                     chatMessages = chatMessages,
-                    queuedTasks = queuedTasks,
-                    onTaskAction = { action, taskId -> vm.runAction(action, taskId) },
                     chatFontSizeSp = fontSize,
                     chatListState = listState,
                     onLoadOlder = vm::loadOlderChat,

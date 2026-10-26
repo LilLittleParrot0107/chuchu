@@ -9,9 +9,8 @@ import org.json.JSONObject
 /**
  * Defensive models for qsrv `GET /state?view=app`.
  *
- * Presentation metadata comes from qsrv. The parser only translates known
- * legacy labels and tolerates missing or future fields so server and app can
- * be upgraded independently.
+ * Presentation metadata comes from qsrv. The parser tolerates missing or future
+ * fields so server and app can be upgraded independently.
  */
 
 enum class QueueTone {
@@ -27,60 +26,6 @@ enum class QueueTone {
             else -> Dim
         }
     }
-}
-
-data class QueueAction(
-    val op: String,
-    val label: String,
-    val needsRev: Boolean,
-    val danger: Boolean,
-)
-
-data class QueueTask(
-    val id: Int,
-    /** Agent pane used for the same scoped task view as qq. */
-    val target: String,
-    val text: String,
-    val state: String,
-    val glyph: String,
-    val tone: QueueTone,
-    val stateLabel: String,
-    val sub: String,
-    val actions: List<QueueAction>,
-    /** Lý do trạng thái đặc biệt (qsrv `reason`: mồ côi, pane đổi chủ…) — user 28/9:
-     *  chỉ cần biết task đã gửi chưa, không xem câu trả lời nữa. */
-    val reason: String = "",
-    /** Epoch giây lúc gửi/xong (qsrv `sent_ts`/`done_ts`) — dialog hiện "đã gửi lúc". */
-    val sentTs: Long? = null,
-    val doneTs: Long? = null,
-)
-
-internal val QueueTask.isCompleted: Boolean
-    get() = state.equals("done", ignoreCase = true) || state.equals("completed", ignoreCase = true)
-
-internal val QueueTask.isRunning: Boolean
-    get() = state.equals("sent", ignoreCase = true) ||
-        state.equals("sending", ignoreCase = true) ||
-        state.equals("working", ignoreCase = true) ||
-        state.equals("busy", ignoreCase = true)
-
-// Đặt cạnh isCompleted/isRunning: "failed" là trạng thái kết thúc như "done",
-// tách riêng để chỗ đếm active lọc đúng mà không phải so state string rải rác.
-internal val QueueTask.isFailed: Boolean
-    get() = state.equals("failed", ignoreCase = true)
-
-/** Task còn nằm trong hàng đợi, chưa được gõ vào agent — hiện như bubble trong chat. */
-internal val QueueTask.isQueuedInChat: Boolean
-    get() = state.equals("pending", ignoreCase = true) || state.equals("unknown", ignoreCase = true)
-
-internal fun QueueAction.operationKey(taskId: Int?): String = "$op:${taskId ?: "-"}"
-
-internal object QueueOperationKey {
-    const val ADD = "add"
-    private const val CHAT_SEND_PREFIX = "chat-send:"
-
-    /** Gửi thẳng vào pane từ hàng HỘI THOẠI (chip đang chọn) — khoá theo pane. */
-    fun chatSend(targetPane: String): String = "$CHAT_SEND_PREFIX$targetPane"
 }
 
 data class QueueAgent(
@@ -142,11 +87,6 @@ fun List<QueueAgent>.byPriority(): List<QueueAgent> = sortedWith(
         .thenByDescending { if (it.state >= AgentState.Done) it.previewTs else "" }
 )
 
-data class QueueBanner(
-    val tone: QueueTone,
-    val text: String,
-)
-
 /** Transient action result; connection failures remain durable UI errors. */
 enum class QueueFeedbackTone { Info, Success, Warning, Error }
 
@@ -186,11 +126,7 @@ private val queueFeedbackWhitespace = Regex("\\s+")
 private fun JSONObject.optStringOrNull(key: String): String? =
     optString(key).takeIf { it.isNotBlank() && it != "null" }
 
-/** optLong trả 0 khi thiếu — epoch 0 không bao giờ là giờ thật, quy về null. */
-private fun JSONObject.optLongOrNull(key: String): Long? =
-    if (isNull(key)) null else optLong(key).takeIf { it > 0 }
-
-/** Keep transient feedback compact; full details remain in logs/responses. */
+/** Keep transient feedback compact; full details remain in logs. */
 internal fun normalizeQueueFeedbackText(raw: String, fallback: String): String {
     val compact = raw.trim().replace(queueFeedbackWhitespace, " ").ifBlank { fallback.trim() }
     if (compact.length <= 160) return compact
@@ -199,22 +135,14 @@ internal fun normalizeQueueFeedbackText(raw: String, fallback: String): String {
 
 data class QueueState(
     val rev: String,
-    val paused: Boolean,
-    val banner: QueueBanner?,
-    val globalActions: List<QueueAction>,
     val agents: List<QueueAgent>,
-    val tasks: List<QueueTask>,
     /** qsrv không đọc được herdr — [agents] rỗng KHÔNG có nghĩa là hết pane. */
     val agentsError: String? = null,
 ) {
     companion object {
         val Empty = QueueState(
             rev = "",
-            paused = false,
-            banner = null,
-            globalActions = emptyList(),
             agents = emptyList(),
-            tasks = emptyList(),
             agentsError = null,
         )
 
@@ -222,11 +150,6 @@ data class QueueState(
 
         fun fromObject(o: JSONObject): QueueState = QueueState(
             rev = o.optString("rev"),
-            paused = o.optBoolean("paused", false),
-            banner = o.optJSONObject("banner")?.let {
-                QueueBanner(QueueTone.from(it.optString("tone")), it.optString("text"))
-            },
-            globalActions = o.optJSONArray("global_actions").mapObjects(::parseAction),
             agentsError = o.optStringOrNull("agents_error"),
             agents = o.optJSONArray("agents")
                 .mapObjects(::parseAgent)
@@ -236,24 +159,7 @@ data class QueueState(
                 // định khi chưa chọn gì, nên mở Queue là đứng ngay ở agent
                 // đang cần duyệt.
                 .byPriority(),
-            // Every action needs an id, and placeholder ids would collide in
-            // LazyColumn keys. Invalid rows are safer to omit.
-            tasks = o.optJSONArray("tasks")
-                .mapObjects(::parseTask)
-                .filter { it.id >= 0 }
-                .distinctBy(QueueTask::id),
         )
-
-        private fun parseAction(o: JSONObject): QueueAction {
-            val op = o.optString("op")
-            return QueueAction(
-                op = op,
-                // qsrv gửi sẵn nhãn (_OP_LABEL); thiếu thì lấy tên op cho nút khỏi trống.
-                label = o.optString("label").ifBlank { op.replace('_', ' ').replaceFirstChar(Char::uppercase) },
-                needsRev = o.optBoolean("needs_rev", false),
-                danger = o.optBoolean("danger", false),
-            )
-        }
 
         private fun parseAgent(o: JSONObject) = QueueAgent(
             pane = o.optString("pane"),
@@ -269,23 +175,7 @@ data class QueueState(
             cwd = o.optString("cwd"),
         )
 
-        private fun parseTask(o: JSONObject) = QueueTask(
-            id = o.optInt("id", -1),
-            target = o.optString("target"),
-            text = o.optString("text"),
-            state = o.optString("state"),
-            glyph = o.optString("glyph").ifEmpty { "•" },
-            tone = QueueTone.from(o.optString("tone")),
-            // Preserve an unknown raw state instead of silently looking pending.
-            stateLabel = o.optString("state_label").ifEmpty { o.optString("state") },
-            sub = o.optString("sub"),
-            actions = o.optJSONArray("actions").mapObjects(::parseAction),
-            reason = o.optString("reason"),
-            sentTs = o.optLongOrNull("sent_ts"),
-            doneTs = o.optLongOrNull("done_ts"),
-        )
-
-        /** A malformed row must not hide the rest of a valid queue. */
+        /** A malformed row must not hide the rest of a valid state. */
         private fun <T> JSONArray?.mapObjects(f: (JSONObject) -> T): List<T> {
             if (this == null) return emptyList()
             val out = ArrayList<T>(length())
@@ -600,16 +490,4 @@ internal fun cleanSessionName(name: String): String = when {
     name.startsWith("OC | ") -> name.removePrefix("OC | ")
     name.startsWith("DSH | ") -> name.removePrefix("DSH | ")
     else -> name
-}
-
-/** "2026-09-16T05:04:31.123Z" → epoch giây; chuỗi lạ → null. */
-fun isoEpochSec(ts: String): Long? {
-    if (ts.length < 19) return null
-    return try {
-        val f = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US)
-        f.timeZone = java.util.TimeZone.getTimeZone("UTC")
-        f.parse(ts.substring(0, 19))?.time?.div(1000L)
-    } catch (e: Exception) {
-        null
-    }
 }

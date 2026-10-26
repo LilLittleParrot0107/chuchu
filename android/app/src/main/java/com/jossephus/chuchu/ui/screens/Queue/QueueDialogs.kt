@@ -45,7 +45,7 @@ internal fun QueueConfigDialog(
     var urlError by remember { mutableStateOf(false) }
 
     ChuDialog(
-        title = "QUEUE SETTINGS",
+        title = "CHAT SETTINGS",
         confirmLabel = "SAVE",
         dismissLabel = "CANCEL",
         confirmEnabled = url.isNotBlank(),
@@ -58,7 +58,7 @@ internal fun QueueConfigDialog(
             ) {
                 ChuText("▌", style = type.labelSmall, color = colors.accent)
                 ChuText(
-                    "QUEUE SETTINGS",
+                    "CHAT SETTINGS",
                     style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = colors.textSecondary,
                 )

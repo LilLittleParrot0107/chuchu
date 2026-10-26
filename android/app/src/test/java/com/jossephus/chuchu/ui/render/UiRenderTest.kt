@@ -310,7 +310,6 @@ class UiRenderTest {
         return shoot(name, widthDp) {
             KohiNavShell(
                 selectedRoute = KohiTab.DASHBOARD.route,
-                queueBadge = null,
                 onSelect = {},
             ) {
                 Column(Modifier.fillMaxSize()) {

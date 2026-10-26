@@ -66,9 +66,11 @@ import com.jossephus.chuchu.ui.theme.ChuTypography
  */
 enum class KohiTab(val route: String, val contentDescription: String) {
     HOSTS("servers", "Hosts"),
-    // FILES bỏ khỏi thanh dưới 23/9 (user chốt): file portal nằm trong QUEUE › FILES.
+    // FILES bỏ khỏi thanh dưới 23/9 (user chốt): file portal nằm trong CHAT › FILES.
     DASHBOARD("dashboard", "Dashboard"),
-    QUEUE("queue", "Queue"),
+    // Tab hội thoại agent: tên hiển thị CHAT (27/10, queue taskq đã nghỉ hưu); route
+    // giữ "queue" để tab khởi động đã lưu trong Settings và deep link cũ vẫn đúng.
+    QUEUE("queue", "Chat"),
 }
 
 /** Đường net-worth thu nhỏ làm icon DASHBOARD — vẽ tay, 22dp như các tab khác. */
@@ -139,14 +141,13 @@ private fun tabIcon(tab: KohiTab, selected: Boolean, tint: Color) {
 }
 
 /**
- * Một ô tab: viên pill (surfaceVariant) sau lưng khi đang chọn, icon phía
- * trên, badge số việc ở góc khi có. Kích thước 56x34dp gọn gàng, bo góc 10dp.
+ * Một ô tab: viên pill (surfaceVariant) sau lưng khi đang chọn, icon ở giữa.
+ * Kích thước 56x34dp gọn gàng, bo góc 10dp.
  */
 @Composable
 private fun KohiNavItem(
     tab: KohiTab,
     selected: Boolean,
-    badge: Int?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     pillColor: Color? = null,
@@ -178,22 +179,6 @@ private fun KohiNavItem(
             contentAlignment = Alignment.Center,
         ) {
             tabIcon(tab, selected, tint)
-            if (badge != null && badge > 0) {
-                // Badge số việc: nền border (trung tính), chữ primary — không accent.
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(colors.border)
-                        .padding(horizontal = 3.dp),
-                ) {
-                    ChuText(
-                        "$badge",
-                        style = ChuTypography.current.labelSmall,
-                        color = colors.textPrimary,
-                    )
-                }
-            }
         }
     }
 }
@@ -202,7 +187,6 @@ private fun KohiNavItem(
 @Composable
 private fun KohiSideRail(
     selectedRoute: String,
-    queueBadge: Int?,
     onSelect: (KohiTab) -> Unit,
 ) {
     val colors = ChuColors.current
@@ -223,7 +207,6 @@ private fun KohiSideRail(
             KohiNavItem(
                 tab = tab,
                 selected = selectedRoute == tab.route,
-                badge = if (tab == KohiTab.QUEUE) queueBadge else null,
                 onClick = { onSelect(tab) },
                 pillColor = colors.surface,
                 modifier = Modifier.size(width = 64.dp, height = 44.dp),
@@ -240,7 +223,6 @@ private fun KohiSideRail(
 @Composable
 fun KohiNavShell(
     selectedRoute: String?,
-    queueBadge: Int?,
     onSelect: (KohiTab) -> Unit,
     modifier: Modifier = Modifier,
     /**
@@ -297,7 +279,6 @@ fun KohiNavShell(
                 if (wide && !fullscreen) {
                     KohiSideRail(
                         selectedRoute = selectedRoute ?: "",
-                        queueBadge = queueBadge,
                         onSelect = onSelect,
                     )
                 }
@@ -331,7 +312,6 @@ fun KohiNavShell(
                             KohiNavItem(
                                 tab = tab,
                                 selected = selectedRoute == tab.route,
-                                badge = if (tab == KohiTab.QUEUE) queueBadge else null,
                                 onClick = { onSelect(tab) },
                                 pillColor = stripColors.surfaceVariant,
                                 modifier = Modifier.weight(1f),

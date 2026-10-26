@@ -105,8 +105,6 @@ fun SettingsScreen(
     currentTerminalFontSize: Float = 14f,
     onTerminalFontSizeChanged: (Float) -> Unit = {},
     onTerminalCustomActionsChanged: (List<TerminalCustomKeyGroup>) -> Unit,
-    geminiApiKey: String = "",
-    onGeminiApiKeyChanged: (String) -> Unit = {},
     backupViewModel: SettingsBackupViewModel? = null,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -213,8 +211,6 @@ fun SettingsScreen(
                         bubbleWindowEnabled = bubbleWindowEnabled,
                         onBubbleWindowEnabledChanged = onBubbleWindowEnabledChanged,
                         onOpenBackup = { showBackupSheet = true },
-                        geminiApiKey = geminiApiKey,
-                        onGeminiApiKeyChanged = onGeminiApiKeyChanged,
                     )
                     SettingsCategory.Terminal -> TerminalSettings(
                         currentAccessoryLayoutIds = currentAccessoryLayoutIds,
@@ -300,8 +296,6 @@ private fun GeneralSettings(
     bubbleWindowEnabled: Boolean = true,
     onBubbleWindowEnabledChanged: (Boolean) -> Unit = {},
     onOpenBackup: () -> Unit = {},
-    geminiApiKey: String = "",
-    onGeminiApiKeyChanged: (String) -> Unit = {},
 ) {
     val typography = ChuTypography.current
     val colors = ChuColors.current
@@ -534,26 +528,6 @@ private fun GeneralSettings(
             ChuText("send test bubble", style = typography.label, color = colors.textMuted)
         }
     }
-    Spacer(modifier = Modifier.height(16.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        ChuText("── ", style = typography.labelSmall, color = colors.textMuted)
-        ChuText("GEMINI", style = typography.labelSmall, color = colors.textMuted)
-        ChuText(" ", style = typography.labelSmall, color = colors.textMuted)
-        Box(modifier = Modifier.height(1.dp).background(colors.textMuted).fillMaxWidth())
-    }
-    Spacer(modifier = Modifier.height(12.dp))
-    // 27/9: nút DỊCH của buzz gọi Gemini bằng khoá này — dán khoá miễn phí từ
-    // aistudio.google.com (không phải gói Gemini Advanced). autoFocus=false để
-    // mở Settings không bật bàn phím.
-    ChuTextField(
-        value = geminiApiKey,
-        onValueChange = onGeminiApiKeyChanged,
-        label = "api key",
-        placeholder = "AIza…",
-        singleLine = true,
-        autoFocus = false,
-        supportingText = "dịch buzz trong dashboard · aistudio.google.com",
-    )
 }
 
 /**

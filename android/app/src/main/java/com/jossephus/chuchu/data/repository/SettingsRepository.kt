@@ -2,7 +2,6 @@ package com.jossephus.chuchu.data.repository
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.jossephus.chuchu.BuildConfig
 import com.jossephus.chuchu.data.network.normalizeQueueBaseUrl
 import com.jossephus.chuchu.ui.components.KohiTab
 import com.jossephus.chuchu.ui.screens.Terminal.TerminalTabMode
@@ -54,10 +53,6 @@ class SettingsRepository(context: Context) {
     )
     val fontName: StateFlow<String> = _fontName.asStateFlow()
 
-    private val _hiddenFollows: MutableStateFlow<Set<String>> =
-        MutableStateFlow(loadHiddenFollows())
-    val hiddenFollows: StateFlow<Set<String>> = _hiddenFollows.asStateFlow()
-
     private val _stripCells = MutableStateFlow(loadStripCells())
     val stripCells: StateFlow<List<String>> = _stripCells.asStateFlow()
     private val _accessoryLayoutIds = MutableStateFlow(loadAccessoryLayoutIds())
@@ -81,23 +76,6 @@ class SettingsRepository(context: Context) {
 
     private val _dbtopUrl = MutableStateFlow(prefs.getString(KEY_DBTOP_URL, "") ?: "")
     val dbtopUrl: StateFlow<String> = _dbtopUrl.asStateFlow()
-
-    /**
-     * Khoá Gemini cho nút DỊCH trong buzz (27/9): khoá user dán ở Settings thắng;
-     * chưa dán gì thì dùng khoá nhét sẵn lúc build (BuildConfig.GEMINI_KEY —
-     * .secrets/gemini-key.txt, cùng pattern vbook). Để trống trong Settings =
-     * tắt DỊCH (đã lưu tường minh thì không rơi về khoá build nữa).
-     */
-    private val _geminiApiKey = MutableStateFlow(
-        prefs.getString(KEY_GEMINI_API_KEY, null) ?: BuildConfig.GEMINI_KEY,
-    )
-    val geminiApiKey: StateFlow<String> = _geminiApiKey.asStateFlow()
-
-    fun setGeminiApiKey(value: String) {
-        val v = value.trim()
-        prefs.edit().putString(KEY_GEMINI_API_KEY, v).apply()
-        _geminiApiKey.value = v
-    }
 
     /**
      * Trả về URL dbtop hiệu dụng:
@@ -153,12 +131,6 @@ class SettingsRepository(context: Context) {
         set(value) {
             prefs.edit().putString(KEY_DBTOP_MONEY, value).apply()
         }
-
-    fun setDbtopUrl(value: String) {
-        val v = value.trim()
-        prefs.edit().putString(KEY_DBTOP_URL, v).apply()
-        _dbtopUrl.value = v
-    }
 
     private val _queueUrl = MutableStateFlow(loadQueueUrl())
     val queueUrl: StateFlow<String> = _queueUrl.asStateFlow()
@@ -235,17 +207,6 @@ class SettingsRepository(context: Context) {
     }
 
     /** Ô trên dải machine (28/9): toggle trong QUEUE SETTINGS, áp dụng ngay. */
-    /** Ẩn gợi ý FOLLOW (29/9): pref local theo handle thường, áp dụng ngay. */
-    fun hideFollow(handle: String) {
-        val h = handle.trim().lowercase().removePrefix("@")
-        if (h.isBlank()) return
-        _hiddenFollows.value = _hiddenFollows.value + h
-        prefs.edit().putStringSet(KEY_HIDDEN_FOLLOWS, _hiddenFollows.value).apply()
-    }
-    fun unhideAllFollows() {
-        _hiddenFollows.value = emptySet()
-        prefs.edit().remove(KEY_HIDDEN_FOLLOWS).apply()
-    }
     fun setStripCells(ids: List<String>) {
         val normalized = StripCells.normalize(ids)
         _stripCells.value = normalized
@@ -330,12 +291,6 @@ class SettingsRepository(context: Context) {
         return DEFAULT_WEB_PORTAL_URL
     }
 
-    fun setWebPortalUrl(value: String) {
-        val v = value.trim()
-        prefs.edit().putString(KEY_WEB_PORTAL_URL, v).apply()
-        _webPortalUrl.value = v
-    }
-
     fun setTerminalTabMode(mode: TerminalTabMode) {
         prefs.edit().putString(KEY_TAB_MODE, mode.name).apply()
         _terminalTabMode.value = mode
@@ -410,12 +365,6 @@ class SettingsRepository(context: Context) {
         return stored.coerceIn(MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE)
     }
 
-    private fun loadHiddenFollows(): Set<String> =
-        (prefs.getStringSet(KEY_HIDDEN_FOLLOWS, null) ?: emptySet())
-            .map { it.trim().lowercase().removePrefix("@") }
-            .filter { it.isNotBlank() }
-            .toSet()
-
     private fun loadStripCells(): List<String> {
         val stored = prefs.getString(KEY_STRIP_CELLS, null) ?: return StripCells.DEFAULT
         if (stored.isBlank()) return emptyList()
@@ -447,7 +396,6 @@ class SettingsRepository(context: Context) {
         private const val KEY_FONT = "font_name"
         private const val KEY_ACCESSORY_LAYOUT = "terminal_accessory_layout"
         private const val KEY_STRIP_CELLS = "queue_strip_cells"
-        private const val KEY_HIDDEN_FOLLOWS = "dbtop_hidden_follows"
         private const val KEY_TERMINAL_CUSTOM_ACTIONS = "terminal_custom_actions"
         private const val KEY_SHOW_CUSTOM_ACTIONS_FAB = "show_custom_actions_fab"
         private const val KEY_BUILTIN_SHORTCUTS = "builtin_shortcuts"
@@ -458,7 +406,6 @@ class SettingsRepository(context: Context) {
         private const val DEFAULT_QUEUE_URL = "https://the-real-witch.tail26a258.ts.net/q"
         private const val KEY_WEB_PORTAL_URL = "web_portal_url"
         private const val KEY_DBTOP_URL = "dbtop_url"
-        private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_DBTOP_MONEY = "dbtop_money_display"
         private const val DEFAULT_DBTOP_URL = "https://the-real-witch.tail26a258.ts.net/home/chuchu/debank/state.json"
         // dufs khong con serve o goc: 20/8 thu pham vi ve /home/a/chuchu va

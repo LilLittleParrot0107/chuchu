@@ -33,7 +33,6 @@ enum class WindowSize(val minWidth: Dp) {
     ;
 
     val isAtLeastMedium: Boolean get() = this != Compact
-    val isExpanded: Boolean get() = this == Expanded
 
     companion object {
         fun of(width: Dp): WindowSize = when {

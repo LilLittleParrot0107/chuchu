@@ -54,7 +54,6 @@ import com.jossephus.chuchu.data.model.explorer.ProjectEntry
 import com.jossephus.chuchu.ui.layout.gridColumns
 import com.jossephus.chuchu.data.model.explorer.ProjectsPayload
 import com.jossephus.chuchu.data.model.explorer.ExplorerState
-import com.jossephus.chuchu.data.model.explorer.ExplorerProject
 import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuCard
@@ -72,7 +71,6 @@ import com.jossephus.chuchu.ui.theme.ChuTypography
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import com.jossephus.chuchu.data.repository.BuzzTranslationStore
 
 /**
  * PROJECTS — màn duy nhất của tab PROJ (23/10).
@@ -167,7 +165,6 @@ internal fun ProjectsPane(
                     entry.ageDays?.let { "list ${it.toInt()}d" },
                 ).joinToString(" · "),
                 detail = detail,
-                headline = null,
                 url = entry.website,
                 onDismiss = { openEntry = null },
             )
@@ -779,27 +776,6 @@ private fun GainRow(
 }
 
 /**
- * Thẻ BUZZ nền trong suốt như các hàng khác, phân cách bằng vạch mỏng (user chốt 27/9:
- * "để cùng màu, phân cách bằng vạch mỏng như mấy cái kia" — trước là ChuCard nền surface
- * + viền). Có bản dịch thì thân chuyển xanh + chip BẢN GỐC.
- */
-@Composable
-private fun ProjectSheet(
-    project: ExplorerProject,
-    detail: ExplorerProjectDetail?,
-    onDismiss: () -> Unit,
-) {
-    ProjectDetailSheet(
-        title = project.name,
-        subtitle = listOfNotNull(project.cat, project.chains.joinToString(" · ").ifBlank { null }).joinToString(" · "),
-        detail = detail,
-        fallback = project,
-        url = project.url,
-        onDismiss = onDismiss,
-    )
-}
-
-/**
  * One project = one dossier.  The app never uses a generic market sheet for a
  * project: facts come from the pipeline, prose comes from the daily researcher,
  * and every source is tappable.  If the dossier is missing/stale the sheet says
@@ -810,20 +786,18 @@ private fun ProjectDetailSheet(
     title: String,
     subtitle: String,
     detail: ExplorerProjectDetail?,
-    fallback: ExplorerProject? = null,
-    headline: String? = null,
     url: String? = null,
     onDismiss: () -> Unit,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     val f = detail?.facts
-    val tvl = f?.tvl ?: fallback?.tvl
-    val g7 = f?.g7 ?: fallback?.g7
-    val g30 = f?.g30 ?: fallback?.g30
-    val age = f?.age ?: fallback?.age
-    val audits = f?.audits ?: fallback?.audits
-    val up14 = f?.up14 ?: fallback?.up14
+    val tvl = f?.tvl
+    val g7 = f?.g7
+    val g30 = f?.g30
+    val age = f?.age
+    val audits = f?.audits
+    val up14 = f?.up14
     val verdict = detail?.verdict?.takeIf { it != "UNKNOWN" }
     val checked = detail?.checkedAt?.let {
         SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date(it * 1000L))
@@ -861,18 +835,6 @@ private fun ProjectDetailSheet(
                 style = type.bodySmall,
                 color = colors.textSecondary,
             )
-            headline?.takeIf { it.isNotBlank() }?.let {
-                SheetSection("LATEST SIGNAL")
-                ChuText(it, style = type.bodySmall, color = colors.textSecondary)
-            }
-            fallback?.why?.takeIf { it.isNotBlank() }?.let {
-                SheetSection("PIPELINE CALL")
-                ChuText(it, style = type.bodySmall, color = colors.textSecondary)
-            }
-            fallback?.desc?.takeIf { it.isNotBlank() }?.let {
-                SheetSection("ABOUT")
-                ChuText(it, style = type.bodySmall, color = colors.textSecondary)
-            }
         } else {
             SheetSection("VERDICT")
             ChuText(
@@ -926,12 +888,9 @@ private fun ProjectDetailSheet(
                 detail.sources.forEach { source -> LinkLine(source.label, source.url) }
             }
         }
-        val tw = fallback?.tw?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
-        val site = (fallback?.url ?: url)?.takeIf { it.isNotBlank() }
-        if (tw != null || site != null) {
+        url?.takeIf { it.isNotBlank() }?.let {
             SheetSection("LINKS")
-            tw?.let { LinkLine("x.com/$it", xUrl(it)) }
-            site?.let { LinkLine(it, httpUrl(it)) }
+            LinkLine(it, httpUrl(it))
         }
     }
 }
@@ -1003,9 +962,7 @@ private fun GainerSheet(
 }
 
 /**
- * Tấm chi tiết buzz (mock 27/9): POST 14/21, DỊCH ▸ → ĐANG DỊCH… → VI (badge xanh)
- * → BẢN GỐC; bản dịch cache theo tweet (BuzzTranslationStore), gọi Gemini bằng khoá
- * dán trong Settings. Bấm MỞ X mở bài gốc.
+ * Khung sheet dùng chung cho dossier dự án và trạng thái chưa có dossier.
  */
 @Composable
 private fun SheetFrame(
@@ -1177,10 +1134,4 @@ private fun openUrl(context: Context, url: String?) {
 private fun httpUrl(raw: String): String {
     val t = raw.trim()
     return if (Regex("^[A-Za-z][A-Za-z0-9+.-]*://").containsMatchIn(t)) t else "https://$t"
-}
-
-/** handle X (explorer.json không kèm @) → link; lỡ là URL đầy đủ thì giữ nguyên. */
-private fun xUrl(handle: String): String {
-    val h = handle.trim().removePrefix("@")
-    return if (h.startsWith("http://") || h.startsWith("https://")) h else "https://x.com/$h"
 }

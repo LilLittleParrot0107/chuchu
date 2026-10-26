@@ -3,8 +3,6 @@ package com.jossephus.chuchu.data.backup
 import androidx.room.withTransaction
 import com.jossephus.chuchu.data.db.AppDatabase
 import com.jossephus.chuchu.service.backup.ChuchuBackupCodec
-import com.jossephus.chuchu.model.HostProfile
-import com.jossephus.chuchu.model.SshKey
 
 class ChuchuBackupRepository(
     private val db: AppDatabase,
@@ -43,14 +41,6 @@ class ChuchuBackupRepository(
         }
     }
 
-    suspend fun importEncryptedBackup(
-        bytes: ByteArray,
-        passphrase: CharArray,
-    ): BackupImportResult {
-        val payload = readEncryptedBackup(bytes, passphrase)
-        return importPayload(payload)
-    }
-
     private suspend fun applyImportPlan(plan: BackupImportPlan): BackupImportResult {
         val insertedKeyIdsByActionIndex = mutableMapOf<Int, Long>()
         plan.keyActions.forEachIndexed { index, action ->
@@ -87,12 +77,4 @@ data class BackupImportResult(
     val importedHosts: Int,
     val renamedKeys: Int,
     val renamedHosts: Int,
-)
-
-fun buildBackupPayload(
-    keys: List<SshKey>,
-    hosts: List<HostProfile>,
-): BackupPayload = BackupPayload(
-    keys = keys.map(BackupSshKey::fromEntity),
-    hosts = hosts.map(BackupHostProfile::fromEntity),
 )
