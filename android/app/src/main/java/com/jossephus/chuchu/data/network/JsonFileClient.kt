@@ -26,7 +26,12 @@ class JsonFileClient<T>(
         data object Failed : FetchResult<Nothing>
     }
 
+    /** Lý do lần `fetch()` gần nhất thất bại — rỗng nếu lần đó thành công. */
+    var lastError: String = ""
+        private set
+
     fun fetch(): FetchResult<T> {
+        lastError = ""
         val target = endpointUrl.trim()
         if (target.isBlank()) return FetchResult.Failed
         return runCatching<FetchResult<T>> {
@@ -49,8 +54,19 @@ class JsonFileClient<T>(
                         conn.getHeaderField("Last-Modified")?.let { cachedLastModified = it }
                         FetchResult.Fresh(parsed)
                     }
-                    else -> FetchResult.Failed
+                    else -> {
+                        // 26/10: giữ lại LÝ DO. Trước đây mọi lỗi thành `Failed`
+                        // không phân biệt được 404 / mạng / decode, nên app im lặng
+                        // và không ai biết vì sao (WATCH trống nhiều ngày).
+                        lastError = "http ${conn.responseCode}"
+                        FetchResult.Failed
+                    }
                 }
+            } catch (e: Exception) {
+                // Decode sai schema cũng rơi vào đây — ghi rõ để lần sau đọc log là
+                // biết ngay, thay vì đoán.
+                lastError = e.javaClass.simpleName + ": " + (e.message ?: "").take(160)
+                FetchResult.Failed
             } finally {
                 // Khong disconnect(): giu keep-alive pool (cung ly do voi
                 // DbtopClient/QueueClient — bai hoc 26/8).

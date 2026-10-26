@@ -397,7 +397,8 @@ class DbtopViewModel(
         when (explorerResult) {
             is JsonFileClient.FetchResult.Fresh ->
                 _ui.update { it.copy(explorer = explorerResult.state) }
-            is JsonFileClient.FetchResult.Failed -> diagExplorer(settings.resolvedExplorerUrl)
+            is JsonFileClient.FetchResult.Failed ->
+                diagExplorer(settings.resolvedExplorerUrl, explorerClient?.lastError ?: "?")
             JsonFileClient.FetchResult.Unchanged -> Unit
         }
 
@@ -477,9 +478,12 @@ class DbtopViewModel(
     }
 
     /** Ghi một dòng chẩn đoán khi explorer.json không đọc được (xem chỗ gọi). */
-    private fun diagExplorer(url: String) {
+    private fun diagExplorer(url: String, reason: String) {
         val app = settings.appContext
-        BubbleDiag.report(app, "dbtop-explorer", detail = "fail url=${url.take(80)}")
+        BubbleDiag.report(
+            app, "dbtop-explorer",
+            detail = "fail reason=$reason url=${url.take(60)}",
+        )
     }
 
     private fun getOrCreateProjectsClient(): JsonFileClient<ProjectsPayload> {
