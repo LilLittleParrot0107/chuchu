@@ -181,6 +181,19 @@ fun DbtopScreen(
             .background(colors.background),
     ) {
         val wide = maxWidth >= 600.dp
+        // 26/10 (user: "app chưa tối ưu cho foldable"): KHÔNG biết ngưỡng 600dp có
+        // đúng với máy thật hay không. `bubble-first-frame` chỉ ghi px (1584x2011)
+        // mà không ghi dp/density, nên không quy đổi được. Trước khi thiết kế lại
+        // layout cho màn mở rộng, phải biết app THẬT SỰ thấy bao nhiêu dp.
+        val diagCtx = LocalContext.current
+        LaunchedEffect(maxWidth) {
+            BubbleDiag.report(
+                diagCtx, "dbtop-size",
+                detail = "w=${maxWidth.value.toInt()}dp h=${maxHeight.value.toInt()}dp " +
+                    "wide=$wide dpi=${diagCtx.resources.displayMetrics.densityDpi} " +
+                    "density=${diagCtx.resources.displayMetrics.density}",
+            )
+        }
         // 30/9: dọc đủ + ngang thoáng (fix dải trống camera không chèn noti).
         val tallInsets = rememberTallSafeInsets()
 
