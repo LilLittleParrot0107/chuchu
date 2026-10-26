@@ -236,7 +236,7 @@ fun CommandPalette(
                 bracketed = true,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
             ) {
-              ChuText("⚡ queue", style = typography.labelSmall, color = colors.accent)
+              ChuText("⚡ chat", style = typography.labelSmall, color = colors.accent)
             }
           }
           Spacer(modifier = Modifier.weight(1f))

@@ -77,7 +77,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     private val machinePoller = MachinePoller(
         viewModelScope,
         { queueClientOrNull() },
-        noClientMessage = "No qsrv address yet — set it in Settings, same as the Queue tab",
+        noClientMessage = "No qsrv address yet — set it in Settings, same as the Chat tab",
     )
     val machineState: StateFlow<MachineUiState> get() = machinePoller.state
     val stripCells: StateFlow<List<String>> get() = settingsRepository.stripCells

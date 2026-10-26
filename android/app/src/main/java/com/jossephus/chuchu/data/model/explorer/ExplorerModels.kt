@@ -1,7 +1,18 @@
 package com.jossephus.chuchu.data.model.explorer
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.nullable
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 
 /**
  * Payload out/explorer.json do mkt/explorer.py gộp (26/9): newprojects + scout +
@@ -81,6 +92,7 @@ data class ExplorerTrend(
     val px: Double? = null,
     val chg: Double? = null,
     val img: String? = null,
+    @Serializable(with = LenientIntSerializer::class)
     @SerialName("mc_rank") val mcRank: Int? = null,
     val vol: Double? = null,
 )
@@ -92,6 +104,7 @@ data class ExplorerGain(
     /** id CoinGecko (out/gainers.json "asset") — nút COINGECKO ↗ trong sheet. */
     val asset: String? = null,
     val name: String = "",
+    @Serializable(with = LenientIntSerializer::class)
     val rank: Int? = null,
     val mcap: Double? = null,
     val vol24: Double? = null,
@@ -132,7 +145,9 @@ data class ExplorerYield(
 data class ExplorerProjectDetail(
     val slug: String = "",
     val name: String = "",
+    @Serializable(with = LenientLongSerializer::class)
     @SerialName("checked_at") val checkedAt: Long? = null,
+    @Serializable(with = LenientLongSerializer::class)
     @SerialName("as_of") val asOf: Long? = null,
     val status: String = "",
     val verdict: String = "UNKNOWN",
@@ -163,8 +178,14 @@ data class ExplorerDetailFacts(
     val tvl: Double? = null,
     val g7: Double? = null,
     val g30: Double? = null,
-    @SerialName("age_d") val age: Int? = null,
+    /**
+     * Tuổi dự án theo ngày — số LẺ (pipeline ghi 6.5, 2.7…). 27/10: từng khai `Int`, một
+     * dossier có `6.5` là kotlinx ném lỗi cho CẢ explorer.json → `details` rỗng (bấm dự án
+     * không ra tóm tắt AI) và WATCH trống. Giữ Double, làm tròn lúc hiển thị.
+     */
+    @SerialName("age_d") val age: Double? = null,
     val up14: Double? = null,
+    @Serializable(with = LenientIntSerializer::class)
     val audits: Int? = null,
     val chains: List<String> = emptyList(),
     val category: String? = null,
@@ -183,3 +204,35 @@ data class ExplorerDetailPool(
     val reward: Double? = null,
     val tvl: Double? = null,
 )
+
+/**
+ * Số nguyên nhận cả số thực (`12.0`, `6.5` → 6) và chuỗi số. Pipeline Python ghi số
+ * theo kiểu của phép tính (`time.time()`, chia trung bình…), còn kotlinx gặp số thực ở
+ * trường Int là ném lỗi cho CẢ file — một trường lệch kiểu từng làm mất toàn bộ
+ * explorer.json (27/10). Giá trị không đọc được thì null, không làm hỏng phần còn lại.
+ */
+private fun lenientNumber(decoder: Decoder): Double? {
+    val el = (decoder as? JsonDecoder)?.decodeJsonElement() ?: return null
+    if (el is JsonNull || el !is JsonPrimitive) return null
+    return el.doubleOrNull?.takeIf { it.isFinite() }
+}
+
+object LenientIntSerializer : KSerializer<Int?> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("LenientInt", PrimitiveKind.INT).nullable
+    override fun deserialize(decoder: Decoder): Int? = lenientNumber(decoder)?.toInt()
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    override fun serialize(encoder: Encoder, value: Int?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeInt(value)
+    }
+}
+
+object LenientLongSerializer : KSerializer<Long?> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("LenientLong", PrimitiveKind.LONG).nullable
+    override fun deserialize(decoder: Decoder): Long? = lenientNumber(decoder)?.toLong()
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    override fun serialize(encoder: Encoder, value: Long?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeLong(value)
+    }
+}

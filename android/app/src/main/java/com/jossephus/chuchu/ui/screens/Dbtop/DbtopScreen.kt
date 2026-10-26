@@ -68,22 +68,6 @@ fun DbtopScreen(
     val currentPerDay = ui.currentPerDay(nowSec)
     val selectedRow = ui.state.rows.firstOrNull { it.positionKey() == ui.selectedPositionKey }
     val watchlistItems = remember(ui.state, ui.spending) { ui.state.buildWatchlist(ui.spending?.px24 ?: emptyMap()) }
-    // 26/10 (user: "scan token bên dashboard ngỏm"): tab WATCH trống. Logic
-    // `buildWatchlist` đã có test chạy trên chính số dư thật và cho ra MON + BTC,
-    // nên nếu trên máy vẫn trống thì nguyên nhân nằm ở dữ liệu app NHẬN được, không
-    // phải ở phép tính. Dòng log này ghi đúng những con số quyết định kết quả:
-    // bao nhiêu row/walletToken/px, và watchlist ra mấy dòng.
-    val diagCtx = LocalContext.current
-    LaunchedEffect(watchlistItems, ui.state, ui.spending) {
-        BubbleDiag.report(
-            diagCtx,
-            "dbtop-watch",
-            detail = "rows=${ui.state.rows.size} wallet=${ui.state.walletTokens.size} " +
-                "px=${ui.state.px.size} px24=${ui.spending?.px24?.size ?: -1} " +
-                "bench=${ui.state.benchmarks} out=${watchlistItems.size} " +
-                "syms=${watchlistItems.joinToString("/") { it.symbol }.take(60)}",
-        )
-    }
     // Bang summary va chart NET RATE dung CHUNG mot bo so KPI (user chot 26/9):
     // tinh mot lan o day roi truyen xuong, thay vi moi noi tu tinh lai.
     val spendByDay = ui.spending?.byDay ?: emptyMap()
@@ -234,8 +218,7 @@ fun DbtopScreen(
                     color = if (criticalRisk) colors.error else colors.warning,
                     modifier = Modifier.clickable {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.selectPage(0)
-                        viewModel.togglePosition(critical.positionKey())
+                        viewModel.showPosition(critical.positionKey())
                     },
                 )
             }
@@ -256,13 +239,7 @@ fun DbtopScreen(
                 selected = currentGroup,
                 onSelect = { nextGroup ->
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    // Coerce đề phòng số trang đã lưu từ bản cũ (29/9 review: pager 8→7).
-                    val target = when (nextGroup) {
-                        DbtopGroup.POS -> 0
-                        DbtopGroup.SPEND -> 1
-                        DbtopGroup.WATCH -> DbtopGroup.WATCH.firstPage
-                        DbtopGroup.PROJ -> DbtopGroup.PROJ.firstPage
-                    }
+                    val target = nextGroup.firstPage
                     // Bấm tab = tới thẳng trang, KHÔNG lướt (user 27/9); vuốt tay vẫn
                     // đi lần lượt như cũ.
                     coroutineScope.launch {
@@ -275,9 +252,8 @@ fun DbtopScreen(
             // PROJECTS). PROJ giờ là MỘT trang — bảng dự án duy nhất — nên không còn
             // dải thứ hai nằm dưới tab band.
 
-            // HorizontalPager: vuốt trái/phải đi lần lượt 6 trang — POS · SPEND ·
-            // WATCH (tokens + gainers gộp) · BUZZ · FOLLOW · PROJECTS (5/10 gộp WATCH,
-            // trước là 7 trang với TOKENS/GAINERS riêng).
+            // HorizontalPager: vuốt trái/phải đi lần lượt 4 trang — POS · SPEND ·
+            // WATCH (tokens + gainers gộp) · PROJ. Một nhóm = một trang (xem DbtopGroup).
             if (!ui.everLoaded) {
                 // Chưa có snapshot (cold start / scan đầu lỗi): đừng render
                 // "NO POSITIONS" + $0.00 như thể ví thật sự rỗng.
@@ -299,8 +275,8 @@ fun DbtopScreen(
                     .fillMaxWidth()
                     .weight(1f),
             ) { page ->
-                when (page) {
-                    0 -> {
+                when (DbtopGroup.groupOf(page)) {
+                    DbtopGroup.POS -> {
                         if (wide) {
                             // Layout Master-Detail tối ưu cho màn hình gập mở rộng của Vivo X Fold 5
                             Row(
@@ -359,7 +335,7 @@ fun DbtopScreen(
                             )
                         }
                     }
-                    1 -> SpendingView(
+                    DbtopGroup.SPEND -> SpendingView(
                         spending = ui.spending,
                         flow = ui.flow,
                         moneyDisplay = ui.moneyDisplay,
@@ -369,13 +345,13 @@ fun DbtopScreen(
                         ratePoints = ratePoints,
                         aprFactor = aprFactor,
                     )
-                    DbtopGroup.WATCH.firstPage -> WatchlistMergedPane(
+                    DbtopGroup.WATCH -> WatchlistMergedPane(
                         items = watchlistItems,
                         explorer = ui.explorer,
                         moneyDisplay = ui.moneyDisplay,
                         vndRate = ui.spending?.usdVnd ?: 0.0,
                     )
-                    else -> ProjectsPane(
+                    DbtopGroup.PROJ -> ProjectsPane(
                         payload = ui.projects,
                         details = ui.explorer?.details ?: emptyMap(),
                         filter = ui.projFilter,

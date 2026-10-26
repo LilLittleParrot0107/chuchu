@@ -820,7 +820,7 @@ private fun ProjectDetailSheet(
                 "TVL" to DeFiFormatter.formatUsdCompact(tvl),
                 "7D" to DeFiFormatter.formatPercent(g7, decimals = 1),
                 "30D" to DeFiFormatter.formatPercent(g30, decimals = 1),
-                "AGE" to (age?.let { "${it}D" } ?: "—"),
+                "AGE" to (age?.let { "${kotlin.math.round(it).toInt()}D" } ?: "—"),
                 "UP DAYS/14" to (up14?.let { "${kotlin.math.round(it * 14).toInt()}" } ?: "—"),
                 "AUDITS" to (audits?.toString() ?: "—"),
             ),

@@ -19,6 +19,8 @@ import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.service.agents.BubbleDiag
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -200,7 +202,7 @@ data class DbtopUiState(
      * OFFLINE không bao giờ hiện (audit 4/9 #5). Poll nào (kể cả 304/lỗi) cũng ghi lại.
      */
     val nowSec: Long = System.currentTimeMillis() / 1_000L,
-    /** Trang đang đứng trong pager phẳng 8 trang — nguồn state duy nhất của dashboard. */
+    /** Trang đang đứng trong pager phẳng (DbtopGroup.PAGE_COUNT trang) — nguồn state duy nhất của dashboard. */
     val dashboardPage: Int = 0,
     val selectedPositionKey: String? = null,
     val spending: SpendingState? = null,
@@ -346,21 +348,32 @@ class DbtopViewModel(
             _ui.update { it.copy(isRefreshing = true) }
         }
 
-        // spending.json doc lap voi state.json — keo kem moi vong poll qua
-        // SpendingClient (ETag/304); hong hay 304 thi giu ban cu, khong lam
-        // do ca man dashboard.
-        val spendingResult = withContext(Dispatchers.IO) { getOrCreateSpendingClient().fetch() }
+        // 27/10: năm file tải SONG SONG. Trước đây tuần tự trong mutex — spending,
+        // flow, projects, explorer (~300KB) rồi mới tới state.json, nên một file phụ
+        // chậm là số chính của dashboard đứng chờ theo. Mỗi file độc lập: hỏng hay
+        // 304 thì giữ bản cũ, không làm đỏ cả màn.
+        val spendingSrc = getOrCreateSpendingClient()
+        val flowSrc = getOrCreateFlowClient()
+        val projectsSrc = getOrCreateProjectsClient()
+        val explorerSrc = getOrCreateExplorerClient()
+        val fetched = coroutineScope {
+            val spending = async(Dispatchers.IO) { spendingSrc.fetch() }
+            val flow = async(Dispatchers.IO) { flowSrc.fetch() }
+            val projects = async(Dispatchers.IO) { projectsSrc.fetch() }
+            val explorer = async(Dispatchers.IO) { explorerSrc.fetch() }
+            val main = async(Dispatchers.IO) { httpClient.fetch(forceRefresh = !isBackgroundPoll) }
+            AuxResults(spending.await(), flow.await(), projects.await(), explorer.await()) to main.await()
+        }
+        val (aux, mainResult) = fetched
+        val spendingResult = aux.spending
         if (spendingResult is JsonFileClient.FetchResult.Fresh) {
             _ui.update { it.copy(spending = spendingResult.state) }
         }
-        // flow.json cùng thư mục, cùng nhịp (22/9); hỏng hay 304 thì giữ bản cũ.
-        val flowResult = withContext(Dispatchers.IO) { getOrCreateFlowClient().fetch() }
+        val flowResult = aux.flow
         if (flowResult is JsonFileClient.FetchResult.Fresh) {
             _ui.update { it.copy(flow = flowResult.state) }
         }
-        // explorer.json (26/9) cho tab PROJECTS + BUZZ; cùng nhịp poll, 304 giữ bản cũ.
-        // Bảng dự án: file RIÊNG, cùng nhịp poll. 304 hoặc lỗi thì giữ bản cũ.
-        val projectsResult = withContext(Dispatchers.IO) { getOrCreateProjectsClient().fetch() }
+        val projectsResult = aux.projects
         if (projectsResult is JsonFileClient.FetchResult.Fresh) {
             _ui.update { it.copy(projects = projectsResult.state) }
         }
@@ -368,16 +381,17 @@ class DbtopViewModel(
         // token LẪN gainers, cả hai đều đọc từ `ui.explorer`. Trước đây nhánh này
         // IM LẶNG khi fail — `FetchResult.Failed` không được ghi đi đâu, nên màn chỉ
         // hiện trạng thái rỗng mà không ai biết vì sao. Ghi lại để lần sau có dấu vết.
-        val explorerResult = withContext(Dispatchers.IO) { getOrCreateExplorerClient().fetch() }
-        when (explorerResult) {
-            is JsonFileClient.FetchResult.Fresh ->
+        when (val explorerResult = aux.explorer) {
+            is JsonFileClient.FetchResult.Fresh -> {
+                lastExplorerDiag = null
                 _ui.update { it.copy(explorer = explorerResult.state) }
+            }
             is JsonFileClient.FetchResult.Failed ->
-                diagExplorer(settings.resolvedExplorerUrl, explorerClient?.lastError ?: "?")
+                diagExplorer(settings.resolvedExplorerUrl, explorerSrc.lastError.ifBlank { "?" })
             JsonFileClient.FetchResult.Unchanged -> Unit
         }
 
-        when (val result = withContext(Dispatchers.IO) { httpClient.fetch(forceRefresh = !isBackgroundPoll) }) {
+        when (val result = mainResult) {
             is DbtopClient.FetchResult.Fresh -> {
                 withContext(Dispatchers.IO) {
                     // Chi ghi khi payload doi — truoc day ghi de XML moi 20s poll.
@@ -427,6 +441,13 @@ class DbtopViewModel(
         }
     }
 
+    private class AuxResults(
+        val spending: JsonFileClient.FetchResult<SpendingState>,
+        val flow: JsonFileClient.FetchResult<FlowState>,
+        val projects: JsonFileClient.FetchResult<ProjectsPayload>,
+        val explorer: JsonFileClient.FetchResult<ExplorerState>,
+    )
+
     private fun getOrCreateSpendingClient(): JsonFileClient<SpendingState> {
         val url = settings.resolvedSpendingUrl
         val existing = spendingClient
@@ -452,8 +473,17 @@ class DbtopViewModel(
         _ui.update { it.copy(projFilter = f) }
     }
 
-    /** Ghi một dòng chẩn đoán khi explorer.json không đọc được (xem chỗ gọi). */
+    /** Lý do lỗi explorer.json đã báo gần nhất — chỉ báo lại khi lý do ĐỔI. */
+    private var lastExplorerDiag: String? = null
+
+    /**
+     * Ghi một dòng chẩn đoán khi explorer.json không đọc được (xem chỗ gọi). Mỗi lần
+     * báo là một POST /diag, mà poll chạy 20 giây một lần — lỗi kéo dài không được
+     * biến thành 180 request/giờ.
+     */
     private fun diagExplorer(url: String, reason: String) {
+        if (reason == lastExplorerDiag) return
+        lastExplorerDiag = reason
         val app = settings.appContext
         BubbleDiag.report(
             app, "dbtop-explorer",
@@ -500,6 +530,11 @@ class DbtopViewModel(
                 selectedPositionKey = it.selectedPositionKey.takeIf { DbtopGroup.groupOf(target) == DbtopGroup.POS },
             )
         }
+    }
+
+    /** Mở đúng vị thế này (banner rủi ro): không đảo trạng thái như [togglePosition]. */
+    fun showPosition(key: String) {
+        _ui.update { it.copy(dashboardPage = DbtopGroup.POS.firstPage, selectedPositionKey = key) }
     }
 
     fun togglePosition(key: String) {

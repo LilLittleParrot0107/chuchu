@@ -310,22 +310,22 @@ class QueueClient(
                 code == HttpURLConnection.HTTP_UNAUTHORIZED ->
                     Fetch.Failed("The token is invalid or has changed", needsAuth = true)
                 code == HttpURLConnection.HTTP_FORBIDDEN ->
-                    Fetch.Failed("Queue access denied (403) — open Tailscale and verify the account", needsAuth = true)
+                    Fetch.Failed("qsrv access denied (403) — open Tailscale and verify the account", needsAuth = true)
                 code == HttpURLConnection.HTTP_NOT_FOUND ->
                     Fetch.Failed("QSRV was not found (404) — the URL must end in /q")
-                else -> Fetch.Failed("Queue server error ($code)")
+                else -> Fetch.Failed("qsrv server error ($code)")
             }
         } catch (e: SocketTimeoutException) {
-            Fetch.Failed("Queue timed out — check Tailscale")
+            Fetch.Failed("qsrv timed out — check Tailscale")
         } catch (e: UnknownHostException) {
-            Fetch.Failed("Queue host not found — check Tailscale VPN/DNS")
+            Fetch.Failed("qsrv host not found — check Tailscale VPN/DNS")
         } catch (e: SSLException) {
-            Fetch.Failed("Could not establish HTTPS to Queue (${e.javaClass.simpleName})")
+            Fetch.Failed("Could not establish HTTPS to qsrv (${e.javaClass.simpleName})")
         } catch (e: IOException) {
             Fetch.Failed(offlineMessage(e))
         } catch (e: Exception) {
             Fetch.Failed(
-                "Could not read Queue data (${e.javaClass.simpleName}: ${e.localizedMessage ?: "unknown error"})",
+                "Could not read qsrv data (${e.javaClass.simpleName}: ${e.localizedMessage ?: "unknown error"})",
             )
         }
     }
@@ -446,7 +446,7 @@ class QueueClient(
             HttpURLConnection.HTTP_FORBIDDEN ->
                 Act.Failed("Access denied — the request did not come through the tailnet", needsAuth = true)
             // qsrv kèm `error` đọc được (vd "prompt hien tai khong co lua chon 5") — hơn mã số trần.
-            else -> Act.Failed(o?.optString("error")?.takeIf { it.isNotBlank() } ?: "Queue command failed ($code)")
+            else -> Act.Failed(o?.optString("error")?.takeIf { it.isNotBlank() } ?: "qsrv command failed ($code)")
         }
     } catch (e: IOException) {
         Act.Failed(offlineMessage(e))
@@ -518,7 +518,7 @@ class QueueClient(
                 "QSRV is not running on the host"
             why.contains("timed out", true) || why.contains("timeout", true) ->
                 "The host did not respond — check Tailscale"
-            else -> "Could not connect to Queue (${e.javaClass.simpleName}: ${why.ifBlank { "unknown error" }})"
+            else -> "Could not connect to qsrv (${e.javaClass.simpleName}: ${why.ifBlank { "unknown error" }})"
         }
     }
 }

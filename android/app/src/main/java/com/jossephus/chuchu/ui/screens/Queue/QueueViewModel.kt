@@ -156,7 +156,7 @@ class QueueViewModel(
     /** START trên tấm NEW SESSION: qsrv mở tab herdr + chạy agent + gửi lệnh; phiên hiện ở roster sau vài giây. */
     fun launch(agent: String, cwd: String, prompt: String) {
         viewModelScope.launch {
-            val c = client() ?: run { postFeedback("", "No Queue URL in Settings", QueueFeedbackTone.Error); return@launch }
+            val c = client() ?: run { postFeedback("", "No qsrv URL in Settings", QueueFeedbackTone.Error); return@launch }
             when (val r = withContext(Dispatchers.IO) { c.launch(agent, cwd, prompt) }) {
                 is QueueClient.Act.Ok -> {
                     postFeedback("", "Starting $agent in ${cwd.substringAfterLast('/').ifBlank { cwd }}…", QueueFeedbackTone.Success)
@@ -215,7 +215,7 @@ class QueueViewModel(
      */
     suspend fun searchFiles(query: String): FileSearchResult {
         val c = client()
-            ?: return FileSearchResult(emptyList(), 0, 0.0, error = "No Queue URL in Settings")
+            ?: return FileSearchResult(emptyList(), 0, 0.0, error = "No qsrv URL in Settings")
         val result = withContext(Dispatchers.IO) {
             when (val r = c.filesSearch(query)) {
                 is QueueClient.FilesSearch.Ok -> r.result
@@ -240,7 +240,7 @@ class QueueViewModel(
             try {
                 val c = client()
                 if (c == null) {
-                    postFeedback("", "No Queue URL in Settings", QueueFeedbackTone.Error)
+                    postFeedback("", "No qsrv URL in Settings", QueueFeedbackTone.Error)
                     return@launch
                 }
                 when (val res = c.switchAgyAccount(target, reloadSessions = false)) {
@@ -311,8 +311,8 @@ class QueueViewModel(
         settings.setQueueToken("")
         _ui.update { it.copy(needsSetup = false) }
         postFeedback(
-            raw = "Removed the stale Queue token; using Tailscale identity",
-            fallback = "Queue connection recovered",
+            raw = "Removed the stale qsrv token; using Tailscale identity",
+            fallback = "qsrv connection recovered",
             tone = QueueFeedbackTone.Info,
         )
     }
@@ -509,7 +509,7 @@ class QueueViewModel(
 
     /** true nếu hỏng. Trang mới về thì GHÉP với tin cũ hơn đã tải (offset là vị trí byte, ổn định). */
     private suspend fun chatRefreshOnce(pane: String, waitSec: Int): Boolean {
-        val c = client() ?: run { _chat.update { it.copy(loading = false, error = "Queue is not configured yet") }; return true }
+        val c = client() ?: run { _chat.update { it.copy(loading = false, error = "qsrv is not configured yet") }; return true }
         val since = _chat.value.rev.takeIf { it.isNotBlank() }
         val mySeq = chatRefreshSeq.incrementAndGet()
         val result = withContext(Dispatchers.IO) { c.chat(pane, limit = CHAT_PAGE, sinceRev = since, waitSec = waitSec) }

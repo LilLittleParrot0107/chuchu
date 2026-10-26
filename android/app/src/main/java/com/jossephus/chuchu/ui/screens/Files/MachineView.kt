@@ -47,8 +47,8 @@ internal fun MachineView(state: MachineUiState, modifier: Modifier = Modifier) {
             )
             if (state.error != null) {
                 ChuText(
-                    "\nThe Queue tab and this one share the same address and login — " +
-                        "if Queue works, this should too.",
+                    "\nThe Chat tab and this one share the same address and login — " +
+                        "if Chat works, this should too.",
                     style = type.labelSmall,
                     color = colors.textMuted,
                 )

@@ -72,6 +72,10 @@ class JsonFileClient<T>(
                 // DbtopClient/QueueClient — bai hoc 26/8).
                 runCatching { conn.errorStream?.close() }
             }
-        }.getOrDefault(FetchResult.Failed)
+        }.getOrElse { e ->
+            // Lỗi trước khi có kết nối (URL sai, DNS, connect timeout) cũng phải có lý do.
+            lastError = e.javaClass.simpleName + ": " + (e.message ?: "").take(160)
+            FetchResult.Failed
+        }
     }
 }

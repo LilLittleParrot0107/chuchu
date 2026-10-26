@@ -309,6 +309,31 @@ class ExplorerRealPayloadTest {
 }
 """
 
+    /**
+     * 27/10: dossier thật có `facts.age_d` lẻ (cardboard-trade 6.5, urm 1.7). Khi model khai
+     * Int, một số lẻ làm hỏng decode CẢ file: details rỗng + WATCH trống. Fixture rút từ
+     * explorer.json lúc 01:09 27/10.
+     */
+    @Test
+    fun `dossier co tuoi le van decode duoc ca file`() {
+        val json = """
+{"ts":"01:09 27/10","trend":[{"sym":"BTC","px":1.0,"mc_rank":1.0}],
+ "details":{"cardboard-trade":{"slug":"cardboard-trade","name":"Cardboard","status":"ok",
+   "verdict":"WATCH","confidence":0.6,"summary":"Sàn giao dịch thẻ bài on-chain.",
+   "checked_at":1792990000.7,"facts":{"tvl":1200000.0,"g7":35.2,"age_d":6.5,"audits":2.0}},
+  "urm":{"slug":"urm","name":"URM","facts":{"age_d":1.7}}}}
+"""
+        val s = DbtopJson.decodeFromString(ExplorerState.serializer(), json)
+        assertEquals(2, s.details.size)
+        assertEquals(6.5, s.details["cardboard-trade"]!!.facts.age!!, 0.0)
+        assertEquals("Sàn giao dịch thẻ bài on-chain.", s.details["cardboard-trade"]!!.summary)
+        assertEquals(1, s.trend.size)
+        // Trường số nguyên nhận cả số thực — không để một trường lệch kiểu giết cả file.
+        assertEquals(1, s.trend.single().mcRank)
+        assertEquals(1792990000L, s.details["cardboard-trade"]!!.checkedAt)
+        assertEquals(2, s.details["cardboard-trade"]!!.facts.audits)
+    }
+
     @Test
     fun `payload thật decode được`() {
         val state = DbtopJson.decodeFromString(ExplorerState.serializer(), payload)
