@@ -8,6 +8,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
 import com.jossephus.chuchu.ui.theme.ChuColors
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -32,6 +34,14 @@ import com.jossephus.chuchu.ui.screens.Dbtop.ProjectFilter
 import com.jossephus.chuchu.ui.screens.Dbtop.ProjectsPane
 import com.jossephus.chuchu.ui.screens.Dbtop.WatchlistMergedPane
 import com.jossephus.chuchu.ui.screens.Dbtop.buildWatchlist
+import com.jossephus.chuchu.ui.components.KohiNavShell
+import com.jossephus.chuchu.ui.components.KohiTab
+import com.jossephus.chuchu.ui.screens.Dbtop.DashboardSummary
+import com.jossephus.chuchu.ui.screens.Dbtop.DashboardViewBand
+import com.jossephus.chuchu.ui.screens.Dbtop.DbtopGroup
+import com.jossephus.chuchu.ui.screens.Dbtop.DbtopTopBar
+import com.jossephus.chuchu.data.model.dbtop.DataFreshness
+import com.jossephus.chuchu.ui.screens.Dbtop.MoneyDisplay
 import com.jossephus.chuchu.ui.theme.ChuTheme
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -231,18 +241,69 @@ class UiRenderTest {
      */
     private fun countCardColumns(bmp: Bitmap, yFraction: Double): Int {
         val y = (bmp.height * yFraction).toInt().coerceIn(0, bmp.height - 1)
-        var runs = 0
-        var inCard = false
-        // Bỏ 8px đầu/cuối để không tính mép màn hình.
+        // 1) Gom các đoạn sáng liên tiếp (thẻ) — nhưng đường kẻ hairline bên trong
+        //    thẻ cũng sáng, nên đếm thô sẽ ra gấp đôi. Đo cả ĐỘ RỘNG từng đoạn.
+        val runs = mutableListOf<Int>()
+        var cur = 0
         for (x in 8 until bmp.width - 8) {
             val px = bmp.getPixel(x, y)
-            // Thẻ dùng surface (sáng hơn nền). So sánh độ sáng thay vì mã màu cứng.
             val lum = ((px shr 16 and 0xFF) * 299 + (px shr 8 and 0xFF) * 587 + (px and 0xFF) * 114) / 1000
-            val isCard = lum > 40
-            if (isCard && !inCard) runs++
-            inCard = isCard
+            if (lum > 40) cur++ else if (cur > 0) { runs.add(cur); cur = 0 }
         }
-        return runs
+        if (cur > 0) runs.add(cur)
+        // 2) Thẻ thật chiếm phần lớn bề rộng (ở đây ≥15% ảnh). Đoạn hẹp hơn là
+        //    hairline/chữ, không phải thẻ.
+        val minRun = bmp.width * 0.15
+        return runs.count { it >= minRun }
+    }
+
+    /**
+     * Dựng CẢ màn dashboard như app thật: nav shell (rail 64dp ở màn rộng) + top
+     * bar + KPI + tab band + nội dung.
+     *
+     * Vì sao cần: các ảnh trước chỉ vẽ pane rời. Pane rời không cho thấy
+     *   • rail chiếm 64dp nên bề rộng thật của nội dung nhỏ hơn màn hình;
+     *   • top bar + KPI + tab band ăn ~19% chiều cao trên cùng;
+     *   • thứ tự thị giác: mắt đọc từ tiêu đề xuống, không đọc pane trước.
+     */
+    private fun shootApp(
+        name: String,
+        widthDp: Int,
+        tab: DbtopGroup,
+        content: @Composable () -> Unit,
+    ): Bitmap {
+        val kpis = CashflowEngine.computeKpis(
+            cap = 69_394.0, currentPerDay = 58.63, grossApr = 29.3,
+            avgDailySpend = 12.0, points = emptyList(),
+        )
+        return shoot(name, widthDp) {
+            KohiNavShell(
+                selectedRoute = KohiTab.DASHBOARD.route,
+                queueBadge = null,
+                onSelect = {},
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    DbtopTopBar(
+                        freshness = DataFreshness.Fresh(ageSeconds = 42),
+                        isRefreshing = false,
+                        isLoading = false,
+                        onRefresh = {},
+                        onClose = {},
+                    )
+                    DashboardSummary(
+                        netWorth = 69_394.34,
+                        perDay = 58.63,
+                        kpis = kpis,
+                        moneyDisplay = MoneyDisplay.USD,
+                        vndRate = 25_400.0,
+                        loaded = true,
+                        onCycleMoney = {},
+                    )
+                    DashboardViewBand(selected = tab, onSelect = {})
+                    Box(Modifier.fillMaxWidth().weight(1f)) { content() }
+                }
+            }
+        }
     }
 
     // ─────────────────────────── các cảnh ───────────────────────────
@@ -283,6 +344,39 @@ class UiRenderTest {
         // đã duyệt (`project-ui-c-final.html` dựng 2 cột thẻ ~400px).
         val cols = countCardColumns(bmp, 0.10)
         assertEquals("pane 789dp phải 2 cột, đếm được $cols", 2, cols)
+    }
+
+    /** PROJECTS trong KHUNG APP THẬT ở màn ngoài 410dp. */
+    @Test
+    fun appProjectsPhone() {
+        shootApp("app-projects-410", 410, DbtopGroup.PROJ) {
+            ProjectsPane(payload = projects, details = details, filter = ProjectFilter.ALL)
+        }
+    }
+
+    /** PROJECTS trong KHUNG APP THẬT ở màn trong 853dp (rail 64dp → pane 789dp). */
+    @Test
+    fun appProjectsFold() {
+        val bmp = shootApp("app-projects-853", 853, DbtopGroup.PROJ) {
+            ProjectsPane(payload = projects, details = details, filter = ProjectFilter.ALL)
+        }
+        // Toàn màn 853dp, trừ rail 64dp, trừ padding lưới 20dp = 769dp cho lưới.
+        // Ngưỡng 350dp ⇒ 2 cột.
+        //
+        // Đếm ở 22% chiều cao, KHÔNG phải 40%: trong khung thật, top bar + KPI +
+        // tab band + dải lọc chiếm ~19% trên cùng, nên thân thẻ đầu tiên nằm ngay
+        // dưới đó. Ở 40% đã sang thẻ thứ hai (vẫn 2 cột) nhưng 0.22 là chỗ chắc
+        // chắn nằm trong thân thẻ đầu — đo từ ảnh render.
+        val cols = countCardColumns(bmp, 0.22)
+        assertEquals("màn trong phải 2 cột trong khung thật, đếm được $cols", 2, cols)
+    }
+
+    /** WATCH trong khung thật ở màn trong. */
+    @Test
+    fun appWatchFold() {
+        shootApp("app-watch-853", 853, DbtopGroup.WATCH) {
+            WatchlistMergedPane(items = state.buildWatchlist(), explorer = null)
+        }
     }
 
     /** SPEND ở 853dp — chỗ `chunked(4)` cứng từng làm ô 208dp cho nội dung 120dp. */
