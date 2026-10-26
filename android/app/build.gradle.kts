@@ -145,6 +145,10 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            // 27/10: heap mặc định 512MB không đủ cho test render toàn màn (UiAuditRender
+            // chụp bitmap ~2000px) — GC quay vòng và test treo. 1,5G vẫn trong ngân sách
+            // RAM chung của máy (xem /home/a/CLAUDE.md).
+            all { it.maxHeapSize = "1536m" }
         }
     }
 }

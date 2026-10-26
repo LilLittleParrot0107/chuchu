@@ -58,6 +58,7 @@ import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuCard
 import com.jossephus.chuchu.ui.components.noRippleClickable
+import androidx.compose.ui.draw.drawBehind
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.KohiCompactAction
 import com.jossephus.chuchu.ui.components.RemoteLogo
@@ -264,10 +265,11 @@ private fun PendingDossierSheet(
 
 /** Bộ lọc của tab — ánh xạ vào `ageDays`/`growth7d`/`sources` thật của bảng. */
 enum class ProjectFilter(val label: String) {
-    ALL("Tất cả"),
-    FRESH("Mới"),
-    GROWING("Đang tăng"),
-    UNLISTED("Chưa list"),
+    // 27/10: nhãn tiếng Anh như mọi chrome khác của app (dossier mới là tiếng Việt).
+    ALL("All"),
+    FRESH("New"),
+    GROWING("Rising"),
+    UNLISTED("Unlisted"),
     ;
 
     fun accepts(e: ProjectEntry): Boolean = when (this) {
@@ -289,19 +291,39 @@ private fun ProjectFilterBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val colors = ChuColors.current
+        val type = ChuTypography.current
         ProjectFilter.entries.forEach { f ->
             val count = payload.projects.count { f.accepts(it) }
-            // 24/10 (ảnh user: chip "Đang tăng" và "Chưa list" KHÔNG có số, chỉ chip
-            // đang chọn mới có): số phải hiện ở MỌI chip, nếu không người đọc không
-            // biết bộ lọc nào còn nội dung — và một chip 0 trông y hệt chip có dữ liệu.
-            // Chip 0 vẫn hiện "0" để thấy rõ là rỗng.
-            KohiCompactAction(
-                label = "${f.label} $count",
-                onClick = { onFilter(f) },
-            )
+            // 24/10: số hiện ở MỌI chip (chip 0 vẫn "0") để biết bộ lọc nào còn nội dung.
+            // 27/10: chip đang chọn phải TRÔNG khác — trước đây bốn chip y hệt nhau, không
+            // biết đang lọc gì. Đang chọn = accent đậm + gạch chân; còn lại chữ mờ.
+            val active = f == filter
+            Row(
+                modifier = Modifier
+                    .noRippleClickable { onFilter(f) }
+                    .then(if (active) Modifier.drawBehind {
+                        drawRect(colors.accent, topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - 2f),
+                            size = androidx.compose.ui.geometry.Size(size.width, 2f))
+                    } else Modifier)
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ChuText(
+                    f.label,
+                    style = type.label.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Normal),
+                    color = if (active) colors.accent else colors.textSecondary,
+                )
+                Spacer(Modifier.width(5.dp))
+                ChuText(
+                    "$count",
+                    style = type.labelSmall,
+                    color = if (active) colors.accent else colors.textMuted,
+                )
+            }
         }
     }
 }
@@ -470,12 +492,18 @@ private fun ProjectCard(
 
             // 4 · summary 2 dòng — thứ design duyệt có mà app bỏ mất. Lấy `summary`
             // của dossier (51/51 có, dài 80–140 ký tự), không có thì dùng `signals`.
-            val prose = detail?.summary?.takeIf { it.isNotBlank() && it.length > 12 }
-                ?: entry.signals.filterNot { it == "đã biết" }.joinToString(" · ")
+            // 27/10: dossier `fallback` (agent hỏng) có summary là câu đệm "đang được pipeline
+            // theo dõi…" — hiện như tóm tắt thật là nói dối. Chỉ dùng summary của dossier `ok`.
+            // Signals bỏ "list Nd" / "TVL +x%/7d": hai số đó đã nằm ngay trên (AGE, 7D).
+            val goodDossier = detail?.takeIf { it.status != "fallback" }
+            val prose = goodDossier?.summary?.takeIf { it.isNotBlank() && it.length > 12 }
+                ?: entry.signals.filterNot { it == "đã biết" || it.isStatEcho() }.joinToString(" · ")
             // Cao cố định 2 dòng (2 × 14sp lineHeight = 28dp): thẻ không có summary
             // vẫn giữ chỗ, để mọi thẻ trong hàng cao bằng nhau.
+            // Không có tóm tắt lẫn signal riêng: nói thẳng là chưa có, đừng để một "—"
+            // trơ trọi trong khối hai dòng trông như thẻ hỏng.
             ChuText(
-                prose.ifBlank { "—" },
+                prose.ifBlank { "no AI summary yet" },
                 style = type.labelSmall.copy(lineHeight = 15.sp),
                 color = if (prose.isBlank()) colors.textMuted else colors.textSecondary,
                 maxLines = 2,
@@ -489,14 +517,14 @@ private fun ProjectCard(
             // Dòng cuối LUÔN có nội dung thật, không bỏ trống: dự án chưa có dossier
             // thì nói nguồn đã xác nhận nó (`sources`), thay vì để một khe rỗng làm
             // thẻ thấp hơn các thẻ khác cùng hàng.
-            val why = detail?.why?.takeIf { it.isNotBlank() }
+            val why = goodDossier?.why?.takeIf { it.isNotBlank() }
             val footer = when {
-                why != null -> "AGENT · $why"
-                entry.sources.isNotEmpty() -> "NGUỒN · " + entry.sources.joinToString(" + ") { src ->
+                why != null -> "WHY · $why"
+                entry.sources.isNotEmpty() -> "SOURCE · " + entry.sources.joinToString(" + ") { src ->
                     when (src) {
                         "defillama" -> "DefiLlama"
                         "dexscreener" -> "DexScreener"
-                        "known" -> "đã biết"
+                        "known" -> "known"
                         "x" -> "X"
                         else -> src
                     }
@@ -514,6 +542,10 @@ private fun ProjectCard(
         }
     }
 }
+
+/** Signal chỉ nhắc lại một số đã có trên thẻ: "list 13d" (= AGE) hoặc "TVL +74%/7d" (= 7D). */
+private val STAT_ECHO = Regex("""^(list \d+d|TVL [+-]?[\d.,]+%/7d)$""", RegexOption.IGNORE_CASE)
+internal fun String.isStatEcho(): Boolean = STAT_ECHO.matches(trim())
 
 /** Một ô số trong hàng ba số — nhãn nhỏ trên, giá trị đậm dưới. */
 @Composable
@@ -689,7 +721,8 @@ private fun GainRow(
         buildString {
             append("#").append(gain.rank ?: "—")
             append(" · vol ").append(gain.vol24?.let { DeFiFormatter.formatUsdCompact(it) } ?: "—")
-            gain.volx?.let { append(" · ×").append(String.format(Locale.US, "%.1f", it)) }
+            // "×3.2" một mình không ai hiểu — là vol 24h gấp mấy lần trung bình 30 ngày.
+            gain.volx?.let { append(" · ").append(String.format(Locale.US, "%.1f", it)).append("× avg") }
         }
     }
     KohiSelectableRow(
@@ -724,7 +757,8 @@ private fun GainRow(
                 )
                 // 6/10 (user): GIỮ tên đầy đủ nhưng cách ticker ra — 4dp sát quá khó đọc.
                 // Bubble compact: bỏ tên để hàng chỉ còn ticker + giá + %, đỡ chú thích.
-                if (!compact && gain.name.isNotBlank()) {
+                // Tên trùng ticker ("BULLA BULLA", "SOON SOON") là đọc một chữ hai lần.
+                if (!compact && gain.name.isNotBlank() && !gain.name.equals(gain.sym, ignoreCase = true)) {
                     Spacer(Modifier.width(8.dp))
                     ChuText(
                         gain.name,

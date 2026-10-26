@@ -355,8 +355,12 @@ fun NetRateChart(
 
     val selectedIndexState = remember { mutableIntStateOf(-1) }
 
-    val animProgress = remember { Animatable(0f) }
+    // Inspection mode (preview/render test): vẽ thẳng trạng thái cuối — không có frame
+    // nào trôi qua nên animation sẽ đứng mãi ở 0 và chart trông như phẳng lì.
+    val inspecting = androidx.compose.ui.platform.LocalInspectionMode.current
+    val animProgress = remember { Animatable(if (inspecting) 1f else 0f) }
     LaunchedEffect(points.size) {
+        if (inspecting) return@LaunchedEffect
         animProgress.snapTo(0f)
         animProgress.animateTo(1f, animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing))
     }

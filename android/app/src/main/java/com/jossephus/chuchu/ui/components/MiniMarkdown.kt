@@ -33,7 +33,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -190,7 +189,6 @@ fun MiniMarkdownText(
     // theo cỡ chữ người dùng chọn trong Settings chứ không phải hằng số dp.
     val density = LocalDensity.current
     val chDp = with(density) { (resolvedFontSize * 0.6f).toDp() }
-    val indent2 = with(density) { (chDp * 2).toSp() }
 
     Column {
         val blocks = remember(markdown) { splitBlocks(markdown) }
@@ -202,7 +200,6 @@ fun MiniMarkdownText(
                     styles = styles,
                     textStyle = textStyle,
                     chDp = chDp,
-                    indent2 = indent2,
                 )
             }
         }
@@ -305,7 +302,6 @@ private fun MdTextBlock(
     styles: MdStyles,
     textStyle: TextStyle,
     chDp: Dp,
-    indent2: TextUnit,
 ) {
     val colors = ChuColors.current
     val units = remember(lines) { parseMdUnits(lines) }
@@ -315,9 +311,10 @@ private fun MdTextBlock(
                 is MdUnit.Para -> BasicText(
                     // Font dự phòng cho ký hiệu font mono không có (20/10).
                     text = rememberGlyphFallback(remember(unit.text, styles) { inlineAnnotated(unit.text, styles) }),
-                    // Thut dong dau 2ch: thay cho dong trong ngan cach doan —
-                    // doc ra cho ngat doan ma khong phi ca mot dong.
-                    style = textStyle.copy(textIndent = TextIndent(firstLine = indent2)),
+                    // 27/10: bỏ thụt dòng đầu 2ch. Nó từng THAY cho dòng trống ngăn đoạn,
+                    // nhưng đoạn đã có padding đáy 8dp — hai cách ngăn chồng nhau làm mỗi
+                    // đoạn vừa có khe vừa lệch dòng đầu, đọc lởm chởm (render thật 27/10).
+                    style = textStyle,
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
 

@@ -70,7 +70,7 @@ internal const val ALL_AGENTS = "ALL"
  * thread khi mở — hàng danh sách chỉ cần nội dung, không cần cú pháp.
  */
 internal fun stripPreviewMarkdown(text: String): String =
-    text.replace("**", "").replace("`", "").replace('\n', ' ').trim()
+    stripStepMarker(text.replace("**", "").replace("`", "").replace('\n', ' ').trim())
 
 /**
  * Dot chi the hien RUNTIME STATUS cua agent — tuyet doi khong dung de bieu thi
@@ -216,9 +216,9 @@ internal fun QueueConversationList(
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    // 27/10: bỏ chú thích "agent · folder · prompt" — tấm trượt mở ra đã hỏi
+                    // đúng ba thứ đó, đọc trước ở đây không giúp gì.
                     ChuText("+ NEW SESSION", style = type.label.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp), color = colors.accent)
-                    Spacer(Modifier.weight(1f))
-                    ChuText("agent · folder · prompt", style = type.labelSmall, color = colors.textMuted)
                 }
             }
         }

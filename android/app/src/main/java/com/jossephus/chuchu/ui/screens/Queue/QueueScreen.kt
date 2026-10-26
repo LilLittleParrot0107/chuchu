@@ -413,7 +413,10 @@ fun QueueScreen(
                             chatSeen = chatSeen,
                             onSwitch = onSwitchAgent,
                             orientation = AgentRailOrientation.Vertical,
-                            modifier = Modifier.width(148.dp).fillMaxHeight(),
+                            // 27/10: 148 → 184dp. Ở 148dp tên phiên chỉ còn ~10 ký tự
+                            // ("Context sessi…"), phải đoán phiên nào là phiên nào. Màn trong
+                            // 676dp vẫn còn ~490dp cho chat — dư cho giới hạn đọc 76 ký tự.
+                            modifier = Modifier.width(184.dp).fillMaxHeight(),
                         )
                         // Vạch phân cách rail|chat là BOX 1dp THẬT nằm NGOÀI rail:
                         // bản trước vẽ bằng drawBehind trên container rail → bị NỀN

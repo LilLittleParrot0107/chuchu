@@ -59,6 +59,10 @@ fun ChuButtonSurface(
     val shape = RectangleShape
 
     val background: Color = when {
+        // 27/10: Ghost disabled KHÔNG tô nền — nền disabledSurface trùng tông với chữ
+        // disabledText, nút [SEND] lúc ô trống thành một khối xám không chữ (render
+        // thật 27/10). Ghost chỉ mờ chữ, đúng ý chỗ gọi.
+        !enabled && variant == ChuButtonVariant.Ghost -> Color.Transparent
         !enabled -> colors.disabledSurface
         variant == ChuButtonVariant.Filled -> colors.buttonFill
         backgroundColor != null -> backgroundColor

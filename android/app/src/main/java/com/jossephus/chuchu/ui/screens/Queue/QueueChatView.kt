@@ -463,26 +463,22 @@ private fun UserRow(m: ChatMessage, bodyStyle: androidx.compose.ui.text.TextStyl
 private fun AssistantRow(m: ChatMessage, textSize: TextUnit, tone: ChatTone?, bubbleColor: androidx.compose.ui.graphics.Color) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    // Tem "● ASSISTANT · giờ" nằm TRÊN khối (hết viền nên hết cắn viền); thân =
-    // 10% màu agent, bo 4dp — cùng công thức với tin của anh, khác màu/ bên.
-    Column(Modifier.fillMaxWidth(0.94f)) {
+    // Tem "● giờ" nằm TRÊN khối; thân = 10% màu agent, bo 4dp — cùng công thức với tin
+    // của anh, khác màu/bên. 27/10: bỏ chữ "ASSISTANT" (bên trái + màu agent đã nói
+    // tin này của ai) và bỏ fillMaxWidth(0.94f) — vùng đọc đã giới hạn 76 ký tự, cắt
+    // thêm 6% chỉ làm lề phải rộng hơn lề trái.
+    Column(Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(bottom = 3.dp),
         ) {
             ChuText("●", style = type.labelSmall, color = bubbleColor)
             Spacer(Modifier.width(5.dp))
-            ChuText(
-                "ASSISTANT",
-                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = colors.textSecondary,
-            )
-            Spacer(Modifier.width(6.dp))
             TimeStamp(m.ts, color = tone?.meta ?: colors.textMuted)
         }
         TintBox(fillColor = bubbleColor.copy(alpha = 0.10f)) {
             ParasFold(m.key, m.paras, textSize, tone)
-            MiniMarkdownText(m.text, fontSize = textSize, tone = tone)
+            MiniMarkdownText(stripStepMarker(m.text), fontSize = textSize, tone = tone)
         }
     }
 }
@@ -514,6 +510,15 @@ internal fun TintBox(
     }
 }
 
+/**
+ * DSH mở mỗi bước bằng "⏵ " (dòng tiến độ của TUI). Font mono không có glyph này nên
+ * nó rơi sang font ký hiệu có khoảng đệm trái lớn: dòng đầu bị đẩy vào, dòng gãy sau
+ * dính lề — đoạn văn lởm chởm (render thật 27/10). Trong chat mỗi bước đã là một đoạn
+ * riêng, marker không thêm thông tin.
+ */
+internal fun stripStepMarker(text: String): String =
+    text.trimStart().removePrefix("\u23F5").trimStart()
+
 /** Bo góc khối tint — nhỉnh hơn ô nhập (2dp) một chút, vẫn cùng họ app. */
 internal val BoxShape = RoundedCornerShape(4.dp)
 
@@ -541,7 +546,7 @@ internal fun ParasFold(key: String, paras: List<String>, textSize: TextUnit, ton
         color = if (autoOpen) colors.textSecondary else colors.textMuted,
         modifier = Modifier.noRippleClickable { open = !open }.padding(vertical = 2.dp),
     )
-    if (open) paras.forEach { MiniMarkdownText(it, fontSize = textSize, tone = tone) }
+    if (open) paras.forEach { MiniMarkdownText(stripStepMarker(it), fontSize = textSize, tone = tone) }
 }
 
 /**

@@ -136,8 +136,9 @@ private fun WalletIdleRow(wallet: Double) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            // 27/10: ví là tiền nhàn rỗi — "+$0.00/D · 0.0% APR" chỉ là hai số 0 vô nghĩa.
             ChuText(
-                "+$0.00/D · 0.0% APR",
+                "idle",
                 style = type.labelSmall,
                 color = colors.textMuted,
                 maxLines = 1,
@@ -198,8 +199,12 @@ private fun DappPositionRow(
                 add(String.format(Locale.US, "-%.0f%% LIQ", it))
             }
             if (showYield && row.perday > 0) add("+${DeFiFormatter.formatUsd(row.perday)}/D")
-            if (showYield && row.apr != null && row.apr > 0) add("${DeFiFormatter.formatPercent(row.apr, false)} APR")
-        }.joinToString(" · ").ifBlank { row.proto.uppercase() }
+            // Hàng lending đã có HF + LIQ + yield/ngày — thêm APR là tràn và bị cắt "· 2…"
+            // trên màn 360dp (render thật 27/10). APR vẫn có trong panel chi tiết.
+            if (showYield && row.apr != null && row.apr > 0 && !lending) add("${DeFiFormatter.formatPercent(row.apr, false)} APR")
+            // Không có số nào: trước đây rơi về tên giao thức viết hoa ("Solana · USDC" /
+            // "SOLANA") — lặp đúng chữ ngay trên. Nói thẳng là vị thế này không sinh lời.
+        }.joinToString(" · ").ifBlank { "no yield" }
     }
     // Fill nen row: health uu tien (rui ro truoc), khong thi tien trinh option.
     val health = row.health
@@ -794,9 +799,6 @@ internal fun YieldInsightPane(
     val monthlyProjected = if (monthlyProjectedRaw.isFinite() && !monthlyProjectedRaw.isNaN()) monthlyProjectedRaw else 0.0
     val mtdUsd = state.mtd?.usd
     val mtdDays = state.mtd?.days
-    val totalCapital = state.cap.takeIf { it > 0 } ?: state.rows.sumOf { it.cap }.takeIf { it > 0 } ?: state.netWorth
-    val avgAprRaw = state.apr ?: if (totalCapital > 0 && perday > 0) (perday * 365.0 / totalCapital) * 100.0 else null
-    val avgApr = if (avgAprRaw != null && avgAprRaw.isFinite() && !avgAprRaw.isNaN()) avgAprRaw else null
 
     Column(
         modifier = modifier
@@ -805,24 +807,6 @@ internal fun YieldInsightPane(
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Tiêu đề
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ChuText(
-                "YIELD & INCOME INSIGHTS",
-                style = typography.label.copy(fontWeight = FontWeight.Bold),
-                color = colors.textPrimary,
-            )
-            ChuText(
-                "OVERVIEW",
-                style = typography.labelSmall,
-                color = colors.textMuted,
-            )
-        }
-
         // Card 1: 4 Chỉ số Lợi suất Cốt lõi (Grid 2x2 trong ChuCard)
         // 17/10: nội dung 12dp — chân chữ = pane 10 + border 1 + 12 = 23dp, thẳng
         // cột với card summary trên và hàng POS (cùng lưới số liệu dashboard).
@@ -835,66 +819,31 @@ internal fun YieldInsightPane(
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                // 27/10: card này từng lặp hai số của KPI ngay trên (DAILY INCOME = YIELD/DAY,
+                // AVG PORTFOLIO APR = GROSS APR). Chỉ giữ thứ KPI KHÔNG có: tháng này đã
+                // kiếm bao nhiêu và cả tháng dự kiến bao nhiêu.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    // Daily Income
-                    Column(modifier = Modifier.weight(1f)) {
-                        ChuText("DAILY INCOME", style = typography.labelSmall, color = colors.textMuted)
-                        ChuText(
-                            "+${String.format(Locale.US, "$%,.2f", perday)} / D",
-                            style = typography.title.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = colors.accent,
-                        )
-                    }
-                    // Projected Monthly
-                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                        ChuText("PROJECTED / MO", style = typography.labelSmall, color = colors.textMuted)
-                        ChuText(
-                            "~${String.format(Locale.US, "$%,.2f", monthlyProjected)}",
-                            style = typography.title.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = colors.textPrimary,
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    // MTD Realized (Tháng này)
                     Column(modifier = Modifier.weight(1f)) {
                         ChuText(
-                            if (mtdDays != null && mtdDays > 0) "THIS MONTH (${String.format(Locale.US, "%.1fd", mtdDays)})" else "THIS MONTH (MTD)",
+                            if (mtdDays != null && mtdDays > 0) "THIS MONTH · ${String.format(Locale.US, "%.0fD", mtdDays)}" else "THIS MONTH",
                             style = typography.labelSmall,
                             color = colors.textMuted,
                         )
                         ChuText(
-                            if (mtdUsd != null) "+${String.format(Locale.US, "$%,.2f", mtdUsd)}" else "+${String.format(Locale.US, "$%,.2f", perday * 25.0)}",
-                            style = typography.body.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = colors.textPrimary,
+                            if (mtdUsd != null) "+${String.format(Locale.US, "$%,.2f", mtdUsd)}" else "—",
+                            style = typography.title.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                            color = colors.success,
                         )
                     }
-                    // Average APR
                     Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                        ChuText("AVG PORTFOLIO APR", style = typography.labelSmall, color = colors.textMuted)
+                        ChuText("PROJECTED / MO", style = typography.labelSmall, color = colors.textMuted)
                         ChuText(
-                            if (avgApr != null) String.format(Locale.US, "%.2f%% APR", avgApr) else "--",
-                            style = typography.body.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = colors.accentSecondary,
+                            "~${String.format(Locale.US, "$%,.0f", monthlyProjected)}",
+                            style = typography.title.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                            color = colors.textPrimary,
                         )
                     }
                 }
@@ -940,8 +889,10 @@ internal fun YieldInsightPane(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                // Tên đã có giao thức ("Morpho · USDG/wsNET") — bỏ "MORPHOBLUE ·"
+                                // lặp lại, một nửa số chữ, khỏi gãy ba dòng.
                                 ChuText(
-                                    "${row.proto.uppercase()} · ${String.format(Locale.US, "%.1f%% yield share", sharePct)}",
+                                    String.format(Locale.US, "%.0f%% of yield", sharePct),
                                     style = typography.labelSmall,
                                     color = colors.textMuted,
                                 )
@@ -1068,7 +1019,8 @@ internal fun YieldInsightPane(
                     }
 
                     // Thống kê Realized / 7D / 28D Premium lịch sử nếu có
-                    if (prem != null) {
+                    // 7D/28D premium chỉ hiện khi có số — "$0.00" hai dòng không nói gì.
+                    if (prem != null && (prem.d7 > 0.0 || prem.d28 > 0.0)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
