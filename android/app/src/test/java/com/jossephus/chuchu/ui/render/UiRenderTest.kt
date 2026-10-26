@@ -42,6 +42,12 @@ import com.jossephus.chuchu.ui.screens.Dbtop.DbtopGroup
 import com.jossephus.chuchu.ui.screens.Dbtop.DbtopTopBar
 import com.jossephus.chuchu.data.model.dbtop.DataFreshness
 import com.jossephus.chuchu.ui.screens.Dbtop.MoneyDisplay
+import com.jossephus.chuchu.ui.screens.Queue.ChatMessage
+import com.jossephus.chuchu.ui.screens.Queue.ChatUiState
+import com.jossephus.chuchu.ui.screens.Queue.QueueChatView
+import com.jossephus.chuchu.ui.theme.AgentKind
+import com.jossephus.chuchu.ui.screens.Queue.QueueComposer
+import androidx.compose.foundation.lazy.rememberLazyListState
 import com.jossephus.chuchu.ui.theme.ChuTheme
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -302,6 +308,55 @@ class UiRenderTest {
                     DashboardViewBand(selected = tab, onSelect = {})
                     Box(Modifier.fillMaxWidth().weight(1f)) { content() }
                 }
+            }
+        }
+    }
+
+    private fun msg(role: String, text: String, off: Long) = ChatMessage(
+        role = role, uuid = "u$off", ts = "2026-10-26T09:0$off:00", text = text, offset = off,
+    )
+
+    private val chat = ChatUiState(
+        pane = "w1B:p1",
+        name = "kohi remaintain",
+        cwd = "/home/a/chuchu",
+        home = "/home/a",
+        file = "dsh:8da8",
+        rev = "1",
+        messages = listOf(
+            msg("user", "thẻ vẫn dài lêu nghêu, chưa fix", 1),
+            msg("assistant", "Chiều cao thẻ giờ tính từ nội dung thật. Ở pane 789dp, lưới 2 cột, " +
+                "mỗi thẻ 379dp — đủ chỗ cho summary hai dòng nên không còn khung rỗng ở đáy.", 2),
+            msg("assistant", "Đã sửa cả dòng tag: WATCH/ENTRY/AVOID nằm cùng hàng với chain, " +
+                "nên dự án chưa có dossier không còn khe trống.", 3),
+            msg("user", "còn chat thì sao", 4),
+            msg("assistant", "Chat giới hạn 76 ký tự mỗi dòng và căn giữa. Giới hạn này tính " +
+                "theo cỡ chữ trong Settings, nên tăng cỡ chữ vẫn giữ đúng số ký tự mỗi dòng.", 5),
+        ),
+        loading = false,
+    )
+
+    /** CHAT trong khung thật ở màn trong: rail + transcript + ô soạn. */
+    @Test
+    fun appChatFold() {
+        shoot("app-chat-853", 853) {
+            Column(Modifier.fillMaxSize()) {
+                QueueChatView(
+                    chat = chat,
+                    onLoadOlder = {},
+                    messages = chat.messages,
+                    kind = AgentKind.DSH,
+                    listState = rememberLazyListState(),
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
+                QueueComposer(
+                    value = "",
+                    onValueChange = {},
+                    agent = null,
+                    sending = false,
+                    onSend = {},
+                    placeholder = "Reply to kohi remaintain…",
+                )
             }
         }
     }

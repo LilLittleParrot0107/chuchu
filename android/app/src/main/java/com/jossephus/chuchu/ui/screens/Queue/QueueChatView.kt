@@ -83,6 +83,20 @@ import java.util.TimeZone
  */
 internal const val CHAT_READ_MAX_DP = 593f
 
+/**
+ * Cùng giới hạn nhưng tính theo `sp` của theme, không theo dp cứng.
+ *
+ * 26/10: 593dp ở trên là con số ĐÚNG cho font mặc định 13sp, nhưng sai khi người
+ * dùng tăng cỡ chữ — chữ to hơn thì 593dp chứa được ít ký tự hơn, dòng vẫn dài
+ * quá ngưỡng đọc. Đây là lý do app có cài đặt font: giới hạn đọc phải theo font.
+ * 76 ký tự là ngưỡng trên của khoảng đọc thoải mái; `em` của JetBrains Mono ≈ 0,6.
+ */
+@Composable
+internal fun chatReadMax(fontSize: androidx.compose.ui.unit.TextUnit): androidx.compose.ui.unit.Dp {
+    val sp = if (fontSize.value > 0f) fontSize.value else 13f
+    return (76f * sp * 0.6f).dp
+}
+
 @Composable
 internal fun QueueChatView(
     chat: ChatUiState,
@@ -190,7 +204,7 @@ internal fun QueueChatView(
                 // hết ≈98 ký tự/dòng — quá xa khoảng đọc thoải mái 60–80. Đặt trần
                 // 76 ký tự (~547dp ở 7.2dp/ký tự) và CĂN GIỮA khung đó: phần dư chia
                 // đều hai bên, mắt không phải quét ngang.
-                val readMax = CHAT_READ_MAX_DP.dp
+                val readMax = chatReadMax(type.body.fontSize)
                 // Dp trừ Dp không cần density; `coerceAtLeast` một lần là đủ.
                 val readPad = ((maxWidth - readMax).coerceAtLeast(0.dp)) / 2
                 LazyColumn(
