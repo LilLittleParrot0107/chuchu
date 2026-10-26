@@ -80,6 +80,7 @@ import com.jossephus.chuchu.ui.components.RemoteLogo
 import com.jossephus.chuchu.ui.theme.CHU_HAIRLINE_ALPHA
 import com.jossephus.chuchu.ui.theme.ChuColorPalette
 import com.jossephus.chuchu.ui.theme.ChuColors
+import com.jossephus.chuchu.ui.theme.ChuTypeScale
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -155,8 +156,9 @@ internal fun ProjectsPane(
                 // tự đo.
                 ProjectCard(
                     entry = entry,
+                    detail = details[entry.key]
+                        ?: entry.mergedKeys.firstNotNullOfOrNull { details[it] },
                     onClick = { openEntry = entry },
-
                 )
             }
             if (rows.isEmpty()) {
@@ -344,20 +346,21 @@ private fun ProjectFilterBar(
 /**
  * Bề rộng tối thiểu của một thẻ.
  *
- * Phải tính theo bề rộng PANE THẬT, không phải bề rộng màn: `KohiNavShell` chèn
- * rail 64dp khi màn ≥600dp, nên pane của dashboard ở màn trong là
- * **853 − 64 = 789dp**, không phải 853. Màn ngoài 410dp thì không có rail.
+ * **350dp — lấy từ design người dùng đã duyệt**, không phải từ cảm giác của mình.
+ * `preview/project-ui-c-final.html` (bản "C · FINAL" được chốt) dựng device
+ * 820px với `grid-template-columns: 1fr 1fr` ⇒ thẻ **~400px rộng**, và thẻ rộng
+ * đến thế là CÓ LÝ DO: nó chứa logo + tên + `chain · category` + tag WATCH/ENTRY +
+ * bốn số + **summary 2 dòng** + tag AGENT. Ép thẻ xuống 184dp thì summary bị cắt
+ * còn một mẩu, tag mất chỗ, và thẻ trông như bảng số khô khan — đúng cái "gu thẩm
+ * mĩ tệ" mà người dùng phản ánh.
  *
- * 180dp là ngưỡng duy nhất thoả CẢ HAI:
- *   • 410dp (không rail): (390 − 10) / 2 = **190dp** ≥ 180 → 2 cột, giữ bố cục cũ.
- *     Với 200dp thì 390/200 = 1.95 → floor 1 cột: bản sửa đầu làm màn ngoài TỆ HƠN.
- *   • 789dp (có rail): (769 − 30) / 4 = **184.75dp** ≥ 180 → 4 cột.
- *     Với 190dp thì 4 cột cho 184.75 < 190 → tụt xuống 3 cột.
+ * Hai màn của máy, tính theo PANE (đã trừ rail 64dp của `KohiNavShell`):
+ *   • 410dp (màn ngoài, không rail): (390 − 10) / 350 = 1,08 → **1 cột** thẻ 390dp
+ *   • 789dp (màn trong, có rail):  (769 − 10) / 350 = 2,17 → **2 cột** thẻ 379,5dp
  *
- * `ProjectCardHeightTest` khoá cả hai phép tính này, và `UiRenderTest` render ở
- * đúng 789dp chứ không phải 853dp.
+ * Cả hai đều cho thẻ ≥ 350dp, tức đủ chỗ cho nội dung design duyệt yêu cầu.
  */
-internal const val MIN_CARD_WIDTH_DP = 180f
+internal const val MIN_CARD_WIDTH_DP = 350f
 
 /**
  * Từ bề rộng này thì WATCH tách hai cột (token | gainer). 720dp: mỗi cột còn
@@ -370,143 +373,155 @@ internal const val WATCH_TWO_COL_MIN_DP = 720f
 @Composable
 private fun ProjectCard(
     entry: ProjectEntry,
+    detail: ExplorerProjectDetail?,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    // KHÔNG bo góc: app dùng RectangleShape cho mọi card (xem ChuCard.kt).
-    // 24/10 (user: "thẻ cao gần 500dp mà nội dung chỉ 1/4"): `.fillMaxWidth()` SAU
-    // `aspectRatio` làm mất tỉ lệ — modifier xếp theo thứ tự, fillMaxWidth đặt chiều
-    // rộng tuyệt đối rồi aspectRatio tính lại từ đó, và trong LazyVerticalGrid ô đã
-    // được đo theo cột nên thẻ ra VUÔNG thay vì 0.78. Để caller quyết kích thước,
-    // ở đây chỉ thêm clickable.
+    // Dựng theo design người dùng ĐÃ DUYỆT (`preview/project-ui-c-final.html`),
+    // không phải bản rút gọn. Design đó có sáu phần, app trước đây chỉ có ba:
+    //   1. logo + tên + "chain · category"      ← app thiếu chain·category
+    //   2. tag WATCH / ENTRY / AVOID             ← app KHÔNG có tag nào
+    //   3. bốn số TVL · 7D · AGE · AUD           ← app chỉ có TVL · 7D · AGE
+    //   4. summary 2 dòng                        ← app KHÔNG có, dù data có sẵn
+    //   5. tag AGENT (lý do)                     ← app KHÔNG có
+    // AUD bỏ vì pipeline không có dữ liệu audit (0/51 dossier).
     ChuCard(
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = Modifier.clickable(onClick = onClick),
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(start = 11.dp, end = 11.dp, top = 11.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            Row(verticalAlignment = Alignment.Top) {
-                RemoteLogo(url = entry.img, fallback = "◆", tint = colors.accent, size = 24.dp)
+            // 1 · logo + tên + chain · category
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RemoteLogo(url = entry.img, fallback = "◆", tint = colors.accent, size = 26.dp)
                 Spacer(Modifier.width(8.dp))
-                ChuText(
-                    entry.name,
-                    style = type.label.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.heightIn(min = (13.sp.value * 1.3f * 2).dp),
-                )
-            }
-            // TVL là số chính. null KHÁC 0: dự án chưa list DefiLlama thì nói "chưa list",
-            // không vẽ "$0" — người đọc sẽ tưởng dự án đã chết.
-            val hasTvl = entry.tvl != null && entry.tvl > 0.0
-            Column {
-                ChuText("TVL", style = type.labelSmall, color = colors.textMuted, maxLines = 1)
-                ChuText(
-                    if (hasTvl) DeFiFormatter.formatUsdCompact(entry.tvl) else "chưa list",
-                    style = type.title.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontFeatureSettings = "tnum",
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = if (hasTvl) colors.textPrimary else colors.textMuted,
-                    maxLines = 1,
-                )
-            }
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = 9.dp)
-                    .height(1.dp)
-                    .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Column(Modifier.weight(1f)) {
-                    ChuText("7 ngày", style = type.labelSmall, color = colors.textMuted, maxLines = 1)
                     ChuText(
-                        DeFiFormatter.formatPercent(entry.growth7d, decimals = 1),
-                        style = type.label.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontFeatureSettings = "tnum",
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = pctColor(entry.growth7d, colors),
-                        maxLines = 1,
-                    )
-                }
-                Column(Modifier.weight(1f)) {
-                    ChuText("Tuổi", style = type.labelSmall, color = colors.textMuted, maxLines = 1)
-                    ChuText(
-                        when {
-                            entry.ageDays == null -> "—"
-                            entry.ageDays < 1.0 -> "mới"
-                            else -> "${entry.ageDays.toInt()}d"
-                        },
-                        style = type.label.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontFeatureSettings = "tnum",
-                            fontWeight = FontWeight.Bold,
-                        ),
+                        entry.name,
+                        style = type.label.copy(fontWeight = FontWeight.Bold, fontSize = 14.sp),
                         color = colors.textPrimary,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    val meta = buildList {
+                        entry.chains.firstOrNull()?.let { add(it) }
+                        entry.category?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    }.joinToString(" · ")
+                    if (meta.isNotBlank()) {
+                        ChuText(
+                            meta,
+                            style = type.labelSmall.copy(fontSize = 9.5.sp),
+                            color = colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
-            // Vì sao dự án này ở đây — thứ danh sách phẳng cũ không có.
-            // 24/10: lọc "đã biết" khỏi phần hiện. Đó là ghi chú nội bộ của pipeline
-            // ("slug này có trong explorer.json cũ"), không phải tín hiệu về dự án —
-            // 29/201 card mang nó và nó chỉ làm dòng chữ dài thêm.
-            ChuText(
-                entry.signals.filterNot { it == "đã biết" }.joinToString(" · ")
-                    .ifBlank { "chưa có tín hiệu riêng" },
-                style = type.labelSmall,
-                color = colors.textSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                // KHÔNG weight (24/10): `weight(1f)` ăn hết chỗ trống và đẩy footer
-                // xuống đáy, tạo khoảng rỗng ~380px giữa nội dung và chân thẻ — xấu
-                // hơn hẳn việc footer nằm ngay sau nội dung. Thẻ đã cùng chiều cao
-                // nhờ aspectRatio ở trên, nên footer lệch vài dp cũng không sao.
-            )
+
+            // 2 · tag hành động. `verdict` của dossier là nguồn: WATCH / ENTRY /
+            // AVOID. Dự án chưa có dossier thì dùng `risky` để cảnh báo.
+            val tag = when {
+                entry.risky -> "AVOID" to colors.error
+                detail?.verdict?.equals("ENTRY", true) == true -> "ENTRY" to colors.success
+                detail?.verdict?.equals("WATCH", true) == true -> "WATCH" to colors.warning
+                detail?.verdict?.equals("AVOID", true) == true -> "AVOID" to colors.error
+                else -> null
+            }
+            // Luôn giữ chỗ cho tag, kể cả khi dự án chưa có dossier: nếu để chiều
+            // cao co theo nội dung thì trong cùng một hàng, thẻ có tag cao hơn thẻ
+            // không có — lưới so le đúng kiểu "lài lêu nghêu" người dùng đã phàn nàn.
+            // `LazyVerticalGrid` KHÔNG tự cân chiều cao giữa các ô cùng hàng.
+            Box(Modifier.height(15.dp), contentAlignment = Alignment.CenterStart) {
+                if (tag != null) {
+                    Box(
+                        Modifier
+                            .background(tag.second.copy(alpha = 0.14f), RoundedCornerShape(2.dp))
+                            .border(1.dp, tag.second.copy(alpha = 0.55f), RoundedCornerShape(2.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        ChuText(
+                            tag.first,
+                            style = type.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                            color = tag.second,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            // 3 · bốn số, có đường kẻ trên/dưới như design duyệt
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp)
                     .height(1.dp)
                     .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // Chấm đỏ = dự án từng bị exploit (nguồn /hacks). Vẫn hiện, chỉ bị trừ
-                // điểm ở pipeline để không chen vào top "mới".
-                if (entry.risky) {
-                    Box(
-                        Modifier
-                            .size(5.dp)
-                            .background(colors.error.copy(alpha = 0.85f), RoundedCornerShape(50)),
-                    )
-                    Spacer(Modifier.width(5.dp))
-                }
-                val where = entry.chains.firstOrNull()
-                    ?: entry.website
-                    ?: entry.handleX?.let { "@" + it }
-                    ?: "DefiLlama"
-                ChuText(
-                    buildString {
-                        append(where)
-                        if (entry.chains.size > 1) append(" +").append(entry.chains.size - 1)
-                    },
-                    style = type.labelSmall,
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                StatCell("TVL", if (entry.tvl != null && entry.tvl > 0) {
+                    DeFiFormatter.formatUsdCompact(entry.tvl)
+                } else "—", colors.textPrimary, type)
+                StatCell("7D", DeFiFormatter.formatPercent(entry.growth7d, decimals = 1),
+                    pctColor(entry.growth7d, colors), type)
+                StatCell("AGE", when {
+                    entry.ageDays == null -> "—"
+                    entry.ageDays < 1.0 -> "NEW"
+                    else -> "${entry.ageDays.toInt()}D"
+                }, colors.textPrimary, type)
             }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
+            )
+
+            // 4 · summary 2 dòng — thứ design duyệt có mà app bỏ mất. Lấy `summary`
+            // của dossier (51/51 có, dài 80–140 ký tự), không có thì dùng `signals`.
+            val prose = detail?.summary?.takeIf { it.isNotBlank() && it.length > 12 }
+                ?: entry.signals.filterNot { it == "đã biết" }.joinToString(" · ")
+            // Cao cố định 2 dòng (2 × 14sp lineHeight = 28dp): thẻ không có summary
+            // vẫn giữ chỗ, để mọi thẻ trong hàng cao bằng nhau.
+            ChuText(
+                prose.ifBlank { "—" },
+                style = type.labelSmall.copy(fontSize = 10.sp, lineHeight = 14.sp),
+                color = if (prose.isBlank()) colors.textMuted else colors.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.heightIn(min = 28.dp),
+            )
+
+            // 5 · lý do của agent (action_why) — chỉ khi có, để không chiếm chỗ vô ích.
+            val why = detail?.why?.takeIf { it.isNotBlank() }
+            ChuText(
+                if (why != null) "AGENT · $why" else "",
+                style = type.labelSmall.copy(fontSize = 9.sp),
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.heightIn(min = 12.dp),
+            )
         }
+    }
+}
+
+/** Một ô số trong hàng ba số — nhãn nhỏ trên, giá trị đậm dưới. */
+@Composable
+private fun StatCell(label: String, value: String, color: Color, type: ChuTypeScale) {
+    Column {
+        ChuText(label, style = type.labelSmall.copy(fontSize = 9.sp), color = color.copy(alpha = 0.55f), maxLines = 1)
+        ChuText(
+            value,
+            style = type.label.copy(
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFeatureSettings = "tnum",
+            ),
+            color = color,
+            maxLines = 1,
+        )
     }
 }
 

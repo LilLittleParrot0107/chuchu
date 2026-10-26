@@ -20,25 +20,25 @@ class ProjectCardHeightTest {
 
     @Test
     fun `so cot theo be rong that`() {
-        // (bề rộng pane - 20 padding) / 200dp mỗi thẻ
-        assertEquals(2, gridColumns(410.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
-        assertEquals(4, gridColumns(853.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
+        // Ngưỡng 350dp lấy từ design đã duyệt, không phải từ cảm giác.
+        assertEquals(1, gridColumns(410.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
+        assertEquals(2, gridColumns(789.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
         // Màn rất hẹp vẫn phải có ít nhất 1 cột, không ra 0.
-        assertEquals(1, gridColumns(120.dp, 200.dp))
+        assertEquals(1, gridColumns(120.dp, MIN_CARD_WIDTH_DP.dp))
         // Trần 12 cột để lưới không vỡ trên màn siêu rộng.
-        assertEquals(12, gridColumns(4000.dp, 200.dp))
+        assertEquals(12, gridColumns(6000.dp, MIN_CARD_WIDTH_DP.dp))
     }
 
     @Test
-    fun `man trong foldable ra 4 cot`() {
-        // 853dp là màn trong Vivo X Fold 5 (2200px / 2.58).
-        assertEquals(4, gridColumns(853.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
+    fun `man trong foldable ra 2 cot`() {
+        // 789dp là PANE của màn trong: 853dp trừ rail 64dp của KohiNavShell.
+        assertEquals(2, gridColumns(789.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
     }
 
     @Test
-    fun `man ngoai ra 2 cot`() {
-        // 410dp là màn ngoài (1172px / 2.86).
-        assertEquals(2, gridColumns(410.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
+    fun `man ngoai ra 1 cot the rong`() {
+        // 410dp là màn ngoài (không rail). Thẻ 390dp — đủ cho summary 2 dòng.
+        assertEquals(1, gridColumns(410.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
     }
 
     @Test

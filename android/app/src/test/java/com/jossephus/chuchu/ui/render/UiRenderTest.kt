@@ -25,6 +25,7 @@ import com.jossephus.chuchu.data.model.dbtop.SpendingState
 import com.jossephus.chuchu.data.model.dbtop.WalletToken
 import com.jossephus.chuchu.ui.components.chart.CashflowEngine
 import com.jossephus.chuchu.ui.screens.Dbtop.SpendingView
+import com.jossephus.chuchu.data.model.explorer.ExplorerProjectDetail
 import com.jossephus.chuchu.data.model.explorer.ProjectEntry
 import com.jossephus.chuchu.data.model.explorer.ProjectsPayload
 import com.jossephus.chuchu.ui.screens.Dbtop.ProjectFilter
@@ -71,6 +72,26 @@ class UiRenderTest {
             signals = sig,
             sources = listOf("defillama"),
         )
+
+    // Dossier thật: design người dùng duyệt (`preview/project-ui-c-final.html`) có
+    // tag hành động + summary 2 dòng, cả hai đều đọc từ đây.
+    private val details = mapOf(
+        "metric-v1" to ExplorerProjectDetail(
+            slug = "metric-v1", name = "Metric V1", verdict = "WATCH", status = "ok",
+            summary = "Metric is a propAMM-style DEX for tokenized stocks and RWAs that opened publicly on Ethereum, BNB Chain and Robinhood Chain in October 2026.",
+            why = "chưa có pool trên DefiLlama yields",
+        ),
+        "nullmask" to ExplorerProjectDetail(
+            slug = "nullmask", name = "Nullmask", verdict = "ENTRY", status = "ok",
+            summary = "Nullmask is a privacy layer for cross-chain transfers, three weeks old with $223k TVL and steady deposits.",
+            why = "tăng đều, chưa có dấu hiệu xấu",
+        ),
+        "goo-exchange-clmm" to ExplorerProjectDetail(
+            slug = "goo-exchange-clmm", name = "Goo Exchange CLMM", verdict = "AVOID", status = "ok",
+            summary = "Goo Exchange CLMM is a concentrated-liquidity fork that launched five days ago; audits are absent and the team is anonymous.",
+            why = "không có audit, team ẩn danh",
+        ),
+    )
 
     private val projects = ProjectsPayload(
         count = 8,
@@ -232,14 +253,14 @@ class UiRenderTest {
         val bmp = shoot("projects-410", 410) {
             ProjectsPane(
                 payload = projects,
-                details = emptyMap(),
+                details = details,
                 filter = ProjectFilter.ALL,
             )
         }
-        // 410dp: (390 − 10 gap) / 180 = 2,1 → 2 cột. Trước bản sửa là 1 cột, tệ hơn
-        // cả `GridCells.Fixed(2)` cũ — assert này tồn tại để lỗi đó không tái diễn.
+        // 410dp: (390 − 10) / 350 = 1,08 → 1 cột thẻ 390dp. Thẻ rộng vì design đã
+        // duyệt cần chỗ cho summary 2 dòng, không phải bảng số khô.
         val cols = countCardColumns(bmp, 0.10)
-        assertEquals("màn ngoài 410dp phải 2 cột, đếm được $cols", 2, cols)
+        assertEquals("màn ngoài 410dp phải 1 cột, đếm được $cols", 1, cols)
     }
 
     /**
@@ -254,13 +275,14 @@ class UiRenderTest {
         val bmp = shoot("projects-789", 789) {
             ProjectsPane(
                 payload = projects,
-                details = emptyMap(),
+                details = details,
                 filter = ProjectFilter.ALL,
             )
         }
-        // 789dp: (769 − 30 gap) / 180 = 4,1 → 4 cột, mỗi thẻ 184,75dp.
+        // 789dp: (769 − 10) / 350 = 2,17 → 2 cột, mỗi thẻ 379,5dp — đúng design
+        // đã duyệt (`project-ui-c-final.html` dựng 2 cột thẻ ~400px).
         val cols = countCardColumns(bmp, 0.10)
-        assertEquals("pane 789dp phải 4 cột, đếm được $cols", 4, cols)
+        assertEquals("pane 789dp phải 2 cột, đếm được $cols", 2, cols)
     }
 
     /** SPEND ở 853dp — chỗ `chunked(4)` cứng từng làm ô 208dp cho nội dung 120dp. */
