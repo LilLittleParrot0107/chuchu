@@ -33,3 +33,7 @@ zig-out/
 # ở release/nightly, không ở đây.
 /apk/
 /app-release.apk
+
+# Python
+__pycache__/
+*.pyc
