@@ -1,6 +1,7 @@
 package com.jossephus.chuchu.ui.screens.Queue
 
 import androidx.compose.ui.text.font.FontWeight
+import com.jossephus.chuchu.ui.layout.windowSizeOf
 import androidx.compose.runtime.snapshotFlow
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuButton
@@ -289,7 +290,8 @@ fun QueueScreen(
         // Màn rộng (máy gập mở, ≥ 600dp — cùng ngưỡng KohiNavShell/Dbtop/composer):
         // dải agent trong chat xoay dọc trái. Chốt ở tầng BoxWithConstraints vì sâu
         // trong Column là ColumnScope che mất maxWidth.
-        val wide = maxWidth >= 600.dp
+        // 26/10: một nguồn ngưỡng duy nhất (xem ui/layout/WindowSize.kt).
+        val wide = windowSizeOf(maxWidth).isAtLeastMedium
         // Roster cu (cao toi 35% man) da thay bang dai chip luon cao 36dp, khong
         // con tranh cho voi ban phim — hang so dpmax cu bo theo.
         // Scrim status bar = surface: khop voi command band ngay duoi, het

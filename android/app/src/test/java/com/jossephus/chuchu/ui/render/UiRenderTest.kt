@@ -21,7 +21,10 @@ import com.jossephus.chuchu.data.model.dbtop.DappDetail
 import com.jossephus.chuchu.data.model.dbtop.DappRow
 import com.jossephus.chuchu.data.model.dbtop.DbtopState
 import com.jossephus.chuchu.data.model.dbtop.TokenPosition
+import com.jossephus.chuchu.data.model.dbtop.SpendingState
 import com.jossephus.chuchu.data.model.dbtop.WalletToken
+import com.jossephus.chuchu.ui.components.chart.CashflowEngine
+import com.jossephus.chuchu.ui.screens.Dbtop.SpendingView
 import com.jossephus.chuchu.data.model.explorer.ProjectEntry
 import com.jossephus.chuchu.data.model.explorer.ProjectsPayload
 import com.jossephus.chuchu.ui.screens.Dbtop.ProjectFilter
@@ -105,6 +108,25 @@ class UiRenderTest {
         ),
     )
 
+    // buildSpendOverview() cần `month` + `byMonth` mới dựng được lưới; thiếu hai
+    // field đó thì SpendingView trả về "NO SPENDING DATA" dù byDay có số.
+    private val spend = SpendingState(
+        month = "2026-10",
+        monthUsd = 733.0,
+        totalUsd = 5_840.0,
+        count = 42,
+        byMonth = mapOf(
+            "2026-01" to 820.0, "2026-02" to 1_100.0, "2026-03" to 940.0,
+            "2026-04" to 1_300.0, "2026-05" to 760.0, "2026-06" to 1_020.0,
+            "2026-07" to 1_210.0, "2026-08" to 880.0, "2026-09" to 1_140.0,
+            "2026-10" to 733.0,
+        ),
+        byDay = mapOf(
+            "2026-10-01" to 120.0, "2026-10-02" to 88.0, "2026-10-03" to 240.0,
+            "2026-10-04" to 60.0, "2026-10-05" to 130.0, "2026-10-06" to 95.0,
+        ),
+    )
+
     // ─────────────────────────── helper ───────────────────────────
 
     /**
@@ -166,6 +188,23 @@ class UiRenderTest {
                 payload = projects,
                 details = emptyMap(),
                 filter = ProjectFilter.ALL,
+            )
+        }
+    }
+
+    /** SPEND ở 853dp — chỗ `chunked(4)` cứng từng làm ô 208dp cho nội dung 120dp. */
+    @Test
+    fun spendExpanded() {
+        shoot("spend-853", 853) {
+            SpendingView(
+                spending = spend,
+                flow = null,
+                currentPerDay = 58.63,
+                kpis = CashflowEngine.computeKpis(
+                    cap = 69_394.0, currentPerDay = 58.63, grossApr = 29.3,
+                    avgDailySpend = 12.0, points = emptyList(),
+                ),
+                ratePoints = emptyList(),
             )
         }
     }

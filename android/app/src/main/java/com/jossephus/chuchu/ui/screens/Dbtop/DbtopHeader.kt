@@ -3,6 +3,7 @@ package com.jossephus.chuchu.ui.screens.Dbtop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -76,6 +77,12 @@ internal fun DbtopTopBar(
     }
 }
 
+/**
+ * Từ bề rộng này thì bốn KPI xếp MỘT hàng. 700dp: mỗi ô 175dp, đủ cho nhãn
+ * "NET RUN-RATE APR" (17 ký tự ≈ 122dp) và số bên dưới.
+ */
+private const val KPI_FOUR_UP_MIN_DP = 700f
+
 @Composable
 internal fun DashboardSummary(
     netWorth: Double,
@@ -100,61 +107,88 @@ internal fun DashboardSummary(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MetricCell(
-                    label = "NET WORTH",
-                    value = if (loaded) formatMoney(netWorth, moneyDisplay, vndRate) else "—",
-                    color = colors.accent,
-                    // Tap = xoay vong USD -> VND -> AN (user chot 27/8) —
-                    // ap cho ca Overview + tab Spending.
-                    modifier = Modifier.clickable(onClick = onCycleMoney),
-                )
-                MetricCell(
-                    label = "YIELD / DAY",
-                    value = perDay?.let { (if (it >= 0 && moneyDisplay != MoneyDisplay.HIDDEN) "+" else "") + formatMoney(it, moneyDisplay, vndRate) } ?: "—",
-                    // âm phải đỏ; trước đây mọi perDay non-null đều xanh.
-                    color = when {
-                        perDay == null -> colors.textMuted
-                        perDay < 0 -> colors.error
-                        else -> colors.success
-                    },
-                    alignEnd = true,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
-            )
-            // 26/9 (user chot lai): bang chi giu 4 gia tri — NET WORTH · YIELD/DAY
-            // roi NET RUN-RATE APR · GROSS APR; DAILY NET CASHFLOW + BURN RATIO bo.
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
+            // 26/10 (user: "chưa tối ưu cho foldable"): ở màn trong (853dp) hai hàng
+            // × hai cột để mỗi ô rộng 416dp cho một số 9 ký tự. Bốn cột trên MỘT
+            // hàng khi đủ chỗ — cùng 4 số, nửa chiều cao, mắt đọc một đường ngang.
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val fourUp = maxWidth >= KPI_FOUR_UP_MIN_DP.dp
                 val netApr = if (loaded) kpis.netRunRateApr else null
-                MetricCell(
-                    label = "NET RUN-RATE APR",
-                    value = netApr?.let { String.format(Locale.US, "%s%.1f%%", if (it >= 0) "+" else "", it) } ?: "--",
-                    color = when {
-                        netApr == null -> colors.textMuted
-                        netApr >= 0 -> colors.success
-                        else -> colors.error
+                val cells = listOf<@Composable (Modifier) -> Unit>(
+                    { m ->
+                        MetricCell(
+                            label = "NET WORTH",
+                            value = if (loaded) formatMoney(netWorth, moneyDisplay, vndRate) else "—",
+                            color = colors.accent,
+                            modifier = m.clickable(onClick = onCycleMoney),
+                        )
                     },
-                    modifier = Modifier.weight(1f),
+                    { m ->
+                        MetricCell(
+                            label = "YIELD / DAY",
+                            value = perDay?.let { (if (it >= 0 && moneyDisplay != MoneyDisplay.HIDDEN) "+" else "") + formatMoney(it, moneyDisplay, vndRate) } ?: "—",
+                            color = when {
+                                perDay == null -> colors.textMuted
+                                perDay < 0 -> colors.error
+                                else -> colors.success
+                            },
+                            alignEnd = !fourUp,
+                            modifier = m,
+                        )
+                    },
+                    { m ->
+                        MetricCell(
+                            label = "NET RUN-RATE APR",
+                            value = netApr?.let { String.format(Locale.US, "%s%.1f%%", if (it >= 0) "+" else "", it) } ?: "--",
+                            color = when {
+                                netApr == null -> colors.textMuted
+                                netApr >= 0 -> colors.success
+                                else -> colors.error
+                            },
+                            modifier = m,
+                        )
+                    },
+                    { m ->
+                        MetricCell(
+                            label = "GROSS APR",
+                            value = if (loaded) kpis.grossApr?.let { String.format(Locale.US, "%.1f%%", it) } ?: "--" else "--",
+                            color = colors.accent,
+                            alignEnd = !fourUp,
+                            modifier = m,
+                        )
+                    },
                 )
-                MetricCell(
-                    label = "GROSS APR",
-                    value = if (loaded) kpis.grossApr?.let { String.format(Locale.US, "%.1f%%", it) } ?: "--" else "--",
-                    color = colors.accent,
-                    alignEnd = true,
-                    modifier = Modifier.weight(1f),
-                )
+                if (fourUp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        cells.forEach { cell -> cell(Modifier.weight(1f)) }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            cells[0](Modifier)
+                            cells[1](Modifier)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            cells[2](Modifier.weight(1f))
+                            cells[3](Modifier.weight(1f))
+                        }
+                    }
+                }
             }
         }
     }

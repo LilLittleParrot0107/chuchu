@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -72,6 +73,12 @@ import java.util.TimeZone
  * ẩn mặc định — toàn bộ nằm ở [collapseAssistantTurns]. Tin mới nhất ở dưới cùng; về sau
  * khi có tin mới và đang ở đáy thì tự trôi theo.
  */
+/**
+ * Bề rộng tối đa của vùng đọc trong chat. 547dp ≈ 76 ký tự monospace ở 13sp —
+ * trên 80 ký tự thì mắt phải quét ngang quá xa khi xuống dòng.
+ */
+internal const val CHAT_READ_MAX_DP = 547f
+
 @Composable
 internal fun QueueChatView(
     chat: ChatUiState,
@@ -173,10 +180,26 @@ internal fun QueueChatView(
                 else "no messages yet"
             )
             else -> SelectionContainer {
+              BoxWithConstraints(Modifier.fillMaxSize()) {
+                // 26/10 (user: "chưa tối ưu cho foldable"): không có giới hạn bề rộng
+                // đọc, nên ở màn trong (853dp, sau rail còn 705dp) một đoạn văn trải
+                // hết ≈98 ký tự/dòng — quá xa khoảng đọc thoải mái 60–80. Đặt trần
+                // 76 ký tự (~547dp ở 7.2dp/ký tự) và CĂN GIỮA khung đó: phần dư chia
+                // đều hai bên, mắt không phải quét ngang.
+                val readMax = CHAT_READ_MAX_DP.dp
+                val readPad = with(androidx.compose.ui.platform.LocalDensity.current) {
+                    val extra = (maxWidth - readMax).coerceAtLeast(0.dp)
+                    (extra / 2).coerceAtLeast(0.dp)
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        start = 10.dp + readPad,
+                        end = 10.dp + readPad,
+                        top = 10.dp,
+                        bottom = 10.dp,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                 item(key = "older") {
@@ -229,6 +252,8 @@ internal fun QueueChatView(
                     )
                 }
                 }
+              }
+
             }
         }
     }

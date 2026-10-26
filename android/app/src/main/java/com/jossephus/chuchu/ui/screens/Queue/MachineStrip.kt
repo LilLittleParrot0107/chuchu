@@ -290,7 +290,10 @@ private fun MachineTabPage(
     // Số quota chỉ làm mới khi CÓ AI NHÌN: tốn 5s + 380MB cho một tiến trình
     // claude (user chốt 3/9). Tín hiệu nằm ở MachineStrip (kể cả lúc chưa có số).
     BoxWithConstraints(modifier.fillMaxSize().background(colors.background)) {
-        val wide = maxWidth >= 600.dp
+        // 26/10: ngưỡng RIÊNG, không dùng chung với màn khác. Layout hai cột
+        // USAGE|MACHINE chỉ có nghĩa khi mỗi bên đủ 240dp — dưới đó hai cột chật
+        // hơn một cột. 2×240 + 10 gap = 490dp, không phải 600.
+        val wide = maxWidth >= 490.dp
         Column(Modifier.fillMaxSize()) {
             GlanceRow(glance = glance, cells = cells, topHairline = false)
             if (wide) {

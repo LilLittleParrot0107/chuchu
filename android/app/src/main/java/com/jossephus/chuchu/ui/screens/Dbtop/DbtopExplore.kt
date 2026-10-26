@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -349,6 +350,13 @@ private fun ProjectFilterBar(
  */
 internal const val MIN_CARD_WIDTH_DP = 200f
 
+/**
+ * Từ bề rộng này thì WATCH tách hai cột (token | gainer). 720dp: mỗi cột còn
+ * 360dp, đủ cho dòng token có giá + % + số đang giữ. Dưới ngưỡng đó thì một cột
+ * dễ đọc hơn hai cột chật.
+ */
+internal const val WATCH_TWO_COL_MIN_DP = 720f
+
 internal const val CARD_MIN_HEIGHT_DP = 234f
 
 /**
@@ -522,75 +530,120 @@ internal fun WatchlistMergedPane(
     val gains = explorer?.gain ?: emptyList()
     val imgs = explorer?.imgs ?: emptyMap()
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 8.dp),
-    ) {
-        items(items, key = { "tok:" + it.symbol }) { token ->
-            WatchlistTokenRow(
-                token = token,
-                img = imgs[token.symbol],
-                // 6/10 (user: "riêng btc thì bỏ dòng hold bao nhiêu"): BTC ẩn số đang giữ.
-                hold = if (token.symbol.equals("BTC", ignoreCase = true)) {
-                    null
-                } else if (token.totalUsd > 0.0) {
-                    formatMoney(token.totalUsd, moneyDisplay, vndRate, compact = true)
-                } else {
-                    "—"
-                },
-                compact = compact,
-                // Bubble gộp: chữ "hold" không cần nói, số to bên cạnh đã là giá
-                // trị giữ. Dashboard giữ nguyên (ở đó có cả giá và số đang giữ).
-                bareHold = merged,
-                showDivider = !merged,
+    // 26/10 (user: "dashboard chưa tối ưu cho foldable"): ở màn trong (853dp) một
+    // cột danh sách token trải hết 833dp cho 3 con số, còn gainers nằm dưới phải
+    // cuộn mới thấy. Hai cột khi đủ chỗ: token trái, gainer phải.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val twoCol = maxWidth >= WATCH_TWO_COL_MIN_DP.dp && !merged && !compact
+    if (twoCol) {
+        Row(Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 8.dp),
+            ) {
+                items(items, key = { "tok:" + it.symbol }) { token ->
+                    WatchlistTokenRow(
+                        token = token,
+                        img = imgs[token.symbol],
+                        hold = if (token.symbol.equals("BTC", ignoreCase = true)) null
+                        else if (token.totalUsd > 0.0) formatMoney(token.totalUsd, moneyDisplay, vndRate, compact = true)
+                        else "—",
+                        compact = compact,
+                        bareHold = merged,
+                        showDivider = !merged,
+                    )
+                }
+                if (items.isEmpty()) item(key = "empty-tok") { EmptyPane("NO TOKENS IN WATCHLIST") }
+            }
+            Box(
+                Modifier
+                    .fillMaxHeight()
+                    .width(1.dp)
+                    .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
             )
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 8.dp),
+            ) {
+                item(key = "gain-head-2") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ChuText("GAINERS", style = type.labelSmall, color = colors.textMuted)
+                    }
+                }
+                items(gains, key = { "gain:" + (it.asset ?: it.sym) }) { g ->
+                    GainRow(gain = g, onClick = { gainSheet = g }, compact = compact, showDivider = true)
+                }
+                if (gains.isEmpty()) {
+                    item(key = "gain-empty") {
+                        EmptyPane(if (explorer == null) "NO EXPLORER DATA (SCAN PENDING)" else "NO GAINER DATA · CHECK PIPELINE")
+                    }
+                }
+            }
         }
-        if (items.isEmpty()) {
-            item(key = "empty-tok") { EmptyPane("NO TOKENS IN WATCHLIST") }
-        }
-        if (!merged) {
-            item(key = "gain-head") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, top = if (compact) 6.dp else 10.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    ChuText("GAINERS", style = type.labelSmall, color = colors.textMuted)
+    } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 8.dp),
+        ) {
+            items(items, key = { "tok:" + it.symbol }) { token ->
+                WatchlistTokenRow(
+                    token = token,
+                    img = imgs[token.symbol],
+                    hold = if (token.symbol.equals("BTC", ignoreCase = true)) null
+                    else if (token.totalUsd > 0.0) formatMoney(token.totalUsd, moneyDisplay, vndRate, compact = true)
+                    else "—",
+                    compact = compact,
+                    bareHold = merged,
+                    showDivider = !merged,
+                )
+            }
+            if (items.isEmpty()) {
+                item(key = "empty-tok") { EmptyPane("NO TOKENS IN WATCHLIST") }
+            }
+            if (!merged) {
+                item(key = "gain-head") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 10.dp, top = if (compact) 6.dp else 10.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ChuText("GAINERS", style = type.labelSmall, color = colors.textMuted)
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(1.dp)
+                                .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
+                        )
+                    }
+                }
+            } else if (gains.isNotEmpty() && items.isNotEmpty()) {
+                item(key = "gain-sep") {
                     Box(
                         Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
                             .height(1.dp)
                             .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
                     )
                 }
             }
-        } else if (gains.isNotEmpty() && items.isNotEmpty()) {
-            // PA C: đúng MỘT vạch giữa hai vùng, làm mốc khi cuộn. Không nhãn chữ.
-            item(key = "gain-sep") {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 7.dp)
-                        .height(1.dp)
-                        .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
-                )
+            items(gains, key = { "gain:" + (it.asset ?: it.sym) }) { g ->
+                GainRow(gain = g, onClick = { gainSheet = g }, compact = compact, showDivider = !merged)
+            }
+            if (gains.isEmpty()) {
+                item(key = "empty-gain") {
+                    EmptyPane(if (explorer == null) "NO EXPLORER DATA (SCAN PENDING)" else "NO GAINER DATA · CHECK PIPELINE")
+                }
             }
         }
-        items(gains, key = { "gain:" + (it.asset ?: it.sym) }) { g ->
-            GainRow(
-                gain = g,
-                onClick = { gainSheet = g },
-                compact = compact,
-                showDivider = !merged,
-            )
-        }
-        if (gains.isEmpty()) {
-            item(key = "empty-gain") {
-                EmptyPane(if (explorer == null) "NO EXPLORER DATA (SCAN PENDING)" else "NO GAINER DATA · CHECK PIPELINE")
-            }
-        }
+    }
     }
 
     gainSheet?.let { g ->

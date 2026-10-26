@@ -3,6 +3,8 @@ package com.jossephus.chuchu.ui.screens.Dbtop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import com.jossephus.chuchu.ui.layout.gridColumns
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
@@ -234,6 +236,13 @@ internal fun NetRateSection(
  * 4 ô/dòng — ô ngày dùng số rút gọn; chart NET RATE rời đầu tab, xuống dưới lưới năm, ngay trên
  * phân vùng FLOW.
  */
+/**
+ * Bề rộng tối thiểu một ô lưới SPEND. Ô chứa nhãn ngày/tháng + số tiền rút gọn;
+ * 120dp là chỗ đủ cho "$1,234" cộng nhãn mà không phải cắt.
+ * 410dp → 3 cột · 853dp → 6 cột.
+ */
+private const val SPEND_CELL_MIN_W_DP = 120f
+
 @Composable
 internal fun SpendingView(
     spending: SpendingState?,
@@ -259,8 +268,6 @@ internal fun SpendingView(
         DashboardEmpty("NO SPENDING DATA (SCAN PENDING)")
         return
     }
-    val monthRows = overview.months.chunked(4)
-    val dayRows = overview.days.chunked(4)
     val flowMonth = overview.currentFlow
     val flowDays = overview.flowDays
     val year = overview.year
@@ -286,6 +293,16 @@ internal fun SpendingView(
             onDismiss = { openDay = null },
         )
     }
+
+    // 26/10 (user: "sao có 4 cột ở mọi bề rộng"): trước đây `chunked(4)` cứng. Ở
+    // màn trong foldable (853dp) 4 cột cho ô 208dp trong khi nội dung cần ~120dp —
+    // lãng phí 47% chiều ngang và các số nằm cách xa nhau. Số cột giờ tính từ bề
+    // rộng PANE (`BoxWithConstraints`, không phải screenWidthDp — cái đó trả bề
+    // rộng cửa sổ, sai khi pane nằm trong layout chia đôi).
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val spendCols = gridColumns(maxWidth - 20.dp, SPEND_CELL_MIN_W_DP.dp)
+    val monthRows = overview.months.chunked(spendCols)
+    val dayRows = overview.days.chunked(spendCols)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -358,7 +375,7 @@ internal fun SpendingView(
                     }
                     // 4 ô/dòng (user chốt 27/9): dòng cuối lẻ thì để trống giữ cột thẳng,
                     // không kéo giãn ô.
-                    repeat(4 - rowDays.size) { Spacer(Modifier.weight(1f)) }
+                    repeat(spendCols - rowDays.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -384,7 +401,7 @@ internal fun SpendingView(
                             flowPositive = (fnet ?: 0.0) >= 0,
                         )
                     }
-                    repeat(4 - rowMonths.size) { Spacer(Modifier.weight(1f)) }
+                    repeat(spendCols - rowMonths.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -440,6 +457,8 @@ internal fun SpendingView(
             }
         }
     }
+    }
+
 }
 
 /**

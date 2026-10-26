@@ -1,6 +1,7 @@
 package com.jossephus.chuchu.ui.components
 
 import androidx.compose.foundation.Canvas
+import com.jossephus.chuchu.ui.layout.windowSizeOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -258,7 +259,8 @@ fun KohiNavShell(
             selectedRoute?.startsWith("session-queue") == true
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val wide = maxWidth >= 600.dp
+        // 26/10: một nguồn ngưỡng duy nhất (xem ui/layout/WindowSize.kt).
+        val wide = windowSizeOf(maxWidth).isAtLeastMedium
         // Một cờ "fullscreen" duy nhất: terminal/session-queue toàn màn; riêng màn rộng,
         // mở chat ẩn rail (hideRail 28/9). content() chỉ MỘT call-site bên dưới — lật cờ
         // chỉ ẩn/hiện rail + bar, không đổi cấu trúc cây, nên NavHost KHÔNG remount

@@ -3,6 +3,7 @@ package com.jossephus.chuchu.ui.screens.Dbtop
 import android.app.Application
 import com.jossephus.chuchu.ui.components.KohiBackHandler
 import androidx.compose.foundation.background
+import com.jossephus.chuchu.ui.layout.windowSizeOf
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -180,7 +181,8 @@ fun DbtopScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        val wide = maxWidth >= 600.dp
+        // 26/10: một nguồn ngưỡng duy nhất (xem ui/layout/WindowSize.kt).
+        val wide = windowSizeOf(maxWidth).isAtLeastMedium
         // 26/10 (user: "app chưa tối ưu cho foldable"): KHÔNG biết ngưỡng 600dp có
         // đúng với máy thật hay không. `bubble-first-frame` chỉ ghi px (1584x2011)
         // mà không ghi dp/density, nên không quy đổi được. Trước khi thiết kế lại

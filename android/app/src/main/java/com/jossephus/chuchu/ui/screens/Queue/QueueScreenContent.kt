@@ -1,6 +1,7 @@
 package com.jossephus.chuchu.ui.screens.Queue
 
 import androidx.compose.foundation.background
+import com.jossephus.chuchu.ui.layout.windowSizeOf
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -332,7 +333,8 @@ internal fun QueueComposer(
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
     // Màn CHAT bỏ "@agent": placeholder "Reply to <phiên>…" đã nói rõ người nhận,
     // tránh lặp "@OC | Đọc r… › Reply to OC | Đọc repo…".
-    val wide = maxWidth >= 600.dp
+    // 26/10: một nguồn ngưỡng duy nhất (xem ui/layout/WindowSize.kt).
+        val wide = windowSizeOf(maxWidth).isAtLeastMedium
     Row(
         modifier = Modifier
             .fillMaxWidth()
