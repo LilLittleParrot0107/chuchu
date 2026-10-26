@@ -405,25 +405,25 @@ class UiRenderTest {
     }
 
     /**
-     * PROJECTS ở bề rộng PANE THẬT của màn trong.
+     * PROJECTS ở bề rộng PANE THẬT của máy — đo bằng `dbtop-size`, không suy từ PPI.
      *
-     * 853dp là màn hình, nhưng `KohiNavShell` chèn rail 64dp khi ≥600dp nên pane
-     * của dashboard chỉ còn **789dp**. Bản trước render ở 853dp nên ảnh "bằng
-     * chứng" cho một bố cục không tồn tại trên máy.
+     * Vivo X Fold 5 mở ra: `w=612dp wide=true dpi=520 density=3.25`. Android chọn
+     * density bucket 520 cho panel này, nên cùng một màn hình cho **612dp**, không
+     * phải 853dp như tính từ 413ppi. Đây là lý do ba vòng trước preview luôn đẹp
+     * mà máy thật thì thẻ vẫn một cột.
      */
     @Test
     fun projectsExpanded() {
-        val bmp = shoot("projects-789", 789) {
+        val bmp = shoot("projects-612", 612) {
             ProjectsPane(
                 payload = projects,
                 details = details,
                 filter = ProjectFilter.ALL,
             )
         }
-        // 789dp: (769 − 10) / 350 = 2,17 → 2 cột, mỗi thẻ 379,5dp — đúng design
-        // đã duyệt (`project-ui-c-final.html` dựng 2 cột thẻ ~400px).
+        // 612dp: (592 − 10) / 290 = 2,0 → 2 cột, mỗi thẻ 291dp.
         val cols = countCardColumns(bmp, 0.10)
-        assertEquals("pane 789dp phải 2 cột, đếm được $cols", 2, cols)
+        assertEquals("pane 612dp phải 2 cột, đếm được $cols", 2, cols)
     }
 
     /** PROJECTS trong KHUNG APP THẬT ở màn ngoài 410dp. */
@@ -457,6 +457,16 @@ class UiRenderTest {
         shootApp("app-watch-853", 853, DbtopGroup.WATCH) {
             WatchlistMergedPane(items = state.buildWatchlist(), explorer = explorer)
         }
+    }
+
+    /** PROJECTS ở pane emulator (420dpi) — cùng bố cục 2 cột, thẻ rộng hơn. */
+    @Test
+    fun projectsEmulator() {
+        val bmp = shoot("projects-746", 746) {
+            ProjectsPane(payload = projects, details = details, filter = ProjectFilter.ALL)
+        }
+        val cols = countCardColumns(bmp, 0.10)
+        assertEquals("pane 746dp phải 2 cột, đếm được $cols", 2, cols)
     }
 
     /** SPEND ở 853dp — chỗ `chunked(4)` cứng từng làm ô 208dp cho nội dung 120dp. */

@@ -22,7 +22,7 @@ class ProjectCardHeightTest {
     fun `so cot theo be rong that`() {
         // Ngưỡng 350dp lấy từ design đã duyệt, không phải từ cảm giác.
         assertEquals(1, gridColumns(410.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
-        assertEquals(2, gridColumns(789.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
+        assertEquals(2, gridColumns(612.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
         // Màn rất hẹp vẫn phải có ít nhất 1 cột, không ra 0.
         assertEquals(1, gridColumns(120.dp, MIN_CARD_WIDTH_DP.dp))
         // Trần 12 cột để lưới không vỡ trên màn siêu rộng.
@@ -31,8 +31,13 @@ class ProjectCardHeightTest {
 
     @Test
     fun `man trong foldable ra 2 cot`() {
-        // 789dp là PANE của màn trong: 853dp trừ rail 64dp của KohiNavShell.
-        assertEquals(2, gridColumns(789.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
+        // PANE thật trên Vivo X Fold 5, đo bằng `dbtop-size`:
+        //   w=612dp wide=true dpi=520 density=3.25
+        // Không phải 789dp như suy từ PPI — Android chọn density bucket 520 cho
+        // panel này, nên cùng một màn hình cho dp nhỏ hơn nhiều.
+        assertEquals(2, gridColumns(612.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
+        // Emulator (420dpi) cho pane rộng hơn — vẫn phải 2 cột, cùng một bố cục.
+        assertEquals(2, gridColumns(746.dp - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp))
     }
 
     @Test

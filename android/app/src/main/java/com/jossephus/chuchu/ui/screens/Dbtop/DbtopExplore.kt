@@ -329,23 +329,27 @@ private fun ProjectFilterBar(
  * cùng một con số, tính một lần từ chiều rộng cột.
  */
 /**
- * Bề rộng tối thiểu của một thẻ.
+ * Bề rộng tối thiểu của một thẻ — **290dp, đo từ MÁY THẬT**.
  *
- * **350dp — lấy từ design người dùng đã duyệt**, không phải từ cảm giác của mình.
- * `preview/project-ui-c-final.html` (bản "C · FINAL" được chốt) dựng device
- * 820px với `grid-template-columns: 1fr 1fr` ⇒ thẻ **~400px rộng**, và thẻ rộng
- * đến thế là CÓ LÝ DO: nó chứa logo + tên + `chain · category` + tag WATCH/ENTRY +
- * bốn số + **summary 2 dòng** + tag AGENT. Ép thẻ xuống 184dp thì summary bị cắt
- * còn một mẩu, tag mất chỗ, và thẻ trông như bảng số khô khan — đúng cái "gu thẩm
- * mĩ tệ" mà người dùng phản ánh.
+ * Lịch sử con số này là lịch sử của việc đoán:
+ *   • 200dp → `(410−20)/200 = 1.95` → **1 cột** ở màn ngoài, tệ hơn `Fixed(2)` cũ.
+ *   • 190dp → 2 cột ở màn ngoài nhưng **3 cột** ở pane 746dp.
+ *   • 350dp → đẹp trên emulator (pane 746dp, 2 cột thẻ 358dp) nhưng **1 cột trên
+ *     máy thật**, vì máy thật có `dpi=520` chứ không phải 420.
  *
- * Hai màn của máy, tính theo PANE (đã trừ rail 64dp của `KohiNavShell`):
- *   • 410dp (màn ngoài, không rail): (390 − 10) / 350 = 1,08 → **1 cột** thẻ 390dp
- *   • 789dp (màn trong, có rail):  (769 − 10) / 350 = 2,17 → **2 cột** thẻ 379,5dp
+ * Số đo từ `dbtop-size` trên Vivo X Fold 5 (mở ra):
+ *   `w=612dp h=763dp wide=true dpi=520 density=3.25`
+ * Pane là **612dp**, không phải 746dp. Ở đó:
+ *   • 1 cột → thẻ 592dp: đúng cái ảnh người dùng gửi, thẻ rộng gần gấp đôi nội
+ *     dung cần, summary một dòng ngắn nằm trơ giữa khung.
+ *   • 2 cột → thẻ **291dp**: vừa cho tên + chain·category + tag + ba số + summary
+ *     2 dòng. Đây là bố cục đúng.
  *
- * Cả hai đều cho thẻ ≥ 350dp, tức đủ chỗ cho nội dung design duyệt yêu cầu.
+ * Vì vậy 290dp: dưới 291 một chút để 2 cột chắc chắn lọt. Màn ngoài (410dp) vẫn
+ * 1 cột thẻ 390dp, và emulator 746dp cũng ra 2 cột thẻ 358dp — cùng một bố cục
+ * ở cả ba bề rộng.
  */
-internal const val MIN_CARD_WIDTH_DP = 350f
+internal const val MIN_CARD_WIDTH_DP = 290f
 
 /**
  * Từ bề rộng này thì WATCH tách hai cột (token | gainer). 720dp: mỗi cột còn
