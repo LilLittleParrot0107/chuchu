@@ -78,10 +78,14 @@ internal fun DbtopTopBar(
 }
 
 /**
- * Từ bề rộng này thì bốn KPI xếp MỘT hàng. 700dp: mỗi ô 175dp, đủ cho nhãn
- * "NET RUN-RATE APR" (17 ký tự ≈ 122dp) và số bên dưới.
+ * Từ bề rộng này thì bốn KPI xếp MỘT hàng.
+ *
+ * Nhãn dài nhất "NET RUN-RATE APR" = 17 ký tự × 7,8dp ≈ 133dp. Cộng phần bao của
+ * card (padding 10×2) + Column (12×2) + 3 gap 10dp = 44 + 30 = 74dp, nên cần
+ * `4×133 + 74 = 606dp`; làm tròn lên **660dp** cho thoáng. (Bản trước ghi 700dp
+ * với lý do "mỗi ô 175dp" — sai, vì chưa trừ 74dp phần bao.)
  */
-private const val KPI_FOUR_UP_MIN_DP = 700f
+private const val KPI_FOUR_UP_MIN_DP = 660f
 
 @Composable
 internal fun DashboardSummary(

@@ -74,10 +74,14 @@ import java.util.TimeZone
  * khi có tin mới và đang ở đáy thì tự trôi theo.
  */
 /**
- * Bề rộng tối đa của vùng đọc trong chat. 547dp ≈ 76 ký tự monospace ở 13sp —
- * trên 80 ký tự thì mắt phải quét ngang quá xa khi xuống dòng.
+ * Bề rộng tối đa của vùng đọc trong chat.
+ *
+ * JetBrains Mono ở 13sp có advance ≈ 0,6em = **7,8dp/ký tự**, nên 76 ký tự là
+ * 76 × 7,8 ≈ **593dp**. Bản trước ghi 547dp với giả định 7,2dp/ký tự — con số đó
+ * ứng với 12sp, không phải 13sp, nên thực tế chỉ được 70 ký tự.
+ * Chọn 76 ký tự vì 80 là ngưỡng trên của khoảng đọc thoải mái.
  */
-internal const val CHAT_READ_MAX_DP = 547f
+internal const val CHAT_READ_MAX_DP = 593f
 
 @Composable
 internal fun QueueChatView(
@@ -187,10 +191,8 @@ internal fun QueueChatView(
                 // 76 ký tự (~547dp ở 7.2dp/ký tự) và CĂN GIỮA khung đó: phần dư chia
                 // đều hai bên, mắt không phải quét ngang.
                 val readMax = CHAT_READ_MAX_DP.dp
-                val readPad = with(androidx.compose.ui.platform.LocalDensity.current) {
-                    val extra = (maxWidth - readMax).coerceAtLeast(0.dp)
-                    (extra / 2).coerceAtLeast(0.dp)
-                }
+                // Dp trừ Dp không cần density; `coerceAtLeast` một lần là đủ.
+                val readPad = ((maxWidth - readMax).coerceAtLeast(0.dp)) / 2
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),

@@ -119,16 +119,20 @@ internal fun ProjectsPane(
     // trả bề rộng cửa sổ hệ thống, nên trong test render ở 853dp nó vẫn đọc 411dp
     // và cho ra 1 cột. `BoxWithConstraints` đo đúng khung được cấp.
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val paneW = maxWidth
-    val cols = gridColumns(paneW - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp)
-    val colW = (paneW - 20.dp - 10.dp * (cols - 1)) / cols
+    // `maxWidth` ở đây là bề rộng PANE (đã trừ rail của shell) — đúng thứ cần.
+    val cols = gridColumns(maxWidth - 20.dp, MIN_CARD_WIDTH_DP.dp, gap = 10.dp)
     // max(tỉ lệ, sàn): màn hẹp thì sàn cứu nội dung khỏi bị cắt; màn rộng thì tỉ lệ
     // cho thẻ thoáng hơn. Không có sàn thì màn 360dp (212dp) cắt mất footer.
-    // 26/10: chiều cao = ĐÚNG nội dung cần, không theo tỉ lệ. Tỉ lệ 0.72 ở 4 cột
-    // cho 278dp trong khi nội dung cần 234dp — dư 44dp đáy trông như thẻ rỗng.
-    // Thẻ đều nhau vì mọi thẻ dùng cùng một con số, và con số đó là tổng đo từ
-    // typography thật (xem CARD_MIN_HEIGHT_DP).
-    val cardHeight = CARD_MIN_HEIGHT_DP.dp
+    // KHÔNG đặt chiều cao nào cả — thẻ tự đo theo nội dung.
+    //
+    // Đo từ ảnh render ở pane 789dp: hằng số 234dp để lại **~29dp rỗng ở đáy mọi
+    // thẻ**. Hai lý do: (a) 6 khối chỉ có 5 khoảng `spacedBy(8)` = 40dp chứ không
+    // phải 48; (b) `heightIn(min = 2 dòng)` của tên chỉ dùng 1 dòng khi tên ngắn.
+    // `heightIn(min=234)` cũng không cứu được vì nội dung thật chỉ ~205dp.
+    //
+    // Thẻ vẫn ĐỀU trong một hàng: LazyVerticalGrid cho mọi ô cùng hàng cao bằng ô
+    // cao nhất hàng. Giữa các hàng thì khác nhau — đúng như mong muốn, vì thẻ có
+    // tên 2 dòng cần chỗ hơn thẻ tên 1 dòng.
 
     Column(Modifier.fillMaxSize()) {
         ProjectFilterBar(payload, filter, onFilter)
@@ -152,7 +156,7 @@ internal fun ProjectsPane(
                 ProjectCard(
                     entry = entry,
                     onClick = { openEntry = entry },
-                    modifier = Modifier.height(cardHeight),
+
                 )
             }
             if (rows.isEmpty()) {
@@ -338,14 +342,22 @@ private fun ProjectFilterBar(
  * cùng một con số, tính một lần từ chiều rộng cột.
  */
 /**
- * Bề rộng tối thiểu của một thẻ, chọn từ hai màn THẬT của máy.
+ * Bề rộng tối thiểu của một thẻ.
  *
- * 190dp chứ không phải 200: màn ngoài 410dp cho `(410-20)/200 = 1.95` → floor = **1
- * cột**, tức bản sửa đầu tiên làm màn ngoài TỆ HƠN (trước là 2 cột cố định). Ở 190dp
- * thì 390/190 = 2.05 → 2 cột, giữ đúng bố cục cũ; và 853dp vẫn ra 4 cột vì
- * 833/190 = 4.38. Test `ProjectCardHeightTest` khoá cả hai con số này.
+ * Phải tính theo bề rộng PANE THẬT, không phải bề rộng màn: `KohiNavShell` chèn
+ * rail 64dp khi màn ≥600dp, nên pane của dashboard ở màn trong là
+ * **853 − 64 = 789dp**, không phải 853. Màn ngoài 410dp thì không có rail.
+ *
+ * 180dp là ngưỡng duy nhất thoả CẢ HAI:
+ *   • 410dp (không rail): (390 − 10) / 2 = **190dp** ≥ 180 → 2 cột, giữ bố cục cũ.
+ *     Với 200dp thì 390/200 = 1.95 → floor 1 cột: bản sửa đầu làm màn ngoài TỆ HƠN.
+ *   • 789dp (có rail): (769 − 30) / 4 = **184.75dp** ≥ 180 → 4 cột.
+ *     Với 190dp thì 4 cột cho 184.75 < 190 → tụt xuống 3 cột.
+ *
+ * `ProjectCardHeightTest` khoá cả hai phép tính này, và `UiRenderTest` render ở
+ * đúng 789dp chứ không phải 853dp.
  */
-internal const val MIN_CARD_WIDTH_DP = 190f
+internal const val MIN_CARD_WIDTH_DP = 180f
 
 /**
  * Từ bề rộng này thì WATCH tách hai cột (token | gainer). 720dp: mỗi cột còn
@@ -353,8 +365,6 @@ internal const val MIN_CARD_WIDTH_DP = 190f
  * dễ đọc hơn hai cột chật.
  */
 internal const val WATCH_TWO_COL_MIN_DP = 720f
-
-internal const val CARD_MIN_HEIGHT_DP = 234f
 
 
 @Composable

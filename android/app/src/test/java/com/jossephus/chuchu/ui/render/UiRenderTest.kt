@@ -32,6 +32,7 @@ import com.jossephus.chuchu.ui.screens.Dbtop.ProjectsPane
 import com.jossephus.chuchu.ui.screens.Dbtop.WatchlistMergedPane
 import com.jossephus.chuchu.ui.screens.Dbtop.buildWatchlist
 import com.jossephus.chuchu.ui.theme.ChuTheme
+import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -167,7 +168,7 @@ class UiRenderTest {
      * `ComposeTimeoutException`. `ComposeView` + `draw(Canvas)` chạy được ở
      * Robolectric NATIVE (Skia thật), cho ra pixel thật.
      */
-    private fun shoot(name: String, widthDp: Int, content: @Composable () -> Unit) {
+    private fun shoot(name: String, widthDp: Int, content: @Composable () -> Unit): Bitmap {
         val ctx = RuntimeEnvironment.getApplication()
         val w = (widthDp * ctx.resources.displayMetrics.density).toInt()
         val h = (900 * ctx.resources.displayMetrics.density).toInt()
@@ -193,39 +194,79 @@ class UiRenderTest {
             File(outDir, "$name.png").outputStream().use {
                 bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
             }
+            return bmp
         }
+    }
+
+    /**
+     * Đếm số cột của lưới bằng cách quét một hàng pixel ngang qua thân thẻ.
+     *
+     * Vì sao cần: `UiRenderTest` bản trước chỉ ghi PNG mà KHÔNG assert gì, nên lỗi
+     * "màn ngoài còn 1 cột" lộ ra ngay trong ảnh mà test vẫn xanh. Một test render
+     * không assert là test chứng minh "không crash", không phải "bố cục đúng".
+     *
+     * Cách đếm: đi ngang ở độ cao nằm trong thân thẻ, đếm số lần chuyển từ nền
+     * (background) sang màu thẻ (surface). Mỗi thẻ là một đoạn liền.
+     */
+    private fun countCardColumns(bmp: Bitmap, yFraction: Double): Int {
+        val y = (bmp.height * yFraction).toInt().coerceIn(0, bmp.height - 1)
+        var runs = 0
+        var inCard = false
+        // Bỏ 8px đầu/cuối để không tính mép màn hình.
+        for (x in 8 until bmp.width - 8) {
+            val px = bmp.getPixel(x, y)
+            // Thẻ dùng surface (sáng hơn nền). So sánh độ sáng thay vì mã màu cứng.
+            val lum = ((px shr 16 and 0xFF) * 299 + (px shr 8 and 0xFF) * 587 + (px and 0xFF) * 114) / 1000
+            val isCard = lum > 40
+            if (isCard && !inCard) runs++
+            inCard = isCard
+        }
+        return runs
     }
 
     // ─────────────────────────── các cảnh ───────────────────────────
 
-    /** PROJECTS ở bề rộng MÀN NGOÀI (410dp) — bố cục hiện tại. */
+    /** PROJECTS ở bề rộng MÀN NGOÀI (410dp) — không có rail. */
     @Test
     fun projectsCompact() {
-        shoot("projects-410", 410) {
+        val bmp = shoot("projects-410", 410) {
             ProjectsPane(
                 payload = projects,
                 details = emptyMap(),
                 filter = ProjectFilter.ALL,
             )
         }
+        // 410dp: (390 − 10 gap) / 180 = 2,1 → 2 cột. Trước bản sửa là 1 cột, tệ hơn
+        // cả `GridCells.Fixed(2)` cũ — assert này tồn tại để lỗi đó không tái diễn.
+        val cols = countCardColumns(bmp, 0.10)
+        assertEquals("màn ngoài 410dp phải 2 cột, đếm được $cols", 2, cols)
     }
 
-    /** PROJECTS ở bề rộng MÀN TRONG (853dp) — chỗ số cột cứng 2 lộ ra. */
+    /**
+     * PROJECTS ở bề rộng PANE THẬT của màn trong.
+     *
+     * 853dp là màn hình, nhưng `KohiNavShell` chèn rail 64dp khi ≥600dp nên pane
+     * của dashboard chỉ còn **789dp**. Bản trước render ở 853dp nên ảnh "bằng
+     * chứng" cho một bố cục không tồn tại trên máy.
+     */
     @Test
     fun projectsExpanded() {
-        shoot("projects-853", 853) {
+        val bmp = shoot("projects-789", 789) {
             ProjectsPane(
                 payload = projects,
                 details = emptyMap(),
                 filter = ProjectFilter.ALL,
             )
         }
+        // 789dp: (769 − 30 gap) / 180 = 4,1 → 4 cột, mỗi thẻ 184,75dp.
+        val cols = countCardColumns(bmp, 0.10)
+        assertEquals("pane 789dp phải 4 cột, đếm được $cols", 4, cols)
     }
 
     /** SPEND ở 853dp — chỗ `chunked(4)` cứng từng làm ô 208dp cho nội dung 120dp. */
     @Test
     fun spendExpanded() {
-        shoot("spend-853", 853) {
+        shoot("spend-789", 789) {
             SpendingView(
                 spending = spend,
                 flow = null,
@@ -253,7 +294,7 @@ class UiRenderTest {
     /** WATCH ở 853dp — một cột danh sách trải hết chiều ngang. */
     @Test
     fun watchExpanded() {
-        shoot("watch-853", 853) {
+        shoot("watch-789", 789) {
             WatchlistMergedPane(
                 items = state.buildWatchlist(),
                 explorer = null,

@@ -156,6 +156,12 @@ private fun glanceOf(readout: MachineReadout): Glance {
  * trên compose box terminal giữ nguyên. Dải ghim mở rộng (▾/▴ + panel đóng/mở
  * theo bàn phím) đi theo chỗ cũ — không còn nơi nào treo nó lên ô gõ nữa.
  */
+/**
+ * Bề rộng tối thiểu để USAGE và MACHINE nằm cạnh nhau: 2×240dp nội dung cộng toàn
+ * bộ phần bao (gap 10 + vạch 1 + padding 20).
+ */
+internal const val MACHINE_TWO_COL_MIN_DP = 511f
+
 @Composable
 internal fun MachineStrip(
     state: MachineUiState,
@@ -291,9 +297,11 @@ private fun MachineTabPage(
     // claude (user chốt 3/9). Tín hiệu nằm ở MachineStrip (kể cả lúc chưa có số).
     BoxWithConstraints(modifier.fillMaxSize().background(colors.background)) {
         // 26/10: ngưỡng RIÊNG, không dùng chung với màn khác. Layout hai cột
-        // USAGE|MACHINE chỉ có nghĩa khi mỗi bên đủ 240dp — dưới đó hai cột chật
-        // hơn một cột. 2×240 + 10 gap = 490dp, không phải 600.
-        val wide = maxWidth >= 490.dp
+        // USAGE|MACHINE chỉ có nghĩa khi mỗi bên đủ 240dp.
+        // Phải cộng ĐỦ phần bao: 2×240 (cột) + 10 (gap) + 1 (vạch) + 20 (padding
+        // ngang của Row) = 511dp. 490 chỉ cho (490−31)/2 = 229,5dp mỗi bên — thiếu
+        // 10,5dp so với chính yêu cầu 240.
+        val wide = maxWidth >= MACHINE_TWO_COL_MIN_DP.dp
         Column(Modifier.fillMaxSize()) {
             GlanceRow(glance = glance, cells = cells, topHairline = false)
             if (wide) {
