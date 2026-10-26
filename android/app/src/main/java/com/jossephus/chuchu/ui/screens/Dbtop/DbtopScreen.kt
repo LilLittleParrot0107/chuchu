@@ -118,9 +118,6 @@ fun DbtopScreen(
     }
     val pagerState = rememberPagerState(initialPage = ui.dashboardPage) { DbtopGroup.PAGE_COUNT }
     val coroutineScope = rememberCoroutineScope()
-    // Nhớ sub-tab xem dở của PROJ (user chốt 27/9: chạm BUZZ/FOLLOW/PROJECTS về đúng chỗ
-    // đang xem). WATCH từ 5/10 chỉ còn MỘT trang (TOKENS+GAINERS gộp) nên bỏ watchPage.
-    var projPage by rememberSaveable { mutableIntStateOf(DbtopGroup.PROJ.firstPage) }
     val currentPage = pagerState.currentPage
     val currentGroup = DbtopGroup.groupOf(currentPage)
 
@@ -144,10 +141,6 @@ fun DbtopScreen(
     // Đồng bộ khi người dùng vuốt xong sang trang khác (settled)
     LaunchedEffect(pagerState.settledPage) {
         val settled = pagerState.settledPage
-        when (DbtopGroup.groupOf(settled)) {
-            DbtopGroup.PROJ -> projPage = settled
-            else -> Unit
-        }
         if (ui.dashboardPage != settled) {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             viewModel.selectPage(settled)
@@ -271,7 +264,7 @@ fun DbtopScreen(
                         DbtopGroup.POS -> 0
                         DbtopGroup.SPEND -> 1
                         DbtopGroup.WATCH -> DbtopGroup.WATCH.firstPage
-                        DbtopGroup.PROJ -> projPage.coerceIn(DbtopGroup.PROJ.pages)
+                        DbtopGroup.PROJ -> DbtopGroup.PROJ.firstPage
                     }
                     // Bấm tab = tới thẳng trang, KHÔNG lướt (user 27/9); vuốt tay vẫn
                     // đi lần lượt như cũ.

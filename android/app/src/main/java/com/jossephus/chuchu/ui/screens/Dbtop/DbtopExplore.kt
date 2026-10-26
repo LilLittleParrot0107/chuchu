@@ -6,9 +6,10 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -23,60 +24,46 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jossephus.chuchu.data.model.dbtop.DeFiFormatter
 import com.jossephus.chuchu.data.model.explorer.ExplorerGain
-import com.jossephus.chuchu.data.model.explorer.ExplorerProject
 import com.jossephus.chuchu.data.model.explorer.ExplorerProjectDetail
-import com.jossephus.chuchu.data.model.explorer.ExplorerProjectRow
 import com.jossephus.chuchu.data.model.explorer.ProjectEntry
 import com.jossephus.chuchu.ui.layout.gridColumns
 import com.jossephus.chuchu.data.model.explorer.ProjectsPayload
-import com.jossephus.chuchu.data.model.explorer.ProjectRowKind
-import com.jossephus.chuchu.data.model.explorer.projectRows
-import com.jossephus.chuchu.data.model.explorer.ExplorerSource
 import com.jossephus.chuchu.data.model.explorer.ExplorerState
-import com.jossephus.chuchu.data.network.GeminiTranslator
-import com.jossephus.chuchu.data.repository.BuzzTranslationStore
+import com.jossephus.chuchu.data.model.explorer.ExplorerProject
 import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuCard
 import com.jossephus.chuchu.ui.components.noRippleClickable
 import com.jossephus.chuchu.ui.components.ChuText
-import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.components.KohiCompactAction
-import com.jossephus.chuchu.ui.components.KohiSelectableRow
 import com.jossephus.chuchu.ui.components.RemoteLogo
+import com.jossephus.chuchu.ui.components.KohiBottomSheet
+import com.jossephus.chuchu.ui.components.KohiSelectableRow
 import com.jossephus.chuchu.ui.theme.CHU_HAIRLINE_ALPHA
 import com.jossephus.chuchu.ui.theme.ChuColorPalette
 import com.jossephus.chuchu.ui.theme.ChuColors
@@ -85,9 +72,7 @@ import com.jossephus.chuchu.ui.theme.ChuTypography
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import com.jossephus.chuchu.data.repository.BuzzTranslationStore
 
 /**
  * PROJECTS — màn duy nhất của tab PROJ (23/10).
@@ -400,24 +385,11 @@ private fun ProjectCard(
                 Column(Modifier.weight(1f)) {
                     ChuText(
                         entry.name,
-                        style = type.label.copy(fontWeight = FontWeight.Bold, fontSize = 14.sp),
+                        style = type.label.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
                         color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val meta = buildList {
-                        entry.chains.firstOrNull()?.let { add(it) }
-                        entry.category?.takeIf { it.isNotBlank() }?.let { add(it) }
-                    }.joinToString(" · ")
-                    if (meta.isNotBlank()) {
-                        ChuText(
-                            meta,
-                            style = type.labelSmall.copy(fontSize = 9.5.sp),
-                            color = colors.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
             }
 
@@ -430,11 +402,14 @@ private fun ProjectCard(
                 detail?.verdict?.equals("AVOID", true) == true -> "AVOID" to colors.error
                 else -> null
             }
-            // Luôn giữ chỗ cho tag, kể cả khi dự án chưa có dossier: nếu để chiều
-            // cao co theo nội dung thì trong cùng một hàng, thẻ có tag cao hơn thẻ
-            // không có — lưới so le đúng kiểu "lài lêu nghêu" người dùng đã phàn nàn.
-            // `LazyVerticalGrid` KHÔNG tự cân chiều cao giữa các ô cùng hàng.
-            Box(Modifier.height(15.dp), contentAlignment = Alignment.CenterStart) {
+            // 26/10: tag nằm CÙNG HÀNG với dòng meta, không chiếm dòng riêng.
+            //
+            // Ba lần trước đều sai: (a) chừa 15dp rỗng cho mọi thẻ → khe trống trông
+            // như lỗi render; (b) bỏ chừa → thẻ có dossier cao hơn, hàng so le;
+            // (c) cố định 16dp → vẫn là khe rỗng, chỉ đổi kích thước. Gốc của vấn đề
+            // là tag KHÔNG xứng đáng một dòng riêng: nó là nhãn ngắn, đặt cạnh
+            // `chain · category` thì cả hai cùng một dòng, không thẻ nào hở.
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 if (tag != null) {
                     Box(
                         Modifier
@@ -444,11 +419,25 @@ private fun ProjectCard(
                     ) {
                         ChuText(
                             tag.first,
-                            style = type.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                            style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = tag.second,
                             maxLines = 1,
                         )
                     }
+                    Spacer(Modifier.width(6.dp))
+                }
+                val meta = buildList {
+                    entry.chains.firstOrNull()?.let { add(it) }
+                    entry.category?.takeIf { it.isNotBlank() }?.let { add(it) }
+                }.joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    ChuText(
+                        meta,
+                        style = type.labelSmall,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
 
@@ -486,22 +475,40 @@ private fun ProjectCard(
             // vẫn giữ chỗ, để mọi thẻ trong hàng cao bằng nhau.
             ChuText(
                 prose.ifBlank { "—" },
-                style = type.labelSmall.copy(fontSize = 10.sp, lineHeight = 14.sp),
+                style = type.labelSmall.copy(lineHeight = 15.sp),
                 color = if (prose.isBlank()) colors.textMuted else colors.textSecondary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.heightIn(min = 28.dp),
+                // Luôn 2 dòng: thẻ có summary 1 dòng và thẻ có 2 dòng phải cao bằng
+                // nhau, nếu không hàng so le (LazyVerticalGrid KHÔNG cân chiều cao ô).
+                modifier = Modifier.height(30.dp),
             )
 
             // 5 · lý do của agent (action_why) — chỉ khi có, để không chiếm chỗ vô ích.
+            // Dòng cuối LUÔN có nội dung thật, không bỏ trống: dự án chưa có dossier
+            // thì nói nguồn đã xác nhận nó (`sources`), thay vì để một khe rỗng làm
+            // thẻ thấp hơn các thẻ khác cùng hàng.
             val why = detail?.why?.takeIf { it.isNotBlank() }
+            val footer = when {
+                why != null -> "AGENT · $why"
+                entry.sources.isNotEmpty() -> "NGUỒN · " + entry.sources.joinToString(" + ") { src ->
+                    when (src) {
+                        "defillama" -> "DefiLlama"
+                        "dexscreener" -> "DexScreener"
+                        "known" -> "đã biết"
+                        "x" -> "X"
+                        else -> src
+                    }
+                }
+                else -> ""
+            }
             ChuText(
-                if (why != null) "AGENT · $why" else "",
-                style = type.labelSmall.copy(fontSize = 9.sp),
+                footer,
+                style = type.labelSmall,
                 color = colors.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.heightIn(min = 12.dp),
+                modifier = Modifier.height(16.dp),
             )
         }
     }
@@ -511,11 +518,11 @@ private fun ProjectCard(
 @Composable
 private fun StatCell(label: String, value: String, color: Color, type: ChuTypeScale) {
     Column {
-        ChuText(label, style = type.labelSmall.copy(fontSize = 9.sp), color = color.copy(alpha = 0.55f), maxLines = 1)
+        ChuText(label, style = type.labelSmall, color = color.copy(alpha = 0.55f), maxLines = 1)
         ChuText(
             value,
             style = type.label.copy(
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.ExtraBold,
                 fontFeatureSettings = "tnum",
             ),

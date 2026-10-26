@@ -34,20 +34,21 @@ import kotlinx.coroutines.withContext
 // 27/9 (user chốt qua mock proto-subtab-swipe.html): dải còn 4 nhóm theo thứ tự
 // POS · SPEND · WATCH · PROJ, và toàn bộ nội dung là MỘT pager phẳng — sub-tab cũng
 // là trang thật nên vuốt ngang đi lần lượt qua sub-tab (TOKENS/GAINERS, BUZZ/PROJECTS/YIELD).
-// 28/9 (user): bỏ TRENDING khỏi WATCH, BUZZ lên đầu PROJ — pager còn 7 trang.
-// `pages` = khoảng trang của nhóm trong pager; sub-tab i = firstPage + i.
+// 26/10: MỘT nhóm = MỘT trang. Trước đây PROJ khai `3..5` (ba trang) trong khi cả
+// ba vẽ CÙNG một `ProjectsPane` — vì sub-tab BUZZ/FOLLOW/PROJECTS đã bị xoá từ
+// 23/10 nhưng khoảng trang thì không. Hệ quả người dùng thấy: đứng ở PROJ vuốt
+// sang phải thì nội dung y hệt hiện lại thêm hai lần, và `PAGE_COUNT = 6` khai
+// sáu trang trong khi chỉ có bốn màn thật.
 enum class DbtopGroup(val tab: String, val pages: IntRange) {
     POS("POS", 0..0),
     SPEND("SPEND", 1..1),
-    // 5/10 (user): TOKENS + GAINERS gộp MỘT trang — token của mình trước, nối xuống
-    // gainer luôn (trước là 2 trang 2..3 với dải sub-tab).
     WATCH("WATCH", 2..2),
-    PROJ("PROJ", 3..5);
+    PROJ("PROJ", 3..3);
 
     val firstPage: Int get() = pages.first
 
     companion object {
-        const val PAGE_COUNT = 6
+        const val PAGE_COUNT = 4
 
         // Total (29/9 review): page lạ (vd state cũ sau khi đổi số trang) không được
         // ném — âm về POS, vượt về PROJ (cuối).
