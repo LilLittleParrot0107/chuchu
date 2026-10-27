@@ -214,18 +214,43 @@ class UiAuditRender {
         }
     }
 
-    /** MONEY của bubble (danh sách gộp token + gainer) ở cỡ bubble thật: 1068×2038px @3.25 = 328×627dp. */
+    /** Cỡ cửa sổ bubble thật (log bubble-first-frame / bubble-resume, density 3.25):
+     *  màn ngoài 1068×2038px = 328×627dp, màn trong 1584×2011px = 487×619dp. */
+    private val bubbleSizes = listOf(Triple("phone", 328, 627), Triple("fold", 487, 619))
+
     @Test fun bubbleMoney() {
         val d = dash(); assumeTrue(d != null)
-        shoot("bubble-money", 328, 627) {
-            com.jossephus.chuchu.ui.components.DashboardTheme {
-                Box(Modifier.fillMaxSize().background(ChuColors.current.background).padding(horizontal = 12.dp)) {
-                    WatchlistMergedPane(
-                        items = d!!.state.buildWatchlist(d.spending?.px24 ?: emptyMap()),
-                        explorer = d.explorer, vndRate = d.spending?.usdVnd ?: 0.0,
-                        compact = true, merged = true,
-                    )
-                }
+        val ui = DbtopUiState(state = d!!.state, everLoaded = true, spending = d.spending, flow = d.flow,
+            explorer = d.explorer, projects = d.projects, freshness = d.state.freshness())
+        for ((label, w, h) in bubbleSizes) shoot("bubble-money-$label", w, h) {
+            Column(Modifier.fillMaxSize()) {
+                com.jossephus.chuchu.ui.bubble.BubbleBand(title = "KOHI REMAINTAIN", titleColor = ChuColors.current.accent,
+                    segment = "money", unreadSessions = 2, onSegment = {}, onExpand = {})
+                com.jossephus.chuchu.ui.bubble.BubbleMoneyLayout(ui, Modifier.fillMaxWidth().weight(1f))
+            }
+        }
+    }
+
+    @Test fun bubbleChat() {
+        val qs = data("qstate.json"); val cj = data("chat.json")
+        assumeTrue(qs != null && cj != null)
+        val state = QueueState.parse(qs!!)
+        val page = ChatPage.parse(cj!!)
+        val chat = ChatUiState(pane = page.pane, name = page.name).withFreshPage(page)
+        val agent = state.agents.firstOrNull { it.pane == chat.pane }
+        for ((label, w, h) in bubbleSizes) shoot("bubble-chat-$label", w, h) {
+            Column(Modifier.fillMaxSize()) {
+                com.jossephus.chuchu.ui.bubble.BubbleBand(title = page.name.uppercase(),
+                    titleColor = ChuColors.current.accent, segment = "chat", unreadSessions = 2, onSegment = {}, onExpand = {})
+                com.jossephus.chuchu.ui.bubble.BubbleChatLayout(
+                    chat = chat, chatAgent = agent, agents = state.agents, chatSeen = emptyMap(),
+                    chatMessages = com.jossephus.chuchu.ui.screens.Queue.collapseAssistantTurns(chat.messages),
+                    fontSize = 14f, listState = androidx.compose.foundation.lazy.rememberLazyListState(),
+                    feedback = null, error = null, prompt = "", onPromptChange = {}, onSend = {}, onSwitch = {},
+                    onLoadOlder = {}, onAnswerBlocked = {}, onSubmitBlocked = {}, onRetryChat = {}, onRetryState = {},
+                    onConsumeFeedback = {}, composerFocus = androidx.compose.ui.focus.FocusRequester(),
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
             }
         }
     }

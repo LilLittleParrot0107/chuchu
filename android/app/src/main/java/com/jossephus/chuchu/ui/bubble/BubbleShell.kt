@@ -60,12 +60,16 @@ import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.DashboardTheme
 import com.jossephus.chuchu.ui.components.KohiCompactAction
 import com.jossephus.chuchu.ui.components.noRippleClickable
+import com.jossephus.chuchu.ui.screens.Dbtop.DbtopUiState
 import com.jossephus.chuchu.ui.screens.Dbtop.DbtopViewModel
 import com.jossephus.chuchu.ui.screens.Dbtop.WatchlistMergedPane
 import com.jossephus.chuchu.ui.screens.Dbtop.buildWatchlist
 import com.jossephus.chuchu.ui.screens.Dbtop.formatMoney
 import com.jossephus.chuchu.ui.screens.Queue.AgentRailOrientation
+import com.jossephus.chuchu.ui.screens.Queue.ChatMessage
 import com.jossephus.chuchu.ui.screens.Queue.ChatThreadView
+import com.jossephus.chuchu.ui.screens.Queue.ChatUiState
+import com.jossephus.chuchu.ui.screens.Queue.QueueAgent
 import com.jossephus.chuchu.ui.screens.Queue.QueueAgentRail
 import com.jossephus.chuchu.ui.screens.Queue.cleanSessionName
 import com.jossephus.chuchu.ui.screens.Queue.QueueComposer
@@ -237,7 +241,7 @@ private const val SEG_CHAT = "chat"
 private const val SEG_MONEY = "money"
 
 @Composable
-private fun BubbleBand(
+internal fun BubbleBand(
     title: String,
     titleColor: Color,
     segment: String,
@@ -342,7 +346,6 @@ private fun BubbleChatPane(
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = ChuColors.current
     val ui by vm.ui.collectAsStateWithLifecycle()
     val chat by vm.chat.collectAsStateWithLifecycle()
     val fontSize by vm.terminalFontSize.collectAsStateWithLifecycle()
@@ -350,7 +353,6 @@ private fun BubbleChatPane(
     val chatAgent = agents.firstOrNull { it.pane == chat.pane }
     val chatMessages = remember(chat.messages) { collapseAssistantTurns(chat.messages) }
     val composerFocus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
 
     // Bubble mở vào thẳng một phiên: ưu tiên phiên CÓ tin mới, rồi phiên CÓ
     // transcript, cuối cùng mới tới phiên đầu (pane không có transcript thì
@@ -365,6 +367,61 @@ private fun BubbleChatPane(
         }
     }
 
+    BubbleChatLayout(
+        chat = chat,
+        chatAgent = chatAgent,
+        agents = agents,
+        chatSeen = chatSeen,
+        chatMessages = chatMessages,
+        fontSize = fontSize,
+        listState = listState,
+        feedback = feedback,
+        error = ui.error,
+        prompt = prompt,
+        onPromptChange = onPromptChange,
+        onSend = onSend,
+        onSwitch = { p -> vm.openChat(p) },
+        onLoadOlder = vm::loadOlderChat,
+        onAnswerBlocked = vm::answerBlocked,
+        onSubmitBlocked = vm::answerBlockedMulti,
+        onRetryChat = vm::refreshChatNow,
+        onRetryState = { vm.refreshNow() },
+        onConsumeFeedback = vm::consumeFeedback,
+        composerFocus = composerFocus,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Bố cục CHAT của bubble, không phụ thuộc ViewModel — để render test vẽ đúng thứ máy
+ * vẽ (27/10, cùng lý do `PositionsWide`).
+ */
+@Composable
+internal fun BubbleChatLayout(
+    chat: ChatUiState,
+    chatAgent: QueueAgent?,
+    agents: List<QueueAgent>,
+    chatSeen: Map<String, String>,
+    chatMessages: List<ChatMessage>,
+    fontSize: Float,
+    listState: LazyListState,
+    feedback: QueueFeedback?,
+    error: String?,
+    prompt: String,
+    onPromptChange: (String) -> Unit,
+    onSend: () -> Unit,
+    onSwitch: (String) -> Unit,
+    onLoadOlder: () -> Unit,
+    onAnswerBlocked: (Int) -> Unit,
+    onSubmitBlocked: (List<Int>) -> Unit,
+    onRetryChat: () -> Unit,
+    onRetryState: () -> Unit,
+    onConsumeFeedback: (Long) -> Unit,
+    composerFocus: FocusRequester,
+    modifier: Modifier = Modifier,
+) {
+    val colors = ChuColors.current
+    val keyboard = LocalSoftwareKeyboardController.current
     Box(modifier) {
         Column(Modifier.fillMaxSize()) {
             if (chat.pane != null) {
@@ -374,10 +431,10 @@ private fun BubbleChatPane(
                     chatMessages = chatMessages,
                     chatFontSizeSp = fontSize,
                     chatListState = listState,
-                    onLoadOlder = vm::loadOlderChat,
-                    onAnswerBlocked = vm::answerBlocked,
-                    onSubmitBlocked = vm::answerBlockedMulti,
-                    onRetry = vm::refreshChatNow,
+                    onLoadOlder = onLoadOlder,
+                    onAnswerBlocked = onAnswerBlocked,
+                    onSubmitBlocked = onSubmitBlocked,
+                    onRetry = onRetryChat,
                     composerFocus = composerFocus,
                     keyboard = keyboard,
                     modifier = Modifier.fillMaxWidth().weight(1f),
@@ -386,7 +443,7 @@ private fun BubbleChatPane(
                     agents = agents,
                     currentPane = chat.pane,
                     chatSeen = chatSeen,
-                    onSwitch = { p -> vm.openChat(p) },
+                    onSwitch = onSwitch,
                     orientation = AgentRailOrientation.Horizontal,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -396,7 +453,7 @@ private fun BubbleChatPane(
                         KohiFeedbackBand(
                             text = it.text,
                             color = it.tone.color(),
-                            onDismiss = { vm.consumeFeedback(it.id) },
+                            onDismiss = { onConsumeFeedback(it.id) },
                         )
                     }
                 QueueComposer(
@@ -412,22 +469,21 @@ private fun BubbleChatPane(
                 // Chưa có pane nào để mở: state đang nạp, hoặc qsrv không tới được. Bản
                 // cũ chỉ có chữ "connecting…" mờ treo vĩnh viễn — bubble mở ra mà không
                 // có gì bấm được, đúng kiểu "hiện lên xong bấm không ra cái gì".
-                val failure = ui.error
                 Column(
                     modifier = Modifier.fillMaxSize().padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
                     ChuText(
-                        text = failure ?: "connecting…",
+                        text = error ?: "connecting…",
                         style = ChuTypography.current.labelSmall,
-                        color = if (failure != null) colors.textSecondary else colors.textMuted,
-                        maxLines = if (failure != null) 4 else 1,
+                        color = if (error != null) colors.textSecondary else colors.textMuted,
+                        maxLines = if (error != null) 4 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (failure != null) {
+                    if (error != null) {
                         Spacer(Modifier.height(10.dp))
-                        KohiCompactAction("RETRY", onClick = { vm.refreshNow() })
+                        KohiCompactAction("RETRY", onClick = onRetryState)
                     }
                 }
             }
@@ -445,13 +501,6 @@ private fun BubbleMoneyPane(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val vm: DbtopViewModel = viewModel(factory = DbtopViewModel.factory(context.applicationContext as Application))
     val ui by vm.ui.collectAsStateWithLifecycle()
-    val vnd = ui.spending?.usdVnd ?: 0.0
-    val perDay = ui.currentPerDay(ui.nowSec)
-    val state = ui.state
-    val items = remember(state, ui.spending) { state.buildWatchlist(ui.spending?.px24 ?: emptyMap()) }
-    val lastDay = state.daily.lastOrNull()
-    val utcToday = remember(ui.nowSec) { LocalDate.now(ZoneOffset.UTC).toString() }
-    val today = lastDay?.takeIf { it.date == utcToday }
     // 27/10 (review bubble): trước đây MONEY chỉ nạp MỘT lần lúc VM tạo (cache +
     // refresh trong init) — mở bubble cả buổi thì số đứng yên. Cùng hợp đồng với
     // DbtopScreen: poll khi cửa sổ đang resumed.
@@ -459,6 +508,19 @@ private fun BubbleMoneyPane(modifier: Modifier = Modifier) {
         vm.startPolling()
         onPauseOrDispose { vm.stopPolling() }
     }
+    BubbleMoneyLayout(ui, modifier)
+}
+
+/** Bố cục MONEY của bubble từ một [DbtopUiState] — không ViewModel, render test vẽ được. */
+@Composable
+internal fun BubbleMoneyLayout(ui: DbtopUiState, modifier: Modifier = Modifier) {
+    val vnd = ui.spending?.usdVnd ?: 0.0
+    val perDay = ui.currentPerDay(ui.nowSec)
+    val state = ui.state
+    val items = remember(state, ui.spending) { state.buildWatchlist(ui.spending?.px24 ?: emptyMap()) }
+    val lastDay = state.daily.lastOrNull()
+    val utcToday = remember(ui.nowSec) { LocalDate.now(ZoneOffset.UTC).toString() }
+    val today = lastDay?.takeIf { it.date == utcToday }
 
     // MONEY là mảnh của Dashboard → cùng màu nhuộm theme (user 27/10).
     DashboardTheme {
