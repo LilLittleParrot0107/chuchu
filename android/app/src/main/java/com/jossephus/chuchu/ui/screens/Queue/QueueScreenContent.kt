@@ -266,10 +266,9 @@ internal fun QueueConversationList(
     }
 }
 
-/** Một phiên trong HỘI THOẠI: rãnh glyph trạng thái + khối tint màu agent (tên · giờ · câu cuối).
- *  internal: bubble dùng lại cho danh sách chọn phiên (27/10). */
+/** Một phiên trong HỘI THOẠI: rãnh glyph trạng thái + khối tint màu agent (tên · giờ · câu cuối). */
 @Composable
-internal fun ConversationItem(
+private fun ConversationItem(
     agent: QueueAgent,
     chatSeen: Map<String, String>,
     previewLines: Int,

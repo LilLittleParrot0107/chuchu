@@ -628,14 +628,12 @@ internal fun ChatThreadView(
     composerFocus: FocusRequester,
     keyboard: SoftwareKeyboardController?,
     modifier: Modifier = Modifier,
-    /** false = bỏ dòng thư mục (bubble 27/10: cửa sổ thấp, tên phiên đã nói phiên nào). */
-    showMeta: Boolean = true,
 ) {
     val colors = ChuColors.current
     // Tuổi chat phải nhích theo đồng hồ, không đóng băng ở lúc compose.
     val now by rememberTicking(30_000L)
     Column(modifier = modifier) {
-        if (showMeta) ChatMetaRow(chat)
+        ChatMetaRow(chat)
         QueueChatView(
             chat = chat,
             onLoadOlder = onLoadOlder,

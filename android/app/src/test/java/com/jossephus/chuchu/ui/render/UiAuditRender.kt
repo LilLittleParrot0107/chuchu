@@ -231,17 +231,6 @@ class UiAuditRender {
         }
     }
 
-    /** Danh sách chọn phiên (mở khi bấm tên phiên trên dải bubble), đặt sát đáy như sheet. */
-    @Test fun bubblePicker() {
-        val qs = data("qstate.json"); assumeTrue(qs != null)
-        val state = QueueState.parse(qs!!)
-        for ((label, w, h) in bubbleSizes) shoot("bubble-picker-$label", w, h) {
-            Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {
-                com.jossephus.chuchu.ui.bubble.BubbleSessionList(state.agents, state.agents.firstOrNull()?.pane, emptyMap(), onPick = {})
-            }
-        }
-    }
-
     @Test fun bubbleChat() {
         val qs = data("qstate.json"); val cj = data("chat.json")
         assumeTrue(qs != null && cj != null)
@@ -251,9 +240,8 @@ class UiAuditRender {
         val agent = state.agents.firstOrNull { it.pane == chat.pane }
         for ((label, w, h) in bubbleSizes) shoot("bubble-chat-$label", w, h) {
             Column(Modifier.fillMaxSize()) {
-                com.jossephus.chuchu.ui.bubble.BubbleBand(title = com.jossephus.chuchu.ui.screens.Queue.cleanSessionName(page.name),
-                    titleColor = ChuColors.current.accent, segment = "chat", unreadSessions = 2, onSegment = {}, onExpand = {},
-                    onTitleClick = {})
+                com.jossephus.chuchu.ui.bubble.BubbleBand(title = com.jossephus.chuchu.ui.screens.Queue.cleanSessionName(page.name).uppercase(),
+                    titleColor = ChuColors.current.accent, segment = "chat", unreadSessions = 2, onSegment = {}, onExpand = {})
                 com.jossephus.chuchu.ui.bubble.BubbleChatLayout(
                     chat = chat, chatAgent = agent, agents = state.agents, chatSeen = emptyMap(),
                     chatMessages = com.jossephus.chuchu.ui.screens.Queue.collapseAssistantTurns(chat.messages),
