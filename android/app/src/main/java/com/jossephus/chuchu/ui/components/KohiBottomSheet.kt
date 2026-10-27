@@ -18,7 +18,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -115,10 +114,9 @@ fun KohiBottomSheet(
             ) {
                 Box(
                     modifier = Modifier
-                        // Màn trong foldable (27/10): tấm rộng 676dp che hết danh sách
-                        // bên dưới, mắt phải quét cả bề ngang. Tối đa 560dp, canh giữa;
-                        // màn ngoài 360dp không đổi gì.
-                        .widthIn(max = SHEET_MAX_WIDTH)
+                        // Tràn ngang ở mọi bề rộng. 27/10 thử giới hạn 560dp canh giữa ở
+                        // màn trong — user: "chưng hửng ở giữa, thà dựng full còn đỡ hơn",
+                        // chọn tràn ngang thay vì panel phải (preview/sheet-pos).
                         .fillMaxWidth()
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -138,5 +136,3 @@ fun KohiBottomSheet(
         }
     }
 }
-
-private val SHEET_MAX_WIDTH = 560.dp
