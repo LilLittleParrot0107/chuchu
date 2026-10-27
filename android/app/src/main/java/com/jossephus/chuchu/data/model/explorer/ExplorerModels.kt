@@ -119,6 +119,8 @@ data class ExplorerGain(
     val driver: String? = null,
     val why: String = "",
     val family: String = "",
+    /** Link bằng chứng của `why` (tin / thông báo niêm yết sàn) — null khi không có tin. */
+    @SerialName("why_url") val whyUrl: String? = null,
 )
 
 @Serializable

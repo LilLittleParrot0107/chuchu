@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -58,14 +59,11 @@ import com.jossephus.chuchu.ui.layout.gridColumns
 import com.jossephus.chuchu.ui.layout.windowSizeOf
 import com.jossephus.chuchu.data.model.explorer.ProjectsPayload
 import com.jossephus.chuchu.data.model.explorer.ExplorerState
-import com.jossephus.chuchu.ui.components.ChuButton
-import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuCard
 import com.jossephus.chuchu.ui.components.noRippleClickable
 import androidx.compose.ui.draw.drawBehind
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.KohiCompactAction
-import com.jossephus.chuchu.ui.components.KohiSectionBand
 import com.jossephus.chuchu.ui.components.RemoteLogo
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.components.KohiSelectableRow
@@ -661,7 +659,6 @@ internal fun WatchlistMergedPane(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(bottom = 8.dp),
             ) {
-                item(key = "gain-head-2") { GainersBand(Modifier.padding(top = 4.dp)) }
                 items(gains, key = { "gain:" + (it.asset ?: it.sym) }) { g ->
                     GainRow(gain = g, onClick = { gainSheet = g }, compact = compact, showDivider = true, narrow = true)
                 }
@@ -692,11 +689,10 @@ internal fun WatchlistMergedPane(
             if (items.isEmpty()) {
                 item(key = "empty-tok") { EmptyPane("NO TOKENS IN WATCHLIST") }
             }
-            if (!merged) {
-                // 27/10 (user: "phân cách giữa gainer với coin của t trông xấu, rối"):
-                // nhãn xám + vạch cụt giữa chừng → dải mục ▌ cùng khuôn với SPEND.
-                item(key = "gain-head") { GainersBand(Modifier.padding(top = if (compact) 4.dp else 10.dp)) }
-            } else if (gains.isNotEmpty() && items.isNotEmpty()) {
+            // 27/10 (user: "bỏ dòng gainer đi, nối hai thằng với nhau"): WATCH đầy đủ
+            // nối thẳng gainer sau token, không nhãn — icon logo + dòng "#rank · vol" đã
+            // đủ phân biệt. Bubble gộp giữ một vạch làm mốc giữa hai vùng.
+            if (merged && gains.isNotEmpty() && items.isNotEmpty()) {
                 item(key = "gain-sep") {
                     Box(
                         Modifier
@@ -722,11 +718,6 @@ internal fun WatchlistMergedPane(
     gainSheet?.let { g ->
         GainerSheet(gain = g, onDismiss = { gainSheet = null })
     }
-}
-
-@Composable
-private fun GainersBand(modifier: Modifier = Modifier) {
-    KohiSectionBand(label = "GAINERS", modifier = modifier, containerColor = ChuColors.current.background)
 }
 
 @Composable
@@ -966,51 +957,129 @@ private fun verdictColor(verdict: String?, colors: ChuColorPalette): Color? = wh
     else -> null
 }
 
-/** Tấm chi tiết gainer (mock 27/9): grid 5 ô + DRIVER / VÌ SAO / HỌ, nút COINGECKO ↗. */
+/**
+ * Tấm chi tiết gainer. 27/10 làm lại (user gửi ảnh: "cách nó hiển thị xấu vl"): lưới năm
+ * ô lệch 3+2, giá hiện tại không có, ba tiêu đề cam to (DRIVER / VÌ SAO / HỌ) mỗi cái
+ * đỡ một câu, và DRIVER nói lại đúng điều dòng HỌ đã nói. Giờ: đầu tấm là logo + ticker
+ * + giá + %24h (thứ cần nhất), một dòng số phụ, câu "vì sao" trong khung nhấn có link
+ * nguồn, một dòng ngành, link CoinGecko nhỏ.
+ */
 @Composable
 private fun GainerSheet(
     gain: ExplorerGain,
     onDismiss: () -> Unit,
 ) {
     val colors = ChuColors.current
+    KohiBottomSheet(onDismiss = onDismiss) {
+        Box(Modifier.fillMaxWidth().heightIn(max = 560.dp).background(colors.surface)) {
+            GainerDetail(gain = gain, onClose = onDismiss)
+        }
+    }
+}
+
+@Composable
+internal fun GainerDetail(gain: ExplorerGain, onClose: () -> Unit) {
+    val colors = ChuColors.current
     val type = ChuTypography.current
     val uriHandler = LocalUriHandler.current
-    SheetFrame(
-        title = "${gain.sym} · ${gain.name}",
-        subtitle = "#${gain.rank ?: "—"} · mcap ${DeFiFormatter.formatUsdCompact(gain.mcap)}",
-        onDismiss = onDismiss,
+    // LocalUriHandler, không mở browser thẳng: trong bubble, mở task khác làm Android
+    // thu bubble và huỷ activity — BubbleShell cấp handler chỉ copy link.
+    fun open(url: String) = runCatching { uriHandler.openUri(url) }
+    val mono = type.label.copy(fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum")
+    fun pct(v: Double?) = v?.let { DeFiFormatter.formatPercent(it, decimals = 1) } ?: "—"
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        SheetGrid(
-            listOf(
-                "VOL 24H" to (gain.vol24?.let { DeFiFormatter.formatUsdCompact(it) } ?: "—"),
-                "VOL ×30D" to (gain.volx?.let { String.format(Locale.US, "×%.1f", it) } ?: "—"),
-                "24H" to (gain.chg24?.let { DeFiFormatter.formatPercent(it, decimals = 1) } ?: "—"),
-                "7D" to (gain.chg7d?.let { DeFiFormatter.formatPercent(it, decimals = 1) } ?: "—"),
-                "30D" to (gain.chg30d?.let { DeFiFormatter.formatPercent(it, decimals = 1) } ?: "—"),
-            ),
-        )
-        gain.driver?.takeIf { it.isNotBlank() }?.let { d ->
-            SheetSection("DRIVER")
-            ChuText(d, style = type.bodySmall, color = colors.textSecondary)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RemoteLogo(url = gain.img, fallback = "◆", tint = colors.accent, size = 26.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                ChuText(gain.sym, style = type.title.copy(fontWeight = FontWeight.Bold), color = colors.textPrimary, maxLines = 1)
+                if (gain.name.isNotBlank() && !gain.name.equals(gain.sym, ignoreCase = true)) {
+                    ChuText(gain.name, style = type.bodySmall, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            KohiCompactAction(label = "CLOSE", onClick = onClose)
         }
+
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                ChuText(
+                    gain.px?.let { DeFiFormatter.formatTokenPrice(it) } ?: "—",
+                    style = type.headline.copy(fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum", fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.width(10.dp))
+                ChuText(pct(gain.chg24), style = mono.copy(fontWeight = FontWeight.Bold), color = pctColor(gain.chg24, colors),
+                    modifier = Modifier.padding(bottom = 3.dp))
+                Spacer(Modifier.width(4.dp))
+                ChuText("24h", style = type.labelSmall, color = colors.textMuted, modifier = Modifier.padding(bottom = 4.dp))
+            }
+            Row {
+                ChuText("7d ", style = type.labelSmall, color = colors.textMuted)
+                ChuText(pct(gain.chg7d), style = type.labelSmall.copy(fontFeatureSettings = "tnum"), color = pctColor(gain.chg7d, colors))
+                ChuText("  ·  30d ", style = type.labelSmall, color = colors.textMuted)
+                ChuText(pct(gain.chg30d), style = type.labelSmall.copy(fontFeatureSettings = "tnum"), color = pctColor(gain.chg30d, colors))
+            }
+            ChuText(
+                buildString {
+                    append("#").append(gain.rank ?: "—")
+                    gain.mcap?.let { append(" · mcap ").append(DeFiFormatter.formatUsdCompact(it)) }
+                    gain.vol24?.let { append(" · vol ").append(DeFiFormatter.formatUsdCompact(it)) }
+                    gain.volx?.let { append(String.format(Locale.US, " (%.1f× avg)", it)) }
+                },
+                style = type.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
         if (gain.why.isNotBlank()) {
-            SheetSection("VÌ SAO")
-            ChuText(gain.why, style = type.bodySmall, color = colors.textSecondary)
-        }
-        if (gain.family.isNotBlank()) {
-            SheetSection("HỌ / PEER")
-            ChuText(gain.family, style = type.bodySmall, color = colors.textSecondary)
-        }
-        gain.asset?.let { asset ->
-            ChuButton(
-                // LocalUriHandler, không mở browser thẳng: trong bubble, mở task khác làm
-                // Android thu bubble và huỷ activity — BubbleShell cấp handler chỉ copy link.
-                onClick = { runCatching { uriHandler.openUri("https://www.coingecko.com/en/coins/$asset") } },
-                variant = ChuButtonVariant.Outlined,
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(vertical = 8.dp),
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .background(colors.surfaceVariant, RoundedCornerShape(4.dp)),
             ) {
-                ChuText("COINGECKO ↗", style = type.label.copy(fontWeight = FontWeight.Bold), color = colors.accent)
+                Box(Modifier.width(3.dp).fillMaxHeight().background(colors.accent))
+                Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ChuText("WHY", style = type.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp), color = colors.textMuted)
+                    ChuText(gain.why, style = type.body, color = colors.textPrimary)
+                    gain.whyUrl?.takeIf { it.startsWith("http") }?.let { url ->
+                        ChuText(
+                            "source ↗",
+                            style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.accent,
+                            modifier = Modifier.noRippleClickable { open(url) },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (gain.family.isNotBlank()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ChuText("SECTOR", style = type.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp),
+                    color = colors.textMuted, modifier = Modifier.width(64.dp))
+                ChuText(gain.family, style = type.bodySmall, color = colors.textSecondary)
+            }
+        }
+
+        gain.asset?.let { asset ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                ChuText(
+                    "COINGECKO ↗",
+                    style = type.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp),
+                    color = colors.accent,
+                    modifier = Modifier.noRippleClickable { open("https://www.coingecko.com/en/coins/$asset") },
+                )
             }
         }
     }

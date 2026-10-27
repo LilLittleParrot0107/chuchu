@@ -53,12 +53,10 @@ data class DbtopState(
     val apr: Double? = null,
     val curve: List<CurvePoint> = emptyList(),
     val roll: List<RollOpportunity> = emptyList(),
-    val realized: RealizedIncome? = null,
     val capNote: Double? = null,
     val delta: Map<String, Delta?> = emptyMap(),
     val px: Map<String, Double> = emptyMap(),
     val pxPrev: Map<String, Double> = emptyMap(),
-    val prem: PremiumStats? = null,
     val nTxNew: Int? = null,
     val lastTx: Long? = null,
     val quoteAge: Long? = null,
@@ -244,24 +242,6 @@ data class RollOpportunity(
     val days: Int = 0,
     val spot: Double = 0.0,
     val cap: Double? = null,
-)
-
-@Serializable
-data class RealizedIncome(
-    val days: Int = 0,
-    val orders: Int = 0,
-    val premium: Double = 0.0,
-    val perWeek: Double = 0.0,
-)
-
-@Serializable
-data class PremiumStats(
-    val d7: Double = 0.0,
-    val d7prev: Double = 0.0,
-    val d28: Double = 0.0,
-    val d28prev: Double = 0.0,
-    val lastSale: Long = 0L,
-    val chg7: Double? = null,
 )
 
 @Serializable

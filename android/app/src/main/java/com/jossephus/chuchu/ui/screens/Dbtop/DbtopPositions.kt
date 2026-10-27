@@ -923,14 +923,14 @@ internal fun YieldInsightPane(
             }
         }
 
-        // Card 3: Thống kê & Tiến trình Option Lifecycle (Active Option Orders)
+        // Card 3: lệnh option ĐANG MỞ. 27/10 (user: "xoá option premium realized, hiển
+        // thị nó không có ý nghĩa lắm"): bỏ thống kê premium 7D/28D + realized — card
+        // chỉ còn khi có option đang chạy.
         val optionRows = remember(state.rows) {
             state.rows.filter { it.detail?.option != null }
         }
-        val prem = state.prem
-        val realized = state.realized
 
-        if (optionRows.isNotEmpty() || prem != null || realized != null) {
+        if (optionRows.isNotEmpty()) {
             ChuCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -946,18 +946,15 @@ internal fun YieldInsightPane(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ChuText(
-                            if (optionRows.isNotEmpty()) "ACTIVE OPTIONS (${optionRows.size})" else "OPTION PREMIUM & REALIZED",
+                            "ACTIVE OPTIONS (${optionRows.size})",
                             style = typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = colors.textSecondary,
                         )
-                        if (optionRows.isNotEmpty()) {
-                            val totalOptionCap = optionRows.sumOf { it.cap }
-                            ChuText(
-                                "CAP ${DeFiFormatter.formatUsdCompact(totalOptionCap)}",
-                                style = typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = colors.warning,
-                            )
-                        }
+                        ChuText(
+                            "CAP ${DeFiFormatter.formatUsdCompact(optionRows.sumOf { it.cap })}",
+                            style = typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.warning,
+                        )
                     }
 
                     if (optionRows.isNotEmpty()) {
@@ -1021,56 +1018,6 @@ internal fun YieldInsightPane(
                         }
                     }
 
-                    // Thống kê Realized / 7D / 28D Premium lịch sử nếu có
-                    // 7D/28D premium chỉ hiện khi có số — "$0.00" hai dòng không nói gì.
-                    if (prem != null && (prem.d7 > 0.0 || prem.d28 > 0.0)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            ChuText("7D Premium", style = typography.labelSmall, color = colors.textMuted)
-                            ChuText(
-                                String.format(Locale.US, "$%,.2f", prem.d7),
-                                style = typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = colors.textPrimary,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            ChuText("28D Premium", style = typography.labelSmall, color = colors.textMuted)
-                            ChuText(
-                                String.format(Locale.US, "$%,.2f", prem.d28),
-                                style = typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = colors.textPrimary,
-                            )
-                        }
-                    }
-                    if (realized != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            // 27/10 (ảnh máy thật, màn trong): nhãn dài đẩy số xuống dòng thành
-                            // "$2,408.4" + "1". Nhãn co lại và tự cắt, số luôn một dòng.
-                            ChuText(
-                                "Realized · ${realized.orders} orders",
-                                style = typography.labelSmall,
-                                color = colors.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            ChuText(
-                                String.format(Locale.US, "$%,.2f", realized.premium),
-                                style = typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = colors.accent,
-                                maxLines = 1,
-                            )
-                        }
-                    }
                 }
             }
         }

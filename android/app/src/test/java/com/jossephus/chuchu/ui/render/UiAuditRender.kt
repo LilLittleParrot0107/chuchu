@@ -230,6 +230,22 @@ class UiAuditRender {
         }
     }
 
+    /** Tấm chi tiết gainer (27/10 làm lại) — 3 đồng đầu, màn ngoài, đặt sát đáy như sheet. */
+    @Test fun gainerDetails() {
+        val d = dash(); assumeTrue(d != null)
+        d!!.explorer?.gain.orEmpty().take(3).forEachIndexed { i, g ->
+            shoot("gainer-detail-$i", 360, 773) {
+                com.jossephus.chuchu.ui.components.DashboardTheme {
+                    Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {
+                        Box(Modifier.fillMaxWidth().background(ChuColors.current.surface)) {
+                            com.jossephus.chuchu.ui.screens.Dbtop.GainerDetail(gain = g, onClose = {})
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun dashPos() { val d = dash(); assumeTrue(d != null); shootDash(DbtopGroup.POS, d!!) }
     @Test fun dashPosSelected() { val d = dash(); assumeTrue(d != null); shootDash(DbtopGroup.POS, d!!, sel = true) }
     @Test fun dashSpend() { val d = dash(); assumeTrue(d != null); shootDash(DbtopGroup.SPEND, d!!) }
