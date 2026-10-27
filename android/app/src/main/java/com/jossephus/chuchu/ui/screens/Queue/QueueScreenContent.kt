@@ -247,7 +247,7 @@ internal fun QueueConversationList(
                 item(key = "new-session", span = { GridItemSpan(maxLineSpan) }) { newSession() }
                 if (agents.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { empty() }
                 items(agents, key = QueueAgent::pane) { agent ->
-                    ConversationItem(agent, chatSeen, previewLines = 2, onClick = { onTap(agent) }, modifier = Modifier.fillMaxHeight())
+                    ConversationItem(agent, chatSeen, onClick = { onTap(agent) }, modifier = Modifier.fillMaxHeight())
                 }
             }
         } else {
@@ -259,7 +259,7 @@ internal fun QueueConversationList(
                 item(key = "new-session") { newSession() }
                 if (agents.isEmpty()) item(key = "empty") { empty() }
                 items(agents, key = QueueAgent::pane) { agent ->
-                    ConversationItem(agent, chatSeen, previewLines = 1, onClick = { onTap(agent) })
+                    ConversationItem(agent, chatSeen, onClick = { onTap(agent) })
                 }
             }
         }
@@ -271,7 +271,6 @@ internal fun QueueConversationList(
 private fun ConversationItem(
     agent: QueueAgent,
     chatSeen: Map<String, String>,
-    previewLines: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -303,13 +302,16 @@ private fun ConversationItem(
                 .background(kColor.copy(alpha = 0.10f), BoxShape)
                 .padding(horizontal = 10.dp, vertical = 7.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // 28/10 (user): tên hai dòng + câu cuối một dòng, như rail khi chat ở màn gập.
+            // Tên ngắn vẫn giữ chỗ dòng thứ hai (minLines) để mọi thẻ cùng cỡ.
+            Row(verticalAlignment = Alignment.Top) {
                 ChuText(
                     // 1B (duyệt preview 16/10): tên phiên sạch — hết "OC |" lặp.
                     cleanSessionName(agent.name),
                     style = type.label.copy(fontWeight = FontWeight.Bold),
                     color = kColor,
-                    maxLines = 1,
+                    maxLines = 2,
+                    minLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
@@ -332,7 +334,7 @@ private fun ConversationItem(
                 stripPreviewMarkdown(preview),
                 style = type.bodySmall,
                 color = colors.textPrimary.copy(alpha = 0.88f),
-                maxLines = previewLines,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp),
             )

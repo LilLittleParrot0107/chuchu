@@ -23,6 +23,8 @@ fun ChuText(
     style: TextStyle = ChuTypography.current.body,
     color: Color = ChuColors.current.textPrimary,
     maxLines: Int = Int.MAX_VALUE,
+    /** Giữ chỗ đủ số dòng dù chữ ngắn — thẻ cùng cỡ trong danh sách. */
+    minLines: Int = 1,
     overflow: TextOverflow = TextOverflow.Clip,
     softWrap: Boolean = true,
     // Cho glyph trang trí (▌, ×, ·): TalkBack không nên đọc "vertical bar" —
@@ -44,6 +46,7 @@ fun ChuText(
         },
         style = style.copy(color = color),
         maxLines = maxLines,
+        minLines = minLines,
         overflow = overflow,
         softWrap = softWrap,
     )
