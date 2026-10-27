@@ -41,21 +41,6 @@ class DbtopUiStateTest {
     }
 
     @Test
-    fun `risk banner selects the lowest health factor`() {
-        val ui = DbtopUiState(
-            state = DbtopState(
-                rows = listOf(
-                    DappRow(name = "warning", health = 1.22),
-                    DappRow(name = "critical", health = 1.08),
-                    DappRow(name = "safe", health = 1.8),
-                ),
-            ),
-        )
-
-        assertEquals("critical", ui.criticalLendingRow?.name)
-    }
-
-    @Test
     fun `per day bo option da dao han nhu dbtop`() {
         val ui = DbtopUiState(
             state = DbtopState(

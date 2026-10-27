@@ -179,8 +179,6 @@ fun DbtopState.buildWatchlist(px24: Map<String, Double> = emptyMap()): List<Watc
     )
 }
 
-internal const val DBTOP_HIGH_RISK_HEALTH_FACTOR = 1.25
-
 /** Names are not unique across protocols, so selection needs a composite key. */
 internal fun DappRow.positionKey(): String =
     // 30/9 review: key ỔN ĐỊNH theo danh tính (proto/name/src) — bản cũ trộn hash
@@ -217,14 +215,6 @@ data class DbtopUiState(
     val projFilter: ProjectFilter = ProjectFilter.ALL,
     val moneyDisplay: MoneyDisplay = MoneyDisplay.USD,
 ) {
-    /**
-     * Vị thế có rủi ro cao nhất cần cảnh báo (Health Factor < 1.25x hoặc Option đáo hạn trong 4h).
-     */
-    val criticalLendingRow: DappRow?
-        get() = state.rows
-            .filter { it.health != null && it.health > 0.0 && it.health < DBTOP_HIGH_RISK_HEALTH_FACTOR }
-            .minByOrNull { it.health ?: Double.MAX_VALUE }
-
     /**
      * dbtop tính tốc độ từ các row chưa đáo hạn và ẩn hẳn khi snapshot chết.
      * Không dùng thẳng state.perday: option có thể đáo hạn giữa hai lần scan.
