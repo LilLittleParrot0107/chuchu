@@ -304,22 +304,11 @@ private fun BubbleRoot(
     onExpand: () -> Unit,
 ) {
     val context = LocalContext.current
-    GhosttyThemeRegistry.init(context)
     // A bubble that never draws a first frame looks identical to an empty
     // TaskView. Report the actual Compose size + state once so the next device
     // reproduction can separate window/task failure from chat-data failure.
     var frameReported by remember { mutableStateOf(false) }
-    val settings = SettingsRepository.getInstance(context)
-    val fontName by settings.fontName.collectAsStateWithLifecycle()
-    val themeName by settings.themeName.collectAsStateWithLifecycle()
-    val themeMode by settings.themeMode.collectAsStateWithLifecycle()
-    val lightThemeName by settings.lightThemeName.collectAsStateWithLifecycle()
-    val resolvedThemeName = resolveActiveThemeName(
-        themeMode = themeMode,
-        darkThemeName = themeName,
-        lightThemeName = lightThemeName,
-    )
-    ChuTheme(themeName = resolvedThemeName, fontName = fontName) {
+    BubbleTheme {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -367,20 +356,7 @@ private fun BubbleRoot(
  */
 @Composable
 private fun BubbleTestScreen(onClose: () -> Unit) {
-    val context = LocalContext.current
-    val settings = SettingsRepository.getInstance(context)
-    val fontName by settings.fontName.collectAsStateWithLifecycle()
-    val themeName by settings.themeName.collectAsStateWithLifecycle()
-    val themeMode by settings.themeMode.collectAsStateWithLifecycle()
-    val lightThemeName by settings.lightThemeName.collectAsStateWithLifecycle()
-    ChuTheme(
-        themeName = resolveActiveThemeName(
-            themeMode = themeMode,
-            darkThemeName = themeName,
-            lightThemeName = lightThemeName,
-        ),
-        fontName = fontName,
-    ) {
+    BubbleTheme {
         val colors = ChuColors.current
         Column(
             modifier = Modifier
@@ -391,16 +367,16 @@ private fun BubbleTestScreen(onClose: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            ChuText("● BONG BÓNG THỬ", color = colors.accent)
+            ChuText("● TEST BUBBLE", color = colors.accent)
             Spacer(Modifier.height(10.dp))
             ChuText(
-                "Cửa sổ đang chạy đúng. Đóng bằng nút dưới, hoặc vuốt đầu bong bóng xuống.",
+                "The bubble window works. Close it below, or drag the bubble away.",
                 style = ChuTypography.current.labelSmall,
                 color = colors.textSecondary,
             )
             Spacer(Modifier.height(16.dp))
             ChuButton(onClick = onClose, bracketed = true) {
-                ChuText("Đóng", color = colors.onAccent)
+                ChuText("Close", color = colors.onAccent)
             }
         }
     }
@@ -430,28 +406,28 @@ private fun BubbleLocked(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(horizontal = 24.dp),
         ) {
-            ChuText("kohi đang khoá", color = colors.textPrimary)
+            ChuText("kohi is locked", color = colors.textPrimary)
             when (problem) {
                 UnlockProblem.Unavailable -> {
                     Spacer(Modifier.height(8.dp))
                     ChuText(
-                        "Máy chưa đặt khoá màn hình nên không xác thực được",
+                        "No screen lock is set up on this device, so it can't verify you",
                         style = type.labelSmall,
                         color = colors.textMuted,
                     )
                     Spacer(Modifier.height(12.dp))
                     ChuButton(onClick = onRetry, bracketed = true) {
-                        ChuText("Thử lại", color = colors.onAccent)
+                        ChuText("Try again", color = colors.onAccent)
                     }
                     Spacer(Modifier.height(8.dp))
                     ChuButton(onClick = onOpenApp) {
-                        ChuText("Mở app", color = colors.onAccent)
+                        ChuText("Open app", color = colors.onAccent)
                     }
                 }
                 UnlockProblem.Failed -> {
                     Spacer(Modifier.height(12.dp))
                     ChuButton(onClick = onRetry, bracketed = true) {
-                        ChuText("Mở khoá", color = colors.onAccent)
+                        ChuText("Unlock", color = colors.onAccent)
                     }
                 }
                 // null = prompt đang mở; chỉ một dòng chữ, không nút nào để bấm nhầm.
@@ -459,4 +435,25 @@ private fun BubbleLocked(
             }
         }
     }
+}
+
+/** Theme của mọi màn bubble: đúng theme + font user chọn cho app (một chỗ duy nhất). */
+@Composable
+private fun BubbleTheme(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    GhosttyThemeRegistry.init(context)
+    val settings = SettingsRepository.getInstance(context)
+    val fontName by settings.fontName.collectAsStateWithLifecycle()
+    val themeName by settings.themeName.collectAsStateWithLifecycle()
+    val themeMode by settings.themeMode.collectAsStateWithLifecycle()
+    val lightThemeName by settings.lightThemeName.collectAsStateWithLifecycle()
+    ChuTheme(
+        themeName = resolveActiveThemeName(
+            themeMode = themeMode,
+            darkThemeName = themeName,
+            lightThemeName = lightThemeName,
+        ),
+        fontName = fontName,
+        content = content,
+    )
 }

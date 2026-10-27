@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,7 +32,9 @@ import com.jossephus.chuchu.ui.screens.Dbtop.DbtopGroup
 import com.jossephus.chuchu.ui.screens.Dbtop.DbtopTopBar
 import com.jossephus.chuchu.ui.screens.Dbtop.DbtopUiState
 import com.jossephus.chuchu.ui.screens.Dbtop.MoneyDisplay
+import com.jossephus.chuchu.ui.screens.Dbtop.PositionDetailPane
 import com.jossephus.chuchu.ui.screens.Dbtop.PositionsView
+import com.jossephus.chuchu.ui.screens.Dbtop.PositionsWide
 import com.jossephus.chuchu.ui.screens.Dbtop.ProjectFilter
 import com.jossephus.chuchu.ui.screens.Dbtop.ProjectsPane
 import com.jossephus.chuchu.ui.screens.Dbtop.SpendingView
@@ -85,6 +88,10 @@ class UiAuditRender {
 
     private val sizes = listOf(Triple("phone", 360, 773), Triple("fold", 676, 763))
 
+    private val theme: String? by lazy {
+        File(dataDir, "THEME").takeIf { it.isFile }?.readText()?.trim()?.ifBlank { null }
+    }
+
     private fun shoot(name: String, widthDp: Int, heightDp: Int, content: @Composable () -> Unit) {
         val ctx = org.robolectric.RuntimeEnvironment.getApplication()
         val d = ctx.resources.displayMetrics.density
@@ -97,7 +104,9 @@ class UiAuditRender {
             view.setContent {
                 // Inspection mode: chart vẽ thẳng trạng thái cuối thay vì frame 0 của animation.
                 androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalInspectionMode provides true) {
-                ChuTheme {
+                // build/ui-audit-data/THEME = tên theme Ghostty đang dùng trên máy (vd "Banana
+                // Blueberry"); thiếu file thì theme mặc định của app.
+                ChuTheme(themeName = theme) {
                     Box(Modifier.fillMaxSize().background(ChuColors.current.background)) { content() }
                 }
                 }
@@ -156,6 +165,7 @@ class UiAuditRender {
         for ((label, w, h) in sizes) {
             shoot("dash-${group.tab.lowercase()}${if (sel) "-sel" else ""}-$label", w, h) {
                 KohiNavShell(selectedRoute = KohiTab.DASHBOARD.route, onSelect = {}) {
+                    com.jossephus.chuchu.ui.components.DashboardTheme {
                     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
                         val wide = windowSizeOf(maxWidth).isAtLeastMedium
                         Column(Modifier.fillMaxSize()) {
@@ -167,15 +177,9 @@ class UiAuditRender {
                             DashboardViewBand(selected = group, onSelect = {})
                             Box(Modifier.fillMaxWidth().weight(1f)) {
                                 when (group) {
-                                    DbtopGroup.POS -> if (wide) Row(Modifier.fillMaxSize()) {
-                                        Box(Modifier.weight(1.1f).fillMaxHeight()) {
-                                            PositionsView(d.state.rows, selectedRow?.positionKey(),
-                                                perDay != null, now, d.state.wallet) {}
-                                        }
-                                        Box(Modifier.weight(1f).fillMaxHeight()) {
-                                            YieldInsightPane(state = d.state, currentPerDay = perDay)
-                                        }
-                                    } else PositionsView(d.state.rows, selectedRow?.positionKey(),
+                                    DbtopGroup.POS -> if (wide) PositionsWide(state = d.state, selectedRow = selectedRow,
+                                        selectedKey = selectedRow?.positionKey(), currentPerDay = perDay, nowSec = now, onSelect = {})
+                                    else PositionsView(d.state.rows, selectedRow?.positionKey(),
                                         perDay != null, now, d.state.wallet) {}
                                     DbtopGroup.SPEND -> SpendingView(spending = d.spending, flow = d.flow,
                                         currentPerDay = perDay, daily = d.state.daily, kpis = kpis,
@@ -189,6 +193,38 @@ class UiAuditRender {
                             }
                         }
                     }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Tấm chi tiết từng vị thế ở màn ngoài (360dp), đặt sát đáy như bottom sheet. */
+    @Test fun posDetails() {
+        val d = dash(); assumeTrue(d != null)
+        val now = d!!.state.ts.takeIf { it > 0 } ?: (System.currentTimeMillis() / 1000)
+        d.state.rows.forEachIndexed { i, row ->
+            shoot("pos-detail-$i", 360, 773) {
+                com.jossephus.chuchu.ui.components.DashboardTheme {
+                Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {
+                    PositionDetailPane(row = row, showYield = true, onClose = {}, maxHeight = 560.dp)
+                }
+                }
+            }
+        }
+    }
+
+    /** MONEY của bubble (danh sách gộp token + gainer) ở cỡ bubble thật: 1068×2038px @3.25 = 328×627dp. */
+    @Test fun bubbleMoney() {
+        val d = dash(); assumeTrue(d != null)
+        shoot("bubble-money", 328, 627) {
+            com.jossephus.chuchu.ui.components.DashboardTheme {
+                Box(Modifier.fillMaxSize().background(ChuColors.current.background).padding(horizontal = 12.dp)) {
+                    WatchlistMergedPane(
+                        items = d!!.state.buildWatchlist(d.spending?.px24 ?: emptyMap()),
+                        explorer = d.explorer, vndRate = d.spending?.usdVnd ?: 0.0,
+                        compact = true, merged = true,
+                    )
                 }
             }
         }

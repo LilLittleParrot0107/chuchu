@@ -17,6 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
@@ -200,97 +205,137 @@ internal fun QueueConversationList(
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        item(key = "new-session") {
-            // Cùng khuôn một hàng phiên (rãnh 22 + khối) nhưng viền đứt accent, không nền — không nhầm là phiên.
-            Row(modifier = Modifier.fillMaxWidth().noRippleClickable(onClick = onNewSession), verticalAlignment = Alignment.CenterVertically) {
-                Spacer(Modifier.width(22.dp))
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .dashedBorder(colors.accent.copy(alpha = 0.55f))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // 27/10: bỏ chú thích "agent · folder · prompt" — tấm trượt mở ra đã hỏi
-                    // đúng ba thứ đó, đọc trước ở đây không giúp gì.
-                    ChuText("+ NEW SESSION", style = type.label.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp), color = colors.accent)
-                }
-            }
-        }
-        if (agents.isEmpty()) item(key = "empty") {
-            Box(Modifier.fillMaxWidth().padding(top = 40.dp), contentAlignment = Alignment.Center) {
-                ChuText("NO AGENTS FOUND · CHECK HERDR/QSRV", style = type.labelSmall, color = colors.textMuted)
-            }
-        }
-        items(agents, key = QueueAgent::pane) { agent ->
-            val hasNew = agent.chatRev != null && agent.chatRev != chatSeen[agent.pane]
-            // ③ Gutter Rail + Tint Strip (chốt 18/9): Cột gutter 22dp căn thẳng glyph;
-            // thân phải là TintStrip bo 4dp (10% màu agent) đồng bộ với TintBox của Chat.
-            // TUYỆT ĐỐI KHÔNG làm sáng vàng cho session đã truy cập và back ra.
-            val kColor = AgentKind.of(agent.agent).sessionColor(agent.name)
+    val newSession: @Composable () -> Unit = {
+        // Cùng khuôn một hàng phiên (rãnh 22 + khối) nhưng viền đứt accent, không nền — không nhầm là phiên.
+        Row(modifier = Modifier.fillMaxWidth().noRippleClickable(onClick = onNewSession), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.width(22.dp))
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .noRippleClickable {
-                        // Có transcript thì chạm là mở thread; chưa có thì chỉ chọn (ô gõ nhắm vào nó).
-                        if (agent.chatRev != null) onOpenChat(agent.pane) else onSelect(agent.pane)
-                    },
+                    .weight(1f)
+                    .dashedBorder(colors.accent.copy(alpha = 0.55f))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Rãnh Gutter 22dp: căn giữa glyph runtime (●/○/▲), mắt quét thẳng trục
-                ChuText(
-                    runtimeDot(agent),
-                    style = type.labelSmall.copy(textAlign = TextAlign.Center),
-                    color = sessionStatusColor(agent),
-                    modifier = Modifier.width(22.dp),
-                )
-                // Thân TintStrip: Khối bo 4dp không viền, nền 10% màu agent (khớp TintBox của Chat)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .background(kColor.copy(alpha = 0.10f), BoxShape)
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        ChuText(
-                            // 1B (duyệt preview 16/10): tên phiên sạch — hết "OC |" lặp.
-                            cleanSessionName(agent.name),
-                            style = type.label.copy(fontWeight = FontWeight.Bold),
-                            color = kColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (hasNew) {
-                            Spacer(Modifier.width(6.dp))
-                            ChuText("●", style = type.labelSmall.copy(fontSize = 7.5.sp), color = colors.accent)
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        ChuText(
-                            chatWhen(agent.previewTs),
-                            style = type.labelSmall.copy(textAlign = TextAlign.End),
-                            color = colors.textSecondary,
-                            maxLines = 1,
-                        )
-                    }
-                    val preview = agent.preview.ifBlank {
-                        if (agent.chatRev != null) "no messages yet" else "no transcript"
-                    }
-                    ChuText(
-                        stripPreviewMarkdown(preview),
-                        style = type.bodySmall,
-                        color = colors.textPrimary.copy(alpha = 0.88f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
+                // 27/10: bỏ chú thích "agent · folder · prompt" — tấm trượt mở ra đã hỏi
+                // đúng ba thứ đó, đọc trước ở đây không giúp gì.
+                ChuText("+ NEW SESSION", style = type.label.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp), color = colors.accent)
+            }
+        }
+    }
+    val empty: @Composable () -> Unit = {
+        Box(Modifier.fillMaxWidth().padding(top = 40.dp), contentAlignment = Alignment.Center) {
+            ChuText("NO AGENTS FOUND · CHECK HERDR/QSRV", style = type.labelSmall, color = colors.textMuted)
+        }
+    }
+    val onTap: (QueueAgent) -> Unit = { agent ->
+        // Có transcript thì chạm là mở thread; chưa có thì chỉ chọn (ô gõ nhắm vào nó).
+        if (agent.chatRev != null) onOpenChat(agent.pane) else onSelect(agent.pane)
+    }
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        // 27/10 (foldable, user chọn PA B): màn trong 676dp mỗi thẻ phiên kéo 600dp mà
+        // chỉ có hai dòng chữ, nửa dưới màn trống. Rộng ≥ 600dp → lưới hai cột thẻ,
+        // câu cuối được hai dòng. Màn ngoài giữ một cột như cũ.
+        val wide = windowSizeOf(maxWidth).isAtLeastMedium
+        if (wide) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                item(key = "new-session", span = { GridItemSpan(maxLineSpan) }) { newSession() }
+                if (agents.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { empty() }
+                items(agents, key = QueueAgent::pane) { agent ->
+                    ConversationItem(agent, chatSeen, previewLines = 2, onClick = { onTap(agent) }, modifier = Modifier.fillMaxHeight())
                 }
             }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                item(key = "new-session") { newSession() }
+                if (agents.isEmpty()) item(key = "empty") { empty() }
+                items(agents, key = QueueAgent::pane) { agent ->
+                    ConversationItem(agent, chatSeen, previewLines = 1, onClick = { onTap(agent) })
+                }
+            }
+        }
+    }
+}
+
+/** Một phiên trong HỘI THOẠI: rãnh glyph trạng thái + khối tint màu agent (tên · giờ · câu cuối). */
+@Composable
+private fun ConversationItem(
+    agent: QueueAgent,
+    chatSeen: Map<String, String>,
+    previewLines: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    val hasNew = agent.chatRev != null && agent.chatRev != chatSeen[agent.pane]
+    // ③ Gutter Rail + Tint Strip (chốt 18/9): Cột gutter 22dp căn thẳng glyph;
+    // thân phải là TintStrip bo 4dp (10% màu agent) đồng bộ với TintBox của Chat.
+    // TUYỆT ĐỐI KHÔNG làm sáng vàng cho session đã truy cập và back ra.
+    val kColor = AgentKind.of(agent.agent).sessionColor(agent.name)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .noRippleClickable(onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Rãnh Gutter 22dp: căn giữa glyph runtime (●/○/▲), mắt quét thẳng trục
+        ChuText(
+            runtimeDot(agent),
+            style = type.labelSmall.copy(textAlign = TextAlign.Center),
+            color = sessionStatusColor(agent),
+            modifier = Modifier.width(22.dp),
+        )
+        // Thân TintStrip: Khối bo 4dp không viền, nền 10% màu agent (khớp TintBox của Chat)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .background(kColor.copy(alpha = 0.10f), BoxShape)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ChuText(
+                    // 1B (duyệt preview 16/10): tên phiên sạch — hết "OC |" lặp.
+                    cleanSessionName(agent.name),
+                    style = type.label.copy(fontWeight = FontWeight.Bold),
+                    color = kColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (hasNew) {
+                    Spacer(Modifier.width(6.dp))
+                    ChuText("●", style = type.labelSmall.copy(fontSize = 7.5.sp), color = colors.accent)
+                }
+                Spacer(Modifier.width(8.dp))
+                ChuText(
+                    chatWhen(agent.previewTs),
+                    style = type.labelSmall.copy(textAlign = TextAlign.End),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                )
+            }
+            val preview = agent.preview.ifBlank {
+                if (agent.chatRev != null) "no messages yet" else "no transcript"
+            }
+            ChuText(
+                stripPreviewMarkdown(preview),
+                style = type.bodySmall,
+                color = colors.textPrimary.copy(alpha = 0.88f),
+                maxLines = previewLines,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
         }
     }
 }

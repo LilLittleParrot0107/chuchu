@@ -57,6 +57,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jossephus.chuchu.ui.components.ChuText
+import com.jossephus.chuchu.ui.components.DashboardTheme
 import com.jossephus.chuchu.ui.components.KohiCompactAction
 import com.jossephus.chuchu.ui.components.noRippleClickable
 import com.jossephus.chuchu.ui.screens.Dbtop.DbtopViewModel
@@ -157,7 +158,7 @@ fun BubbleShell(
         if (!bubbleFeedbackBandVisible(f.tone)) queueVm.consumeFeedback(f.id)
     }
     // Badge trên tab CHAT: số phiên có tin mới (cùng luật chấm "tin mới" của rail/roster).
-    val needsYou = ui.state.agents.count { it.chatRev != null && it.chatRev != chatSeen[it.pane] }
+    val unreadSessions = ui.state.agents.count { it.chatRev != null && it.chatRev != chatSeen[it.pane] }
     // 1B (duyệt preview 16/10): tên phiên sạch — hết tiền tố "OC |" lặp.
     val title = chatAgent?.name?.let { cleanSessionName(it) }?.uppercase(Locale.US)
         ?.takeIf { it.isNotBlank() } ?: "KOHI"
@@ -188,7 +189,7 @@ fun BubbleShell(
             title = title,
             titleColor = titleColor,
             segment = segment,
-            needsYou = needsYou,
+            unreadSessions = unreadSessions,
             onSegment = { segment = it },
             onExpand = onExpand,
         )
@@ -240,7 +241,7 @@ private fun BubbleBand(
     title: String,
     titleColor: Color,
     segment: String,
-    needsYou: Int,
+    unreadSessions: Int,
     onSegment: (String) -> Unit,
     onExpand: () -> Unit,
 ) {
@@ -274,7 +275,7 @@ private fun BubbleBand(
             )
         }
         Spacer(Modifier.width(6.dp))
-        BubbleSegment(segment, needsYou, onSegment)
+        BubbleSegment(segment, unreadSessions, onSegment)
         Spacer(Modifier.width(6.dp))
         KohiCompactAction(label = "⤢", onClick = onExpand)
     }
@@ -282,7 +283,7 @@ private fun BubbleBand(
 
 /** Segmented CHAT|MONEY — S1 đã chốt: 1 chạm, không cử chỉ ẩn. */
 @Composable
-private fun BubbleSegment(segment: String, needsYou: Int, onSelect: (String) -> Unit) {
+private fun BubbleSegment(segment: String, unreadSessions: Int, onSelect: (String) -> Unit) {
     val colors = ChuColors.current
     val shape = RoundedCornerShape(6.dp)
     Row(
@@ -290,7 +291,7 @@ private fun BubbleSegment(segment: String, needsYou: Int, onSelect: (String) -> 
             .background(colors.surfaceVariant, shape)
             .border(1.dp, colors.border.copy(alpha = 0.7f), shape),
     ) {
-        SegmentCell("CHAT", segment == SEG_CHAT, needsYou.takeIf { it > 0 }) { onSelect(SEG_CHAT) }
+        SegmentCell("CHAT", segment == SEG_CHAT, unreadSessions.takeIf { it > 0 }) { onSelect(SEG_CHAT) }
         SegmentCell("MONEY", segment == SEG_MONEY, null) { onSelect(SEG_MONEY) }
     }
 }
@@ -444,8 +445,6 @@ private fun BubbleMoneyPane(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val vm: DbtopViewModel = viewModel(factory = DbtopViewModel.factory(context.applicationContext as Application))
     val ui by vm.ui.collectAsStateWithLifecycle()
-    val colors = ChuColors.current
-    val type = ChuTypography.current
     val vnd = ui.spending?.usdVnd ?: 0.0
     val perDay = ui.currentPerDay(ui.nowSec)
     val state = ui.state
@@ -453,8 +452,19 @@ private fun BubbleMoneyPane(modifier: Modifier = Modifier) {
     val lastDay = state.daily.lastOrNull()
     val utcToday = remember(ui.nowSec) { LocalDate.now(ZoneOffset.UTC).toString() }
     val today = lastDay?.takeIf { it.date == utcToday }
+    // 27/10 (review bubble): trước đây MONEY chỉ nạp MỘT lần lúc VM tạo (cache +
+    // refresh trong init) — mở bubble cả buổi thì số đứng yên. Cùng hợp đồng với
+    // DbtopScreen: poll khi cửa sổ đang resumed.
+    LifecycleResumeEffect(vm) {
+        vm.startPolling()
+        onPauseOrDispose { vm.stopPolling() }
+    }
 
-    Column(modifier.padding(horizontal = 12.dp)) {
+    // MONEY là mảnh của Dashboard → cùng màu nhuộm theme (user 27/10).
+    DashboardTheme {
+    Column(modifier.background(ChuColors.current.background).padding(horizontal = 12.dp)) {
+        val colors = ChuColors.current
+        val type = ChuTypography.current
         Spacer(Modifier.height(6.dp))
         // 22/10 (user: "form đã đẹp, chỉ thừa chú thích — xoá càng nhiều càng tốt"):
         // caption xuống DƯỚI số, ngắn còn "PER DAY". Bỏ hẳn câu "ước theo vị thế
@@ -518,6 +528,7 @@ private fun BubbleMoneyPane(modifier: Modifier = Modifier) {
                 merged = true,
             )
         }
+    }
     }
 }
 

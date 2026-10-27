@@ -33,6 +33,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -52,6 +55,7 @@ import com.jossephus.chuchu.data.model.explorer.ExplorerGain
 import com.jossephus.chuchu.data.model.explorer.ExplorerProjectDetail
 import com.jossephus.chuchu.data.model.explorer.ProjectEntry
 import com.jossephus.chuchu.ui.layout.gridColumns
+import com.jossephus.chuchu.ui.layout.windowSizeOf
 import com.jossephus.chuchu.data.model.explorer.ProjectsPayload
 import com.jossephus.chuchu.data.model.explorer.ExplorerState
 import com.jossephus.chuchu.ui.components.ChuButton
@@ -61,6 +65,7 @@ import com.jossephus.chuchu.ui.components.noRippleClickable
 import androidx.compose.ui.draw.drawBehind
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.KohiCompactAction
+import com.jossephus.chuchu.ui.components.KohiSectionBand
 import com.jossephus.chuchu.ui.components.RemoteLogo
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.components.KohiSelectableRow
@@ -119,29 +124,32 @@ internal fun ProjectsPane(
     // cao nhất hàng. Giữa các hàng thì khác nhau — đúng như mong muốn, vì thẻ có
     // tên 2 dòng cần chỗ hơn thẻ tên 1 dòng.
 
+    // 27/10 (foldable): pane ≥ 600dp → danh sách trái, dossier phải — cùng khuôn POS.
+    // Trước đây màn trong cũng bật tấm đáy rộng 676dp che hết lưới thẻ.
+    val wide = windowSizeOf(maxWidth).isAtLeastMedium
+    fun detailOf(e: ProjectEntry) = details[e.key] ?: e.mergedKeys.firstNotNullOfOrNull { details[it] }
+    // Màn rộng luôn có một dự án đang mở: thẻ được bấm, không thì thẻ đầu của bộ lọc.
+    val shown = if (wide) openEntry?.takeIf { it in rows } ?: rows.firstOrNull() else openEntry
+    val listCols = if (wide) 1 else cols
+
     Column(Modifier.fillMaxSize()) {
         ProjectFilterBar(payload, filter, onFilter)
+        Row(Modifier.fillMaxSize()) {
         LazyVerticalGrid(
-            columns = GridCells.Fixed(cols),
-            modifier = Modifier.fillMaxSize(),
+            columns = GridCells.Fixed(listCols),
+            modifier = Modifier.weight(if (wide) 0.95f else 1f).fillMaxHeight(),
             contentPadding = PaddingValues(10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(rows, key = { it.key }) { entry ->
                 // 26/10 (user: "thẻ vẫn dài lêu nghêu, chưa fix"): `aspectRatio` một
-                // mình KHÔNG ép được chiều cao trong LazyVerticalGrid — ô được đo
-                // theo chiều cao NỘI DUNG trước, rồi aspectRatio mới suy từ chiều
-                // rộng, và kết quả bị bỏ qua khi ô đã có kích thước.
-                //
-                // Dùng `fillMaxHeight` trên một Box có chiều cao TÍNH SẴN từ
-                // BoxWithConstraints của grid: đo chiều rộng cột một lần, nhân tỉ lệ
-                // ra chiều cao tuyệt đối. Đây là con số dp thật, không phụ thuộc thứ
-                // tự đo.
+                // mình KHÔNG ép được chiều cao trong LazyVerticalGrid — thẻ tự đo
+                // theo nội dung; xem chú thích chiều cao ở trên.
                 ProjectCard(
                     entry = entry,
-                    detail = details[entry.key]
-                        ?: entry.mergedKeys.firstNotNullOfOrNull { details[it] },
+                    detail = detailOf(entry),
+                    selected = wide && entry == shown,
                     onClick = { openEntry = entry },
                 )
             }
@@ -151,39 +159,60 @@ internal fun ProjectsPane(
                 }
             }
         }
-    }
+        if (wide) {
+            Box(Modifier.weight(1.05f).fillMaxHeight().padding(top = 10.dp, end = 10.dp, bottom = 10.dp)) {
+                shown?.let { entry ->
+                    CompositionLocalProvider(LocalInlineSheet provides true) {
+                        ProjectDossier(entry, detailOf(entry), onOpen = { openUrl(context, httpUrl(it)) }, onDismiss = {})
+                    }
+                }
+            }
+        }
+        }
     }
 
-    openEntry?.let { entry ->
-        // Dossier: thử slug chính rồi tới các phiên bản đã gộp (Aero Lite, Aero V2...).
-        val detail = details[entry.key]
-            ?: entry.mergedKeys.firstNotNullOfOrNull { details[it] }
-        if (detail != null) {
-            ProjectDetailSheet(
-                title = entry.name,
-                subtitle = listOfNotNull(
-                    entry.category,
-                    entry.ageDays?.let { "list ${it.toInt()}d" },
-                ).joinToString(" · "),
-                detail = detail,
-                url = entry.website,
-                onDismiss = { openEntry = null },
-            )
-        } else {
-            // 23/10 (user: "ấn vào thì lại không ra được tóm tắt"): đo trên payload
-            // thật, chỉ 28/201 dự án có dossier — 173 cái còn lại bấm vào là nhảy
-            // web hoặc không làm gì, người dùng tưởng app hỏng. Giờ mở MỘT SHEET nói
-            // rõ chưa có dossier và cho chọn: mở trang dự án, hoặc mở X. Không có
-            // link nào thì sheet vẫn hiện để câu trả lời không phải là im lặng.
-            PendingDossierSheet(
-                entry = entry,
-                onOpen = { target ->
-                    openUrl(context, httpUrl(target))
-                    openEntry = null
-                },
-                onDismiss = { openEntry = null },
-            )
-        }
+    if (!wide) openEntry?.let { entry ->
+        ProjectDossier(
+            entry = entry,
+            detail = detailOf(entry),
+            onOpen = { target ->
+                openUrl(context, httpUrl(target))
+                openEntry = null
+            },
+            onDismiss = { openEntry = null },
+        )
+    }
+    }
+}
+
+/**
+ * Dossier của một dự án: tấm chi tiết nếu có dossier, không thì tấm "chưa có
+ * dossier". Màn hẹp là bottom sheet; màn rộng vẽ tại chỗ ([LocalInlineSheet]).
+ */
+@Composable
+private fun ProjectDossier(
+    entry: ProjectEntry,
+    detail: ExplorerProjectDetail?,
+    onOpen: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (detail != null) {
+        ProjectDetailSheet(
+            title = entry.name,
+            subtitle = listOfNotNull(
+                entry.category,
+                entry.ageDays?.let { "list ${it.toInt()}d" },
+            ).joinToString(" · "),
+            detail = detail,
+            url = entry.website,
+            onDismiss = onDismiss,
+        )
+    } else {
+        // 23/10 (user: "ấn vào thì lại không ra được tóm tắt"): đo trên payload
+        // thật, chỉ 28/201 dự án có dossier — 173 cái còn lại bấm vào là nhảy
+        // web hoặc không làm gì, người dùng tưởng app hỏng. Giờ mở MỘT tấm nói
+        // rõ chưa có dossier và cho chọn: mở trang dự án, hoặc mở X.
+        PendingDossierSheet(entry = entry, onOpen = onOpen, onDismiss = onDismiss)
     }
 }
 
@@ -201,16 +230,11 @@ private fun PendingDossierSheet(
     val type = ChuTypography.current
     val site = entry.website
     val x = entry.handleX
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.55f))
-            .clickable(onClick = onDismiss),
-        contentAlignment = Alignment.Center,
-    ) {
+    val inline = LocalInlineSheet.current
+    val card: @Composable () -> Unit = {
         ChuCard(
             modifier = Modifier
-                .fillMaxWidth(0.9f)
+                .fillMaxWidth(if (inline) 1f else 0.9f)
                 .clickable(enabled = false) {},
         ) {
             Column(
@@ -250,16 +274,29 @@ private fun PendingDossierSheet(
                         modifier = Modifier.noRippleClickable { onOpen("https://x.com/$x") },
                     )
                 }
-                ChuText(
-                    "đóng",
-                    style = type.labelSmall,
-                    color = colors.textMuted,
-                    modifier = Modifier
-                        .noRippleClickable(onClick = onDismiss)
-                        .padding(top = 4.dp),
-                )
+                if (!inline) {
+                    ChuText(
+                        "đóng",
+                        style = type.labelSmall,
+                        color = colors.textMuted,
+                        modifier = Modifier
+                            .noRippleClickable(onClick = onDismiss)
+                            .padding(top = 4.dp),
+                    )
+                }
             }
         }
+    }
+    if (inline) {
+        card()
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) { card() }
     }
 }
 
@@ -371,11 +408,12 @@ private fun ProjectFilterBar(
 internal const val MIN_CARD_WIDTH_DP = 290f
 
 /**
- * Từ bề rộng này thì WATCH tách hai cột (token | gainer). 720dp: mỗi cột còn
- * 360dp, đủ cho dòng token có giá + % + số đang giữ. Dưới ngưỡng đó thì một cột
- * dễ đọc hơn hai cột chật.
+ * Từ bề rộng này thì WATCH tách hai cột (token | gainer). 27/10: 720dp cũ dựa trên
+ * màn trong 853dp; pane thật của vivo X Fold 5 là 612dp nên hai cột chưa bao giờ
+ * bật. Ở 600dp mỗi cột ~300dp: dòng token vừa; dòng gainer bỏ tên dài và chữ "avg"
+ * (xem `GainRow(narrow)`).
  */
-internal const val WATCH_TWO_COL_MIN_DP = 720f
+internal const val WATCH_TWO_COL_MIN_DP = 600f
 
 
 @Composable
@@ -383,6 +421,8 @@ private fun ProjectCard(
     entry: ProjectEntry,
     detail: ExplorerProjectDetail?,
     onClick: () -> Unit,
+    /** Màn rộng: thẻ đang mở ở cột dossier — viền accent như hàng POS đang chọn. */
+    selected: Boolean = false,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
@@ -395,7 +435,9 @@ private fun ProjectCard(
     //   5. tag AGENT (lý do)                     ← app KHÔNG có
     // AUD bỏ vì pipeline không có dữ liệu audit (0/51 dossier).
     ChuCard(
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier
+            .then(if (selected) Modifier.border(1.dp, colors.accent.copy(alpha = 0.6f)) else Modifier)
+            .clickable(onClick = onClick),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
@@ -619,18 +661,9 @@ internal fun WatchlistMergedPane(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(bottom = 8.dp),
             ) {
-                item(key = "gain-head-2") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ChuText("GAINERS", style = type.labelSmall, color = colors.textMuted)
-                    }
-                }
+                item(key = "gain-head-2") { GainersBand(Modifier.padding(top = 4.dp)) }
                 items(gains, key = { "gain:" + (it.asset ?: it.sym) }) { g ->
-                    GainRow(gain = g, onClick = { gainSheet = g }, compact = compact, showDivider = true)
+                    GainRow(gain = g, onClick = { gainSheet = g }, compact = compact, showDivider = true, narrow = true)
                 }
                 if (gains.isEmpty()) {
                     item(key = "gain-empty") {
@@ -660,23 +693,9 @@ internal fun WatchlistMergedPane(
                 item(key = "empty-tok") { EmptyPane("NO TOKENS IN WATCHLIST") }
             }
             if (!merged) {
-                item(key = "gain-head") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 10.dp, end = 10.dp, top = if (compact) 6.dp else 10.dp, bottom = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        ChuText("GAINERS", style = type.labelSmall, color = colors.textMuted)
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .height(1.dp)
-                                .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
-                        )
-                    }
-                }
+                // 27/10 (user: "phân cách giữa gainer với coin của t trông xấu, rối"):
+                // nhãn xám + vạch cụt giữa chừng → dải mục ▌ cùng khuôn với SPEND.
+                item(key = "gain-head") { GainersBand(Modifier.padding(top = if (compact) 4.dp else 10.dp)) }
             } else if (gains.isNotEmpty() && items.isNotEmpty()) {
                 item(key = "gain-sep") {
                     Box(
@@ -706,12 +725,19 @@ internal fun WatchlistMergedPane(
 }
 
 @Composable
+private fun GainersBand(modifier: Modifier = Modifier) {
+    KohiSectionBand(label = "GAINERS", modifier = modifier, containerColor = ChuColors.current.background)
+}
+
+@Composable
 private fun GainRow(
     gain: ExplorerGain,
     onClick: () -> Unit,
     compact: Boolean = false,
     /** false = bỏ hairline dưới dòng (bubble gộp: chỉ còn một vạch phân vùng). */
     showDivider: Boolean = true,
+    /** Cột ~300dp (WATCH hai cột): bỏ tên dài và chữ "avg" để dòng không bị cắt. */
+    narrow: Boolean = false,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
@@ -722,7 +748,7 @@ private fun GainRow(
             append("#").append(gain.rank ?: "—")
             append(" · vol ").append(gain.vol24?.let { DeFiFormatter.formatUsdCompact(it) } ?: "—")
             // "×3.2" một mình không ai hiểu — là vol 24h gấp mấy lần trung bình 30 ngày.
-            gain.volx?.let { append(" · ").append(String.format(Locale.US, "%.1f", it)).append("× avg") }
+            gain.volx?.let { append(" · ").append(String.format(Locale.US, "%.1f", it)).append(if (narrow) "×" else "× avg") }
         }
     }
     KohiSelectableRow(
@@ -732,17 +758,10 @@ private fun GainRow(
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = if (compact) 4.dp else 6.dp),
         divider = showDivider,
     ) {
-        // Bubble gộp (PA C): logo mũi tên ▲ thay vì icon của token — đây là cách
-        // nói "không phải token của mình" mà không tốn một dòng chữ "GAINERS" nào.
-        if (compact) {
-            // 18dp = size mặc định của RemoteLogo, để cột ticker thẳng hàng với
-            // các dòng token phía trên.
-            Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-                ChuText("▲", style = type.labelSmall, color = colors.textMuted)
-            }
-        } else {
-            RemoteLogo(url = gain.img, fallback = "◆", tint = colors.accent)
-        }
+        // 27/10 (user: "sao icon logo của token bên gainer của bubble lại không hiện"):
+        // bubble từng vẽ ▲ thay logo (PA C 22/10) để nói "không phải token của mình".
+        // Ranh giới đó đã có vạch phân vùng của danh sách gộp; logo dễ nhận hơn ▲.
+        RemoteLogo(url = gain.img, fallback = "◆", tint = colors.accent)
         Spacer(Modifier.width(6.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(
@@ -758,7 +777,7 @@ private fun GainRow(
                 // 6/10 (user): GIỮ tên đầy đủ nhưng cách ticker ra — 4dp sát quá khó đọc.
                 // Bubble compact: bỏ tên để hàng chỉ còn ticker + giá + %, đỡ chú thích.
                 // Tên trùng ticker ("BULLA BULLA", "SOON SOON") là đọc một chữ hai lần.
-                if (!compact && gain.name.isNotBlank() && !gain.name.equals(gain.sym, ignoreCase = true)) {
+                if (!compact && !narrow && gain.name.isNotBlank() && !gain.name.equals(gain.sym, ignoreCase = true)) {
                     Spacer(Modifier.width(8.dp))
                     ChuText(
                         gain.name,
@@ -955,7 +974,7 @@ private fun GainerSheet(
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     SheetFrame(
         title = "${gain.sym} · ${gain.name}",
         subtitle = "#${gain.rank ?: "—"} · mcap ${DeFiFormatter.formatUsdCompact(gain.mcap)}",
@@ -984,7 +1003,9 @@ private fun GainerSheet(
         }
         gain.asset?.let { asset ->
             ChuButton(
-                onClick = { openUrl(context, "https://www.coingecko.com/en/coins/$asset") },
+                // LocalUriHandler, không mở browser thẳng: trong bubble, mở task khác làm
+                // Android thu bubble và huỷ activity — BubbleShell cấp handler chỉ copy link.
+                onClick = { runCatching { uriHandler.openUri("https://www.coingecko.com/en/coins/$asset") } },
                 variant = ChuButtonVariant.Outlined,
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(vertical = 8.dp),
@@ -1009,12 +1030,15 @@ private fun SheetFrame(
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    KohiBottomSheet(onDismiss = onDismiss) {
+    // Màn rộng (PROJ list–detail, 27/10): cùng nội dung, vẽ thẳng vào cột phải
+    // thay vì bật tấm đáy.
+    val inline = LocalInlineSheet.current
+    val body: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 // 560.dp riêng từng sheet, đừng gộp const chung.
-                .heightIn(max = 560.dp)
+                .then(if (inline) Modifier.fillMaxHeight() else Modifier.heightIn(max = 560.dp))
                 .background(colors.surface)
                 .padding(horizontal = 10.dp, vertical = 6.dp)
                 .verticalScroll(rememberScrollState()),
@@ -1061,12 +1085,16 @@ private fun SheetFrame(
                         )
                     }
                 }
-                KohiCompactAction(label = "CLOSE", onClick = onDismiss)
+                if (!inline) KohiCompactAction(label = "CLOSE", onClick = onDismiss)
             }
             content()
         }
     }
+    if (inline) body() else KohiBottomSheet(onDismiss = onDismiss) { body() }
 }
+
+/** true = [SheetFrame] vẽ tại chỗ (cột chi tiết của màn rộng), không bật bottom sheet. */
+private val LocalInlineSheet = staticCompositionLocalOf { false }
 
 @Composable
 private fun SheetSection(label: String) {

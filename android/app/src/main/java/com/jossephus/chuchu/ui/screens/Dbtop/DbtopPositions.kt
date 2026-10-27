@@ -2,6 +2,7 @@ package com.jossephus.chuchu.ui.screens.Dbtop
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -28,6 +29,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jossephus.chuchu.data.model.dbtop.DappRow
@@ -204,7 +206,8 @@ private fun DappPositionRow(
             if (showYield && row.apr != null && row.apr > 0 && !lending) add("${DeFiFormatter.formatPercent(row.apr, false)} APR")
             // Không có số nào: trước đây rơi về tên giao thức viết hoa ("Solana · USDC" /
             // "SOLANA") — lặp đúng chữ ngay trên. Nói thẳng là vị thế này không sinh lời.
-        }.joinToString(" · ").ifBlank { "no yield" }
+            // Dữ liệu quá hạn (showYield = false) thì KHÔNG biết có lời hay không — "—".
+        }.joinToString(" · ").ifBlank { if (showYield) "no yield" else "—" }
     }
     // Fill nen row: health uu tien (rui ro truoc), khong thi tien trinh option.
     val health = row.health
@@ -1049,15 +1052,73 @@ internal fun YieldInsightPane(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            ChuText("Realized Total (${realized.orders} orders)", style = typography.labelSmall, color = colors.textMuted)
+                            // 27/10 (ảnh máy thật, màn trong): nhãn dài đẩy số xuống dòng thành
+                            // "$2,408.4" + "1". Nhãn co lại và tự cắt, số luôn một dòng.
+                            ChuText(
+                                "Realized · ${realized.orders} orders",
+                                style = typography.labelSmall,
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
                             ChuText(
                                 String.format(Locale.US, "$%,.2f", realized.premium),
                                 style = typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = colors.accent,
+                                maxLines = 1,
                             )
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * POS ở màn rộng (màn trong fold): danh sách trái, cột phải là tấm chi tiết vị thế
+ * đang chọn hoặc YieldInsightPane. Tách khỏi DbtopScreen để render test vẽ đúng
+ * layout này thay vì tự dựng lại (27/10: bản tự dựng thiếu nền cột phải nên ảnh
+ * preview không khớp máy).
+ */
+@Composable
+internal fun PositionsWide(
+    state: DbtopState,
+    selectedRow: DappRow?,
+    selectedKey: String?,
+    currentPerDay: Double?,
+    nowSec: Long,
+    onSelect: (DappRow) -> Unit,
+) {
+    val colors = ChuColors.current
+    Row(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.weight(1.1f).fillMaxHeight()) {
+            PositionsView(
+                rows = state.rows,
+                selectedKey = selectedKey,
+                showYield = currentPerDay != null,
+                nowSec = nowSec,
+                wallet = state.wallet,
+                onSelect = onSelect,
+            )
+        }
+        // 27/10 (ảnh máy thật): cả cột này từng tô nền surface + viền, rồi các card
+        // bên trong lại thêm nền surface + viền — một mảng xám lớn, box lồng box. Cột
+        // giờ nằm trên nền theme; chỉ các card (và tấm chi tiết vị thế) có khung.
+        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            if (selectedRow != null) {
+                Box(Modifier.padding(10.dp).border(1.dp, colors.border)) {
+                    PositionDetailPane(
+                        row = selectedRow,
+                        showYield = currentPerDay != null && (selectedRow.expiry == null || selectedRow.expiry > nowSec),
+                        onClose = { onSelect(selectedRow) },
+                        maxHeight = Dp.Infinity,
+                    )
+                }
+            } else {
+                YieldInsightPane(state = state, currentPerDay = currentPerDay)
             }
         }
     }

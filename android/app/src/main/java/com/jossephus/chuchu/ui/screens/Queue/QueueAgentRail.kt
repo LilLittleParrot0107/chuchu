@@ -2,6 +2,7 @@ package com.jossephus.chuchu.ui.screens.Queue
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -203,7 +204,8 @@ private fun AgentRailSideItem(
                 }
             }
             .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        // Tên hai dòng: chấm trạng thái bám dòng đầu, không trôi giữa khối.
+        verticalAlignment = Alignment.Top,
     ) {
         ChuText(
             runtimeDot(agent),
@@ -211,16 +213,29 @@ private fun AgentRailSideItem(
             color = sessionStatusColor(agent),
         )
         Spacer(Modifier.width(7.dp))
-        ChuText(
-            // 1B (duyệt preview 16/10): tên phiên sạch — hết tiền tố "OC |" lặp.
-            cleanSessionName(agent.name),
-            style = type.label,
-            // 30/9 (user): như tab ngang — nhạt khi chưa mở, đúng màu khi mở.
-            color = if (active) kColor else kColor.copy(alpha = RAIL_IDLE_ALPHA),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        // 27/10 (foldable PA B): tên xuống hai dòng thay vì cắt ở ~15 ký tự
+        // ("Context session ko…"), dòng dưới là câu cuối — nhận ra phiên mà không
+        // phải bấm thử.
+        Column(Modifier.weight(1f)) {
+            ChuText(
+                // 1B (duyệt preview 16/10): tên phiên sạch — hết tiền tố "OC |" lặp.
+                cleanSessionName(agent.name),
+                style = type.label,
+                // 30/9 (user): như tab ngang — nhạt khi chưa mở, đúng màu khi mở.
+                color = if (active) kColor else kColor.copy(alpha = RAIL_IDLE_ALPHA),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (agent.preview.isNotBlank()) {
+                ChuText(
+                    stripPreviewMarkdown(agent.preview),
+                    style = type.labelSmall,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (hasNew) {
             ChuText("●", style = type.labelSmall.copy(fontSize = 7.5.sp), color = colors.accent)
         }

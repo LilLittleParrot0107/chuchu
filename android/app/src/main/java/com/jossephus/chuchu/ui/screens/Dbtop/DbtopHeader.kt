@@ -78,14 +78,15 @@ internal fun DbtopTopBar(
 }
 
 /**
- * Từ bề rộng này thì bốn KPI xếp MỘT hàng.
+ * Từ bề rộng này (đo BÊN TRONG card, chỗ `BoxWithConstraints` đứng) thì bốn KPI
+ * xếp MỘT hàng.
  *
- * Nhãn dài nhất "NET RUN-RATE APR" = 17 ký tự × 7,8dp ≈ 133dp. Cộng phần bao của
- * card (padding 10×2) + Column (12×2) + 3 gap 10dp = 44 + 30 = 74dp, nên cần
- * `4×133 + 74 = 606dp`; làm tròn lên **660dp** cho thoáng. (Bản trước ghi 700dp
- * với lý do "mỗi ô 175dp" — sai, vì chưa trừ 74dp phần bao.)
+ * Nhãn dài nhất "NET RUN-RATE APR" = 17 ký tự × 7,8dp ≈ 133dp; 4 ô + 3 gap 10dp =
+ * 562dp. 27/10: ngưỡng cũ 660dp được so với bề rộng TRONG card nhưng tính như bề
+ * rộng pane, lại dựa trên màn trong 853dp — máy thật (vivo X Fold 5, 520dpi) pane
+ * 612dp → trong card 566dp, nên bốn ô một hàng chưa bao giờ bật.
  */
-private const val KPI_FOUR_UP_MIN_DP = 660f
+private const val KPI_FOUR_UP_MIN_DP = 562f
 
 @Composable
 internal fun DashboardSummary(

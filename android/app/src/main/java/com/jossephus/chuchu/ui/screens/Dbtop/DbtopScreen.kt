@@ -4,7 +4,6 @@ import android.app.Application
 import com.jossephus.chuchu.ui.components.KohiBackHandler
 import androidx.compose.foundation.background
 import com.jossephus.chuchu.ui.layout.windowSizeOf
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,7 +43,8 @@ import com.jossephus.chuchu.data.model.dbtop.HealthRisk
 import com.jossephus.chuchu.data.model.dbtop.healthRisk
 import com.jossephus.chuchu.ui.components.DAYS_PER_MONTH
 import com.jossephus.chuchu.ui.components.chart.CashflowEngine
-import com.jossephus.chuchu.ui.components.LocalDashboardRefined
+import com.jossephus.chuchu.ui.components.KohiBottomSheet
+import com.jossephus.chuchu.ui.components.DashboardTheme
 import com.jossephus.chuchu.ui.components.KohiNoticeBand
 import com.jossephus.chuchu.ui.components.KohiSubTabs
 import com.jossephus.chuchu.ui.components.rememberTallSafeInsets
@@ -149,7 +149,7 @@ fun DbtopScreen(
         onPauseOrDispose { viewModel.stopPolling() }
     }
 
-    CompositionLocalProvider(LocalDashboardRefined provides true) {
+    DashboardTheme {
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -278,49 +278,17 @@ fun DbtopScreen(
                 when (DbtopGroup.groupOf(page)) {
                     DbtopGroup.POS -> {
                         if (wide) {
-                            // Layout Master-Detail tối ưu cho màn hình gập mở rộng của Vivo X Fold 5
-                            Row(
-                                modifier = Modifier.fillMaxSize(),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1.1f)
-                                        .fillMaxHeight(),
-                                ) {
-                                    PositionsView(
-                                        rows = ui.state.rows,
-                                        selectedKey = ui.selectedPositionKey,
-                                        showYield = currentPerDay != null,
-                                        nowSec = nowSec,
-                                        wallet = ui.state.wallet,
-                                        onSelect = { row ->
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            viewModel.togglePosition(row.positionKey())
-                                        },
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                        .background(colors.surface)
-                                        .border(1.dp, colors.border),
-                                ) {
-                                    if (selectedRow != null) {
-                                        PositionDetailPane(
-                                            row = selectedRow,
-                                            showYield = currentPerDay != null && (selectedRow.expiry == null || selectedRow.expiry > nowSec),
-                                            onClose = { viewModel.togglePosition(selectedRow.positionKey()) },
-                                            maxHeight = androidx.compose.ui.unit.Dp.Infinity,
-                                        )
-                                    } else {
-                                        YieldInsightPane(
-                                            state = ui.state,
-                                            currentPerDay = currentPerDay,
-                                        )
-                                    }
-                                }
-                            }
+                            PositionsWide(
+                                state = ui.state,
+                                selectedRow = selectedRow,
+                                selectedKey = ui.selectedPositionKey,
+                                currentPerDay = currentPerDay,
+                                nowSec = nowSec,
+                                onSelect = { row ->
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.togglePosition(row.positionKey())
+                                },
+                            )
                         } else {
                             PositionsView(
                                 rows = ui.state.rows,
@@ -357,6 +325,22 @@ fun DbtopScreen(
                         filter = ui.projFilter,
                         onFilter = viewModel::setProjectFilter,
                     )
+                    }
+                }
+            }
+
+            // Màn hẹp: chi tiết là BOTTOM SHEET (user đòi 27/8). 23/10 refactor PROJ
+            // (29e6f43) lỡ xoá khối này nên bấm vị thế ở màn ngoài không ra gì (27/10).
+            if (!wide && currentGroup == DbtopGroup.POS) {
+                selectedRow?.let { row ->
+                    val dismiss = { viewModel.togglePosition(row.positionKey()) }
+                    KohiBottomSheet(onDismiss = dismiss) {
+                        PositionDetailPane(
+                            row = row,
+                            showYield = currentPerDay != null && (row.expiry == null || row.expiry > nowSec),
+                            onClose = dismiss,
+                            maxHeight = 560.dp,
+                        )
                     }
                 }
             }

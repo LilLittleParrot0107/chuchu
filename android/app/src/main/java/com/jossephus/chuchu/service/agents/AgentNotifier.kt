@@ -167,7 +167,7 @@ object AgentNotifier {
             AgentAlertKind.Done,
             TEST_PANE,
             "kohi · test",
-            "Bong bóng thử nghiệm — nếu anh thấy nó nổi ở cạnh màn hình, mọi thứ đã chạy.",
+            "Test bubble — if it floats at the screen edge, bubbles work.",
         )
     }
 
@@ -273,11 +273,11 @@ object AgentNotifier {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setSubText(
                 if (anchored) {
-                    "· ĐANG MỞ"
+                    "· OPEN"
                 } else {
                     when (snapshot.kind) {
                         AgentAlertKind.NeedsYou -> "● NEEDS YOU"
-                        AgentAlertKind.Done -> "✓ XONG"
+                        AgentAlertKind.Done -> "✓ DONE"
                     }
                 },
             )
@@ -347,7 +347,10 @@ object AgentNotifier {
         }.getOrNull()
         val bubbleInfo = when {
             !bubbleWindow -> "disabled"
-            posted == null -> "no-notification"
+            // notify() là bất đồng bộ: đọc lại ngay thường chưa thấy dù nó vẫn hiện bình
+            // thường (log 27/10 01:56 ghi "no-notification" nhưng bubble vẫn mở). Ghi đúng
+            // là "chưa thấy", đừng đọc như lỗi.
+            posted == null -> "not-listed-yet"
             Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> "pre-q"
             posted.bubbleMetadata == null -> "no-meta"
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->

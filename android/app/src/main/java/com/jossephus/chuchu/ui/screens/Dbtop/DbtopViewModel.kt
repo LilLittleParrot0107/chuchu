@@ -41,10 +41,11 @@ import kotlinx.coroutines.withContext
 // 23/10 nhưng khoảng trang thì không. Hệ quả người dùng thấy: đứng ở PROJ vuốt
 // sang phải thì nội dung y hệt hiện lại thêm hai lần, và `PAGE_COUNT = 6` khai
 // sáu trang trong khi chỉ có bốn màn thật.
+// 27/10 (user): WATCH lên trước SPEND.
 enum class DbtopGroup(val tab: String, val pages: IntRange) {
     POS("POS", 0..0),
-    SPEND("SPEND", 1..1),
-    WATCH("WATCH", 2..2),
+    WATCH("WATCH", 1..1),
+    SPEND("SPEND", 2..2),
     PROJ("PROJ", 3..3);
 
     val firstPage: Int get() = pages.first
