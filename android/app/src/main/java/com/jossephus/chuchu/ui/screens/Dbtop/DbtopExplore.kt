@@ -624,6 +624,19 @@ internal fun WatchlistMergedPane(
     val gains = explorer?.gain ?: emptyList()
     val imgs = explorer?.imgs ?: emptyMap()
 
+    // Một dòng token của m — dùng chung cho nhánh một cột và hai cột.
+    @Composable
+    fun TokenRow(token: WatchlistTokenItem) = WatchlistTokenRow(
+        token = token,
+        img = imgs[token.symbol],
+        // BTC chỉ để xem giá (6/10 user: riêng BTC không hiện số đang giữ).
+        hold = if (token.symbol.equals("BTC", ignoreCase = true)) null
+        else if (token.totalUsd > 0.0) formatMoney(token.totalUsd, moneyDisplay, vndRate, compact = true)
+        else "—",
+        compact = compact,
+        showDivider = !merged,
+    )
+
     // 26/10 (user: "dashboard chưa tối ưu cho foldable"): ở màn trong (853dp) một
     // cột danh sách token trải hết 833dp cho 3 con số, còn gainers nằm dưới phải
     // cuộn mới thấy. Hai cột khi đủ chỗ: token trái, gainer phải.
@@ -635,18 +648,7 @@ internal fun WatchlistMergedPane(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(bottom = 8.dp),
             ) {
-                items(items, key = { "tok:" + it.symbol }) { token ->
-                    WatchlistTokenRow(
-                        token = token,
-                        img = imgs[token.symbol],
-                        hold = if (token.symbol.equals("BTC", ignoreCase = true)) null
-                        else if (token.totalUsd > 0.0) formatMoney(token.totalUsd, moneyDisplay, vndRate, compact = true)
-                        else "—",
-                        compact = compact,
-                        bareHold = merged,
-                        showDivider = !merged,
-                    )
-                }
+                items(items, key = { "tok:" + it.symbol }) { token -> TokenRow(token) }
                 if (items.isEmpty()) item(key = "empty-tok") { EmptyPane("NO TOKENS IN WATCHLIST") }
             }
             Box(
@@ -674,18 +676,7 @@ internal fun WatchlistMergedPane(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 8.dp),
         ) {
-            items(items, key = { "tok:" + it.symbol }) { token ->
-                WatchlistTokenRow(
-                    token = token,
-                    img = imgs[token.symbol],
-                    hold = if (token.symbol.equals("BTC", ignoreCase = true)) null
-                    else if (token.totalUsd > 0.0) formatMoney(token.totalUsd, moneyDisplay, vndRate, compact = true)
-                    else "—",
-                    compact = compact,
-                    bareHold = merged,
-                    showDivider = !merged,
-                )
-            }
+            items(items, key = { "tok:" + it.symbol }) { token -> TokenRow(token) }
             if (items.isEmpty()) {
                 item(key = "empty-tok") { EmptyPane("NO TOKENS IN WATCHLIST") }
             }

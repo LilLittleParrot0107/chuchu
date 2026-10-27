@@ -32,9 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.jossephus.chuchu.ui.components.KohiCompactAction
@@ -51,7 +49,6 @@ import com.jossephus.chuchu.data.model.dbtop.SpendingState
 import com.jossephus.chuchu.data.model.explorer.ExplorerState
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.components.ChuCard
-import com.jossephus.chuchu.ui.components.LocalDashboardRefined
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.KohiSectionBand
 import com.jossephus.chuchu.ui.components.KohiSelectableRow
@@ -84,8 +81,6 @@ internal fun WatchlistTokenRow(
     hold: String?,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
-    /** true = in trần số, bỏ chữ "hold" (bubble MONEY: danh sách gộp, không cần nhãn). */
-    bareHold: Boolean = false,
     /** false = không vẽ vạch dưới hàng (bubble MONEY gộp vùng). */
     showDivider: Boolean = true,
 ) {
@@ -115,7 +110,7 @@ internal fun WatchlistTokenRow(
             // hold = null: ẩn hẳn dòng số đang giữ (6/10 user: riêng BTC không hiện).
             hold?.let {
                 ChuText(
-                    if (bareHold) it else "hold $it",
+                    "hold $it",
                     style = type.labelSmall.copy(
                         fontFamily = FontFamily.Monospace,
                         fontFeatureSettings = "tnum",
@@ -659,21 +654,9 @@ private fun SpendCell(
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    val refined = LocalDashboardRefined.current
-    val bg: Brush = if (refined) {
-        Brush.verticalGradient(
-            listOf(
-                lerp(colors.surface, Color.White, 0.015f),
-                colors.surface,
-                lerp(colors.surface, Color.Black, 0.010f),
-            ),
-        )
-    } else {
-        Brush.verticalGradient(listOf(colors.surface, colors.surface))
-    }
     Column(
         modifier = modifier
-            .background(bg)
+            .background(colors.surface)
             .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
         ChuText(

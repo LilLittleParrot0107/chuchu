@@ -19,14 +19,14 @@ import com.jossephus.chuchu.ui.theme.mix
  * pha trắng làm mất sắc của theme (Banana Blueberry: nền tím #191323 → card xám
  * #3a3644), cộng foreground vốn xám (#cccccc) nên chữ, card, vạch cùng một dải xám.
  * Trong Dashboard: card cùng sắc với nền (sáng hơn 8%, không pha trắng), chữ sáng
- * hơn, và [LocalDashboardRefined] bỏ viền card. Vạch dưới hàng GIỮ (user 27/10:
+ * hơn, và [LocalInDashboard] bỏ viền card. Vạch dưới hàng GIỮ (user 27/10:
  * "không có vạch ngang phân cách khó đọc").
  */
 @Composable
 fun DashboardTheme(content: @Composable () -> Unit) {
     CompositionLocalProvider(
         LocalChuColors provides ChuColors.current.tintedForDashboard(),
-        LocalDashboardRefined provides true,
+        LocalInDashboard provides true,
         content = content,
     )
 }

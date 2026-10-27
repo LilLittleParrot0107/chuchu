@@ -5,6 +5,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
+import com.jossephus.chuchu.ui.screens.Queue.ConversationItem
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,12 +70,10 @@ import com.jossephus.chuchu.ui.screens.Dbtop.DbtopViewModel
 import com.jossephus.chuchu.ui.screens.Dbtop.WatchlistMergedPane
 import com.jossephus.chuchu.ui.screens.Dbtop.buildWatchlist
 import com.jossephus.chuchu.ui.screens.Dbtop.formatMoney
-import com.jossephus.chuchu.ui.screens.Queue.AgentRailOrientation
 import com.jossephus.chuchu.ui.screens.Queue.ChatMessage
 import com.jossephus.chuchu.ui.screens.Queue.ChatThreadView
 import com.jossephus.chuchu.ui.screens.Queue.ChatUiState
 import com.jossephus.chuchu.ui.screens.Queue.QueueAgent
-import com.jossephus.chuchu.ui.screens.Queue.QueueAgentRail
 import com.jossephus.chuchu.ui.screens.Queue.cleanSessionName
 import com.jossephus.chuchu.ui.screens.Queue.QueueComposer
 import com.jossephus.chuchu.ui.screens.Queue.QueueViewModel
@@ -83,14 +86,13 @@ import com.jossephus.chuchu.ui.theme.ChuTypography
 import com.jossephus.chuchu.ui.theme.sessionColor
 import java.time.LocalDate
 import java.time.ZoneOffset
-import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
  * Bubble shell (Android 17 app-bubbles / cửa sổ đa nhiệm thấp) — bản gọn của app:
  * màn CHAT (band + transcript + rail phiên + composer) và màn MONEY (thu nhập +
  * WATCH gộp token/gainers). Không phải chế độ màn mới của Queue/Dashboard: chỉ là
- * composition riêng, tái dùng NGUYÊN các mảnh có sẵn (ChatThreadView, QueueAgentRail,
+ * composition riêng, tái dùng NGUYÊN các mảnh có sẵn (ChatThreadView, ConversationItem,
  * QueueComposer, WatchlistMergedPane) nên hành vi chat/blocked/WATCH không lệch bản đầy đủ.
  *
  * Điều kiện vào bubble: cửa sổ thấp (xem [bubbleWindowEligible]) — Android 17 mở app
@@ -163,12 +165,13 @@ fun BubbleShell(
     }
     // Badge trên tab CHAT: số phiên có tin mới (cùng luật chấm "tin mới" của rail/roster).
     val unreadSessions = ui.state.agents.count { it.chatRev != null && it.chatRev != chatSeen[it.pane] }
-    // 1B (duyệt preview 16/10): tên phiên sạch — hết tiền tố "OC |" lặp.
-    val title = chatAgent?.name?.let { cleanSessionName(it) }?.uppercase(Locale.US)
-        ?.takeIf { it.isNotBlank() } ?: "KOHI"
-    val titleColor = chatAgent
-        ?.let { AgentKind.of(it.agent).sessionColor(it.name) }
-        ?: colors.textPrimary
+    // 1B (duyệt preview 16/10): tên phiên sạch — hết tiền tố "OC |" lặp. 27/10: chữ
+    // thường (IN HOA bị cắt "KOHI REMAI…"); tab MONEY không dính tên phiên chat.
+    val title = if (segment == SEG_MONEY) "Money"
+    else chatAgent?.name?.let { cleanSessionName(it) }?.takeIf { it.isNotBlank() } ?: "kohi"
+    val titleColor = if (segment == SEG_MONEY) colors.textPrimary
+    else chatAgent?.let { AgentKind.of(it.agent).sessionColor(it.name) } ?: colors.textPrimary
+    var picking by rememberSaveable { mutableStateOf(false) }
 
     // Chat chỉ chạy khi "queue đang hiện" + online — cùng hợp đồng với màn Queue đầy đủ.
     LifecycleResumeEffect(queueVm) {
@@ -196,6 +199,7 @@ fun BubbleShell(
             unreadSessions = unreadSessions,
             onSegment = { segment = it },
             onExpand = onExpand,
+            onTitleClick = if (segment == SEG_CHAT && ui.state.agents.size > 1) ({ picking = true }) else null,
         )
         when (segment) {
             SEG_MONEY -> BubbleMoneyPane(Modifier.fillMaxWidth().weight(1f))
@@ -206,6 +210,8 @@ fun BubbleShell(
                 prompt = prompt,
                 onPromptChange = { prompt = it },
                 listState = listState,
+                picking = picking,
+                onPickDone = { picking = false },
                 onSend = {
                     val text = prompt.trim()
                     if (text.isNotEmpty()) {
@@ -248,6 +254,8 @@ internal fun BubbleBand(
     unreadSessions: Int,
     onSegment: (String) -> Unit,
     onExpand: () -> Unit,
+    /** Bấm tên phiên → danh sách phiên (thay hàng tab ngang ở đáy, 27/10). null = không bấm được. */
+    onTitleClick: (() -> Unit)? = null,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
@@ -259,24 +267,27 @@ internal fun BubbleBand(
     ) {
         // Nhóm trái co giãn: cửa sổ siêu hẹp (bubble ~267dp) title cắt ellipsis,
         // segmented + ⤢ LUÔN giữ chỗ — trước đây title cứng 16 ký tự đẩy 2 thứ đó ra ngoài mép.
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+        // 27/10: bỏ hậu tố "· CHAT/MONEY" — ô CHAT|MONEY ngay cạnh đã nói đang ở đâu.
+        Row(
+            Modifier
+                .weight(1f)
+                .then(if (onTitleClick != null) Modifier.noRippleClickable(onClick = onTitleClick) else Modifier),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             ChuText("●", style = type.labelSmall, color = titleColor)
             Spacer(Modifier.width(5.dp))
             ChuText(
                 title,
-                style = type.label.copy(fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 0.5.sp),
+                style = type.label.copy(fontWeight = FontWeight.Bold, fontSize = 13.sp),
                 color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            Spacer(Modifier.width(5.dp))
-            ChuText(
-                "· ${if (segment == SEG_MONEY) "MONEY" else "CHAT"}",
-                style = type.labelSmall,
-                color = colors.textSecondary,
-                maxLines = 1,
-            )
+            if (onTitleClick != null) {
+                Spacer(Modifier.width(4.dp))
+                ChuText("▾", style = type.labelSmall, color = colors.textMuted)
+            }
         }
         Spacer(Modifier.width(6.dp))
         BubbleSegment(segment, unreadSessions, onSegment)
@@ -343,6 +354,8 @@ private fun BubbleChatPane(
     prompt: String,
     onPromptChange: (String) -> Unit,
     listState: LazyListState,
+    picking: Boolean,
+    onPickDone: () -> Unit,
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -388,6 +401,8 @@ private fun BubbleChatPane(
         onRetryState = { vm.refreshNow() },
         onConsumeFeedback = vm::consumeFeedback,
         composerFocus = composerFocus,
+        picking = picking,
+        onPickDone = onPickDone,
         modifier = modifier,
     )
 }
@@ -418,10 +433,17 @@ internal fun BubbleChatLayout(
     onRetryState: () -> Unit,
     onConsumeFeedback: (Long) -> Unit,
     composerFocus: FocusRequester,
+    picking: Boolean = false,
+    onPickDone: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
     val keyboard = LocalSoftwareKeyboardController.current
+    if (picking) {
+        KohiBottomSheet(onDismiss = onPickDone) {
+            BubbleSessionList(agents, chat.pane, chatSeen, onPick = { onSwitch(it); onPickDone() })
+        }
+    }
     Box(modifier) {
         Column(Modifier.fillMaxSize()) {
             if (chat.pane != null) {
@@ -438,15 +460,11 @@ internal fun BubbleChatLayout(
                     composerFocus = composerFocus,
                     keyboard = keyboard,
                     modifier = Modifier.fillMaxWidth().weight(1f),
+                    // 27/10: bỏ dòng thư mục — cửa sổ bubble thấp, tên phiên đã nói phiên nào.
+                    showMeta = false,
                 )
-                QueueAgentRail(
-                    agents = agents,
-                    currentPane = chat.pane,
-                    chatSeen = chatSeen,
-                    onSwitch = onSwitch,
-                    orientation = AgentRailOrientation.Horizontal,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                // 27/10: bỏ hàng tab phiên ngang ở đáy (tên cắt ~12 ký tự, phải cuộn
+                // ngang mới thấy). Chuyển phiên bằng tên phiên trên dải tiêu đề.
                 feedback
                     ?.takeIf { bubbleFeedbackBandVisible(it.tone) }
                     ?.let {
@@ -486,6 +504,33 @@ internal fun BubbleChatLayout(
                         KohiCompactAction("RETRY", onClick = onRetryState)
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Danh sách chọn phiên của bubble — cùng thẻ phiên với trang Chat (tên · giờ · câu cuối). */
+@Composable
+internal fun BubbleSessionList(
+    agents: List<QueueAgent>,
+    current: String?,
+    chatSeen: Map<String, String>,
+    onPick: (String) -> Unit,
+) {
+    val colors = ChuColors.current
+    LazyColumn(
+        modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).background(colors.surface),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        items(agents, key = { it.pane }) { agent ->
+            Box(
+                Modifier.then(
+                    if (agent.pane == current) Modifier.border(1.dp, colors.accent.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                    else Modifier,
+                ),
+            ) {
+                ConversationItem(agent, chatSeen, previewLines = 1, onClick = { onPick(agent.pane) })
             }
         }
     }

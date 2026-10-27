@@ -14,7 +14,7 @@ import androidx.compose.ui.unit.dp
 import com.jossephus.chuchu.ui.theme.ChuColors
 
 /** true trong Dashboard ([DashboardTheme]): card nền phẳng, không viền. */
-val LocalDashboardRefined = compositionLocalOf { false }
+val LocalInDashboard = compositionLocalOf { false }
 
 @Composable
 fun ChuCard(
@@ -26,7 +26,7 @@ fun ChuCard(
     val shape = RectangleShape
     // 27/10: Dashboard nhuộm theme — card đã khác nền bằng sắc, viền chỉ thêm một
     // đường kẻ nữa vào màn vốn đã nhiều vạch (user: "gạch ngang nhiều quá").
-    val dashboard = LocalDashboardRefined.current
+    val dashboard = LocalInDashboard.current
     Column(
         modifier = modifier
             .background(background, shape)
