@@ -392,9 +392,9 @@ internal fun SpendingView(
                             value = cell.spendUsd?.let { neg + money(it, compact = true) } ?: "—",
                             highlight = cell.month == nowMonth,
                             modifier = Modifier.weight(1f),
-                            // 27/10: số thứ hai trong ô là FLOW ròng của tháng — trước đây
-                            // không nhãn, đứng ngay dưới số chi nên đọc như một số chi khác.
-                            flow = fnet?.let { "flow " + (if (it >= 0 && !hidden) "+" else "") + money(it, compact = true) },
+                            // Số thứ hai trong ô là FLOW ròng của tháng (màu +/− tách nó khỏi số
+                            // chi). 28/10 user bỏ nhãn "flow " thêm 27/10 — thừa chữ.
+                            flow = fnet?.let { (if (it >= 0 && !hidden) "+" else "") + money(it, compact = true) },
                             flowPositive = (fnet ?: 0.0) >= 0,
                         )
                     }

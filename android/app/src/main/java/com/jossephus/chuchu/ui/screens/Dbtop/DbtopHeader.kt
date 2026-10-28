@@ -118,16 +118,18 @@ internal fun DashboardSummary(
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val fourUp = maxWidth >= KPI_FOUR_UP_MIN_DP.dp
                 val netApr = if (loaded) kpis.netRunRateApr else null
-                val cells = listOf<@Composable (Modifier) -> Unit>(
-                    { m ->
+                // a = căn ngang của ô; null = mặc định của bố cục hai hàng (alignEnd).
+                val cells = listOf<@Composable (Modifier, Alignment.Horizontal?) -> Unit>(
+                    { m, a ->
                         MetricCell(
                             label = "NET WORTH",
                             value = if (loaded) formatMoney(netWorth, moneyDisplay, vndRate) else "—",
                             color = colors.accent,
+                            align = a,
                             modifier = m.clickable(onClick = onCycleMoney),
                         )
                     },
-                    { m ->
+                    { m, a ->
                         MetricCell(
                             label = "YIELD / DAY",
                             value = perDay?.let { (if (it >= 0 && moneyDisplay != MoneyDisplay.HIDDEN) "+" else "") + formatMoney(it, moneyDisplay, vndRate) } ?: "—",
@@ -136,11 +138,12 @@ internal fun DashboardSummary(
                                 perDay < 0 -> colors.error
                                 else -> colors.success
                             },
-                            alignEnd = !fourUp,
+                            alignEnd = true,
+                            align = a,
                             modifier = m,
                         )
                     },
-                    { m ->
+                    { m, a ->
                         MetricCell(
                             label = "NET RUN-RATE APR",
                             value = netApr?.let { String.format(Locale.US, "%s%.1f%%", if (it >= 0) "+" else "", it) } ?: "--",
@@ -149,25 +152,37 @@ internal fun DashboardSummary(
                                 netApr >= 0 -> colors.success
                                 else -> colors.error
                             },
+                            align = a,
                             modifier = m,
                         )
                     },
-                    { m ->
+                    { m, a ->
                         MetricCell(
                             label = "GROSS APR",
                             value = if (loaded) kpis.grossApr?.let { String.format(Locale.US, "%.1f%%", it) } ?: "--" else "--",
                             color = colors.accent,
-                            alignEnd = !fourUp,
+                            alignEnd = true,
+                            align = a,
                             modifier = m,
                         )
                     },
                 )
                 if (fourUp) {
+                    // 28/10 (user: "dữ liệu hiển thị ko đối xứng"): bốn ô weight(1f) cùng căn
+                    // trái → chữ dồn mép trái từng ô, ô cuối chừa một khoảng trống to bên phải.
+                    // Giờ ô đầu sát mép trái, ô cuối sát mép phải, hai ô giữa căn giữa, khe giữa
+                    // các ô bằng nhau (SpaceBetween) — hai mép card soi gương nhau.
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        cells.forEach { cell -> cell(Modifier.weight(1f)) }
+                        cells.forEachIndexed { i, cell ->
+                            cell(Modifier, when (i) {
+                                0 -> Alignment.Start
+                                cells.lastIndex -> Alignment.End
+                                else -> Alignment.CenterHorizontally
+                            })
+                        }
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -176,8 +191,8 @@ internal fun DashboardSummary(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            cells[0](Modifier)
-                            cells[1](Modifier)
+                            cells[0](Modifier, null)
+                            cells[1](Modifier, null)
                         }
                         Box(
                             modifier = Modifier
@@ -189,8 +204,8 @@ internal fun DashboardSummary(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            cells[2](Modifier.weight(1f))
-                            cells[3](Modifier.weight(1f))
+                            cells[2](Modifier.weight(1f), null)
+                            cells[3](Modifier.weight(1f), null)
                         }
                     }
                 }
@@ -206,12 +221,13 @@ internal fun MetricCell(
     color: Color,
     alignEnd: Boolean = false,
     modifier: Modifier = Modifier,
+    align: Alignment.Horizontal? = null,
 ) {
     val type = ChuTypography.current
     val colors = ChuColors.current
     Column(
         modifier = modifier,
-        horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
+        horizontalAlignment = align ?: if (alignEnd) Alignment.End else Alignment.Start,
     ) {
         ChuText(label, style = type.labelSmall, color = colors.textMuted, maxLines = 1)
         ChuText(
