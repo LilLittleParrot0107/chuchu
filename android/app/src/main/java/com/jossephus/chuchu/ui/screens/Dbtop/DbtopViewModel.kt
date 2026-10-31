@@ -12,6 +12,7 @@ import com.jossephus.chuchu.data.model.dbtop.DbtopState
 import com.jossephus.chuchu.data.model.dbtop.FlowState
 import com.jossephus.chuchu.data.model.dbtop.SpendingState
 import com.jossephus.chuchu.data.model.explorer.ExplorerState
+import com.jossephus.chuchu.data.model.explorer.decodeExplorer
 import com.jossephus.chuchu.data.network.DbtopClient
 import com.jossephus.chuchu.data.network.JsonFileClient
 import com.jossephus.chuchu.data.repository.DbtopCacheManager
@@ -259,6 +260,7 @@ class DbtopViewModel(
         _ui.update { it.copy(moneyDisplay = MoneyDisplay.fromId(settings.dbtopMoneyDisplay)) }
         // 1. Khởi nạp Offline Cache tức thì (0ms Instant Load)
         loadCachedSnapshot()
+        loadCachedExplorer()
         // 2. Chạy ngầm tải bản mới nhất từ server
         refreshNow()
     }
@@ -294,6 +296,14 @@ class DbtopViewModel(
                     freshness = freshness,
                 )
             }
+        }
+    }
+
+    /** WATCH có số ngay cả khi lượt tải đầu fail (xem DbtopCacheManager.saveExplorer). */
+    private fun loadCachedExplorer() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cached = cacheManager.loadExplorer() ?: return@launch
+            _ui.update { if (it.explorer == null) it.copy(explorer = cached) else it }
         }
     }
 
@@ -376,6 +386,7 @@ class DbtopViewModel(
             is JsonFileClient.FetchResult.Fresh -> {
                 lastExplorerDiag = null
                 _ui.update { it.copy(explorer = explorerResult.state) }
+                withContext(Dispatchers.IO) { cacheManager.saveExplorer(explorerResult.raw) }
             }
             is JsonFileClient.FetchResult.Failed ->
                 diagExplorer(settings.resolvedExplorerUrl, explorerSrc.lastError.ifBlank { "?" })
@@ -496,7 +507,12 @@ class DbtopViewModel(
         val url = settings.resolvedExplorerUrl
         val existing = explorerClient
         if (existing != null && url == explorerClientUrl) return existing
-        return JsonFileClient(url, ExplorerState.serializer()).also {
+        // ~400KB, không gzip qua dufs: 5s đọc dễ hụt lúc 4G yếu/tailscale vừa thức dậy.
+        return JsonFileClient(
+            url, ExplorerState.serializer(),
+            connectTimeoutMs = 10_000, readTimeoutMs = 15_000,
+            decode = ::decodeExplorer,
+        ).also {
             explorerClient = it
             explorerClientUrl = url
         }

@@ -360,4 +360,29 @@ class ExplorerRealPayloadTest {
         assertTrue(t.sym.isNotBlank())
         assertTrue((t.px ?: 0.0) > 0.0)
     }
+
+    /** 31/10: một mục lệch kiểu (sym là object, details hỏng) chỉ mất mục đó, không mất cả WATCH. */
+    @Test
+    fun `mot muc hong khong giet ca file`() {
+        val json = """
+{"ts":"18:16 31/10","gain":[{"sym":"OK1","chg24":30.1},{"sym":{"x":1},"chg24":"?"},{"sym":"OK2"}],
+ "trend":[{"sym":"BTC","px":1.0}],"imgs":{"BTC":"u","BAD":[1]},
+ "details":{"a":{"slug":"a","name":"A"},"b":[1,2]}}
+"""
+        val s = decodeExplorer(json)
+        assertEquals("18:16 31/10", s.ts)
+        assertEquals(listOf("OK1", "OK2"), s.gain.map { it.sym })
+        assertEquals(1, s.trend.size)
+        assertEquals(setOf("BTC"), s.imgs.keys)
+        assertEquals(setOf("a"), s.details.keys)
+    }
+
+    /** File đang serve thật (nếu chạy trên máy pipeline) phải decode NGUYÊN KHỐI, không rơi xuống đường vá. */
+    @Test
+    fun `explorer json dang serve decode nguyen khoi`() {
+        val f = java.io.File("/home/a/chuchu/market/out/explorer.json")
+        org.junit.Assume.assumeTrue(f.exists())
+        val s = DbtopJson.decodeFromString(ExplorerState.serializer(), f.readText())
+        assertTrue("gain phải có", s.gain.isNotEmpty())
+    }
 }

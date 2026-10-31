@@ -1,6 +1,8 @@
 package com.jossephus.chuchu.data.model.explorer
 
+import com.jossephus.chuchu.data.model.dbtop.DbtopJson
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.PrimitiveKind
@@ -9,10 +11,13 @@ import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.descriptors.nullable
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonObject
 
 /**
  * Payload out/explorer.json do mkt/explorer.py gộp (26/9): newprojects + scout +
@@ -41,6 +46,41 @@ data class ExplorerState(
     /** Dossier 24h theo slug: nguồn sự thật cho sheet dự án. */
     val details: Map<String, ExplorerProjectDetail> = emptyMap(),
 )
+
+/**
+ * Decode explorer.json mà một phần tử hỏng KHÔNG kéo chết cả file.
+ *
+ * 31/10 (user: "sao thi thoảng explorer data của watch lại chết"): kotlinx ném lỗi cho cả
+ * payload khi một trường lệch kiểu — 26–27/10 một `age_d` lẻ trong MỘT dossier làm WATCH
+ * trống 448 lượt poll liền. Lenient serializer chỉ vá đúng trường đã biết; pipeline đổi
+ * thêm trường nào là lại có cơ hội chết. Nên: thử decode nguyên khối (đường nhanh), hỏng
+ * thì tách từng mục — gainer/trend/dossier lỗi bị bỏ riêng, phần còn lại vẫn lên.
+ * Body không phải JSON (cụt, HTML lỗi) thì vẫn ném — để client giữ bản cũ.
+ */
+fun decodeExplorer(body: String): ExplorerState =
+    runCatching { DbtopJson.decodeFromString(ExplorerState.serializer(), body) }
+        .getOrElse { decodeExplorerPiecewise(body) }
+
+private fun decodeExplorerPiecewise(body: String): ExplorerState {
+    val root = DbtopJson.parseToJsonElement(body).jsonObject
+    fun str(k: String) = (root[k] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: ""
+    fun <T> list(k: String, s: KSerializer<T>): List<T> =
+        (root[k] as? JsonArray).orEmpty().mapNotNull { runCatching { DbtopJson.decodeFromJsonElement(s, it) }.getOrNull() }
+    fun <T> map(k: String, s: KSerializer<T>): Map<String, T> =
+        (root[k] as? JsonObject).orEmpty().mapNotNull { (key, el) ->
+            runCatching { DbtopJson.decodeFromJsonElement(s, el) }.getOrNull()?.let { key to it }
+        }.toMap()
+    return ExplorerState(
+        ts = str("ts"), tsnp = str("tsnp"), tssc = str("tssc"), tsdc = str("tsdc"),
+        tstr = str("tstr"), tsdt = str("tsdt"),
+        gmin = (root["gmin"] as? JsonPrimitive)?.doubleOrNull,
+        imgs = map("imgs", String.serializer()),
+        trend = list("trend", ExplorerTrend.serializer()),
+        gain = list("gain", ExplorerGain.serializer()),
+        yields = list("yields", ExplorerYield.serializer()),
+        details = map("details", ExplorerProjectDetail.serializer()),
+    )
+}
 
 /**
  * `out/projects.json` (23/10) — bảng dự án duy nhất do `mkt discover2` ghi.

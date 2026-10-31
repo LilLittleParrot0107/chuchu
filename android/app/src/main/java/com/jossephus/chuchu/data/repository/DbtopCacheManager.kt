@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.jossephus.chuchu.data.model.dbtop.DbtopJson
 import com.jossephus.chuchu.data.model.dbtop.DbtopState
+import com.jossephus.chuchu.data.model.explorer.ExplorerState
+import com.jossephus.chuchu.data.model.explorer.decodeExplorer
+import java.io.File
 
 /** Persists the latest dbtop snapshot so Dashboard can render before polling. */
 class DbtopCacheManager(context: Context) {
@@ -19,6 +22,28 @@ class DbtopCacheManager(context: Context) {
 
     fun loadSnapshot(): DbtopState? = prefs.getString(KEY_SNAPSHOT_JSON, null)
         ?.let { json -> runCatching { DbtopJson.decodeFromString<DbtopState>(json) }.getOrNull() }
+
+    /**
+     * explorer.json (WATCH: token + gainers, dossier dự án) bản tải được gần nhất.
+     * 31/10 (user: "sao thi thoảng explorer data của watch lại chết"): số dashboard có cache
+     * offline nhưng explorer thì không — app mở lại lúc mạng/tailscale chưa thông là WATCH
+     * trống "NO EXPLORER DATA" trong khi phần trên vẫn có số. ~400KB nên ghi file, không
+     * nhét SharedPreferences.
+     */
+    private val explorerFile = File(context.filesDir, "explorer_cache.json")
+
+    fun saveExplorer(raw: String) {
+        if (raw.isBlank()) return
+        runCatching {
+            val tmp = File(explorerFile.path + ".tmp")
+            tmp.writeText(raw)
+            tmp.renameTo(explorerFile)
+        }
+    }
+
+    fun loadExplorer(): ExplorerState? = runCatching {
+        explorerFile.takeIf { it.exists() }?.readText()?.let(::decodeExplorer)
+    }.getOrNull()
 
     private companion object {
         const val PREF_NAME = "chuchu_dbtop_offline_cache"

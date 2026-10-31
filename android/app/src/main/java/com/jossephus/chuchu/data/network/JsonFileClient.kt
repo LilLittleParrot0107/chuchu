@@ -16,12 +16,15 @@ class JsonFileClient<T>(
     private val serializer: KSerializer<T>,
     private val connectTimeoutMs: Int = 5_000,
     private val readTimeoutMs: Int = 5_000,
+    /** Mặc định decode thẳng bằng serializer; explorer.json truyền bản chịu lỗi từng phần. */
+    private val decode: (String) -> T = { DbtopJson.decodeFromString(serializer, it) },
 ) {
     private var cachedEtag: String? = null
     private var cachedLastModified: String? = null
 
     sealed interface FetchResult<out T> {
-        data class Fresh<T>(val state: T) : FetchResult<T>
+        /** `raw`: body vừa tải — để ai cần lưu cache ra đĩa thì lưu. */
+        data class Fresh<T>(val state: T, val raw: String = "") : FetchResult<T>
         data object Unchanged : FetchResult<Nothing>
         data object Failed : FetchResult<Nothing>
     }
@@ -48,11 +51,11 @@ class JsonFileClient<T>(
                     HttpURLConnection.HTTP_NOT_MODIFIED -> FetchResult.Unchanged
                     HttpURLConnection.HTTP_OK -> {
                         val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                        val parsed = DbtopJson.decodeFromString(serializer, body)
+                        val parsed = decode(body)
                         // Ghi validator SAU khi decode xong — cùng lý do với DbtopClient.
                         conn.getHeaderField("ETag")?.let { cachedEtag = it }
                         conn.getHeaderField("Last-Modified")?.let { cachedLastModified = it }
-                        FetchResult.Fresh(parsed)
+                        FetchResult.Fresh(parsed, body)
                     }
                     else -> {
                         // 26/10: giữ lại LÝ DO. Trước đây mọi lỗi thành `Failed`
