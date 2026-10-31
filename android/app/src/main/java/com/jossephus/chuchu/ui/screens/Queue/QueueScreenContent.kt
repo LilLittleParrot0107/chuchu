@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -303,41 +304,60 @@ private fun ConversationItem(
                 .padding(horizontal = 10.dp, vertical = 7.dp),
         ) {
             // 28/10 (user): tên hai dòng + câu cuối một dòng, như rail khi chat ở màn gập.
-            // Tên ngắn vẫn giữ chỗ dòng thứ hai (minLines) để mọi thẻ cùng cỡ.
-            Row(verticalAlignment = Alignment.Top) {
-                ChuText(
-                    // 1B (duyệt preview 16/10): tên phiên sạch — hết "OC |" lặp.
-                    cleanSessionName(agent.name),
-                    style = type.label.copy(fontWeight = FontWeight.Bold),
-                    color = kColor,
-                    maxLines = 2,
-                    minLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (hasNew) {
-                    Spacer(Modifier.width(6.dp))
-                    ChuText("●", style = type.labelSmall.copy(fontSize = 7.5.sp), color = colors.accent)
-                }
-                Spacer(Modifier.width(8.dp))
-                ChuText(
-                    chatWhen(agent.previewTs),
-                    style = type.labelSmall.copy(textAlign = TextAlign.End),
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                )
-            }
+            // 1/11 (user: "tên 1 dòng thì trống ở giữa"): thẻ luôn đủ 3 dòng — tên ngắn
+            // thì câu cuối lấy dòng thứ hai. label và bodySmall cùng lineHeight 18sp nên
+            // mọi thẻ vẫn cao bằng nhau. Đo tên NGAY trong lượt dàn bố cục (subcompose)
+            // chứ không qua state — state trễ một frame, thẻ chớp 4 dòng rồi mới co lại.
             val preview = agent.preview.ifBlank {
                 if (agent.chatRev != null) "no messages yet" else "no transcript"
             }
-            ChuText(
-                stripPreviewMarkdown(preview),
-                style = type.bodySmall,
-                color = colors.textPrimary.copy(alpha = 0.88f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp),
-            )
+            SubcomposeLayout { constraints ->
+                val loose = constraints.copy(minHeight = 0)
+                var titleLines = 1
+                val head = subcompose("head") {
+                    Row(verticalAlignment = Alignment.Top) {
+                        ChuText(
+                            // 1B (duyệt preview 16/10): tên phiên sạch — hết "OC |" lặp.
+                            cleanSessionName(agent.name),
+                            style = type.label.copy(fontWeight = FontWeight.Bold),
+                            color = kColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                            onTextLayout = { titleLines = it.lineCount.coerceIn(1, 2) },
+                        )
+                        if (hasNew) {
+                            Spacer(Modifier.width(6.dp))
+                            ChuText("●", style = type.labelSmall.copy(fontSize = 7.5.sp), color = colors.accent)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        ChuText(
+                            chatWhen(agent.previewTs),
+                            style = type.labelSmall.copy(textAlign = TextAlign.End),
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                }.map { it.measure(loose) }
+                val lines = 3 - titleLines
+                val body = subcompose("body") {
+                    ChuText(
+                        stripPreviewMarkdown(preview),
+                        style = type.bodySmall,
+                        color = colors.textPrimary.copy(alpha = 0.88f),
+                        maxLines = lines,
+                        minLines = lines,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }.map { it.measure(loose) }
+                val headH = head.maxOfOrNull { it.height } ?: 0
+                val h = headH + (body.maxOfOrNull { it.height } ?: 0)
+                layout(constraints.maxWidth, h.coerceIn(constraints.minHeight, constraints.maxHeight)) {
+                    head.forEach { it.placeRelative(0, 0) }
+                    body.forEach { it.placeRelative(0, headH) }
+                }
+            }
         }
     }
 }

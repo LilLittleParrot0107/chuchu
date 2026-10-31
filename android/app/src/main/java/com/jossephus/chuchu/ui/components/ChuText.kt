@@ -30,6 +30,7 @@ fun ChuText(
     // Cho glyph trang trí (▌, ×, ·): TalkBack không nên đọc "vertical bar" —
     // caller đặt mô tả có nghĩa hoặc gắn vào phần tử cha.
     contentDescription: String? = null,
+    onTextLayout: ((androidx.compose.ui.text.TextLayoutResult) -> Unit)? = null,
 ) {
     // Font dự phòng cho ký tự mà font mono đang chọn không có glyph (20/10): Fira
     // Code/Hack thiếu dấu tiếng Việt, JetBrains Mono thiếu khối ký hiệu — thiếu là
@@ -49,5 +50,6 @@ fun ChuText(
         minLines = minLines,
         overflow = overflow,
         softWrap = softWrap,
+        onTextLayout = onTextLayout,
     )
 }
