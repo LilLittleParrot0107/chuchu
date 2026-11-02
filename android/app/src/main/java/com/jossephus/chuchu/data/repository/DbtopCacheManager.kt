@@ -30,7 +30,8 @@ class DbtopCacheManager(context: Context) {
      * trống "NO EXPLORER DATA" trong khi phần trên vẫn có số. ~400KB nên ghi file, không
      * nhét SharedPreferences.
      */
-    private val explorerFile = File(context.filesDir, "explorer_cache.json")
+    private val dir: File = context.filesDir
+    private val explorerFile = File(dir, "explorer_cache.json")
 
     fun saveExplorer(raw: String) {
         if (raw.isBlank()) return
@@ -43,6 +44,25 @@ class DbtopCacheManager(context: Context) {
 
     fun loadExplorer(): ExplorerState? = runCatching {
         explorerFile.takeIf { it.exists() }?.readText()?.let(::decodeExplorer)
+    }.getOrNull()
+
+    /**
+     * Ba file phụ còn lại (spending/flow/projects) cùng cách với explorer. 2/11 (user: "lại pending
+     * scan bên watch rồi"): chỉ explorer có cache đĩa, nên mở app lúc mạng chưa thông là tab
+     * PROJ/SPEND hiện "SCAN PENDING" dù server có số. Giữ body thô, decode lúc nạp.
+     */
+    fun saveAux(name: String, raw: String) {
+        if (raw.isBlank()) return
+        runCatching {
+            val f = File(dir, "aux_$name.json")
+            val tmp = File(f.path + ".tmp")
+            tmp.writeText(raw)
+            tmp.renameTo(f)
+        }
+    }
+
+    fun loadAux(name: String): String? = runCatching {
+        File(dir, "aux_$name.json").takeIf { it.exists() }?.readText()
     }.getOrNull()
 
     private companion object {

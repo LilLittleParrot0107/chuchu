@@ -8,6 +8,7 @@ import com.jossephus.chuchu.data.model.explorer.ProjectsPayload
 import com.jossephus.chuchu.ui.screens.Dbtop.ProjectFilter
 import com.jossephus.chuchu.data.model.dbtop.DappRow
 import com.jossephus.chuchu.data.model.dbtop.DataFreshness
+import com.jossephus.chuchu.data.model.dbtop.DbtopJson
 import com.jossephus.chuchu.data.model.dbtop.DbtopState
 import com.jossephus.chuchu.data.model.dbtop.FlowState
 import com.jossephus.chuchu.data.model.dbtop.SpendingState
@@ -305,6 +306,18 @@ class DbtopViewModel(
             val cached = cacheManager.loadExplorer() ?: return@launch
             _ui.update { if (it.explorer == null) it.copy(explorer = cached) else it }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            val sp = cacheManager.loadAux("spending")?.let { j -> runCatching { DbtopJson.decodeFromString(SpendingState.serializer(), j) }.getOrNull() }
+            val fl = cacheManager.loadAux("flow")?.let { j -> runCatching { DbtopJson.decodeFromString(FlowState.serializer(), j) }.getOrNull() }
+            val pr = cacheManager.loadAux("projects")?.let { j -> runCatching { DbtopJson.decodeFromString(ProjectsPayload.serializer(), j) }.getOrNull() }
+            _ui.update {
+                it.copy(
+                    spending = it.spending ?: sp,
+                    flow = it.flow ?: fl,
+                    projects = it.projects ?: pr,
+                )
+            }
+        }
     }
 
     // =========================================================================
@@ -369,14 +382,17 @@ class DbtopViewModel(
         val spendingResult = aux.spending
         if (spendingResult is JsonFileClient.FetchResult.Fresh) {
             _ui.update { it.copy(spending = spendingResult.state) }
+            withContext(Dispatchers.IO) { cacheManager.saveAux("spending", spendingResult.raw) }
         }
         val flowResult = aux.flow
         if (flowResult is JsonFileClient.FetchResult.Fresh) {
             _ui.update { it.copy(flow = flowResult.state) }
+            withContext(Dispatchers.IO) { cacheManager.saveAux("flow", flowResult.raw) }
         }
         val projectsResult = aux.projects
         if (projectsResult is JsonFileClient.FetchResult.Fresh) {
             _ui.update { it.copy(projects = projectsResult.state) }
+            withContext(Dispatchers.IO) { cacheManager.saveAux("projects", projectsResult.raw) }
         }
         // 26/10 (user: "cả lô token cũng mất luôn"): tab WATCH trống cả danh sách
         // token LẪN gainers, cả hai đều đọc từ `ui.explorer`. Trước đây nhánh này
@@ -454,7 +470,7 @@ class DbtopViewModel(
         val url = settings.resolvedSpendingUrl
         val existing = spendingClient
         if (existing != null && url == spendingClientUrl) return existing
-        return JsonFileClient(url, SpendingState.serializer()).also {
+        return JsonFileClient(url, SpendingState.serializer(), connectTimeoutMs = 10_000, readTimeoutMs = 15_000).also {
             spendingClient = it
             spendingClientUrl = url
         }
@@ -464,7 +480,7 @@ class DbtopViewModel(
         val url = settings.resolvedFlowUrl
         val existing = flowClient
         if (existing != null && url == flowClientUrl) return existing
-        return JsonFileClient(url, FlowState.serializer()).also {
+        return JsonFileClient(url, FlowState.serializer(), connectTimeoutMs = 10_000, readTimeoutMs = 15_000).also {
             flowClient = it
             flowClientUrl = url
         }
@@ -497,7 +513,7 @@ class DbtopViewModel(
         val url = settings.resolvedProjectsUrl
         val existing = projectsClient
         if (existing != null && url == projectsClientUrl) return existing
-        return JsonFileClient(url, ProjectsPayload.serializer()).also {
+        return JsonFileClient(url, ProjectsPayload.serializer(), connectTimeoutMs = 10_000, readTimeoutMs = 15_000).also {
             projectsClient = it
             projectsClientUrl = url
         }
