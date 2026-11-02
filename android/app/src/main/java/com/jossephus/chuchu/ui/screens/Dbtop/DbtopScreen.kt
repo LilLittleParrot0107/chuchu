@@ -116,11 +116,12 @@ fun DbtopScreen(
         }
     }
 
-    // Đồng bộ khi người dùng vuốt xong sang trang khác (settled)
+    // Đồng bộ khi người dùng vuốt xong sang trang khác (settled). Không rung: 2/11 user
+    // "vuốt qua các tab thì t ko muốn rung (bấm vào tab thì rung còn hợp lý)" — rung khi
+    // bấm nằm ở onSelect của DashboardViewBand.
     LaunchedEffect(pagerState.settledPage) {
         val settled = pagerState.settledPage
         if (ui.dashboardPage != settled) {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             viewModel.selectPage(settled)
         }
     }
