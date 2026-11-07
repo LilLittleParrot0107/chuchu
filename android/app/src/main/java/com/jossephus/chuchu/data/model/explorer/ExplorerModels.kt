@@ -45,6 +45,8 @@ data class ExplorerState(
     // Tab PROJECTS đọc `ProjectsPayload` (out/projects.json) thay cho ba danh sách này.
     /** Dossier 24h theo slug: nguồn sự thật cho sheet dự án. */
     val details: Map<String, ExplorerProjectDetail> = emptyMap(),
+    /** 4/11: dossier coin của GAINERS, theo id CoinGecko (`gain[].asset`). */
+    @SerialName("coin_details") val coinDetails: Map<String, ExplorerCoinDetail> = emptyMap(),
 )
 
 /**
@@ -79,6 +81,7 @@ private fun decodeExplorerPiecewise(body: String): ExplorerState {
         gain = list("gain", ExplorerGain.serializer()),
         yields = list("yields", ExplorerYield.serializer()),
         details = map("details", ExplorerProjectDetail.serializer()),
+        coinDetails = map("coin_details", ExplorerCoinDetail.serializer()),
     )
 }
 
@@ -204,9 +207,36 @@ data class ExplorerProjectDetail(
     val catalysts: List<String> = emptyList(),
     val team: String = "",
     val backers: String = "",
+    /** 4/11 (dossier viết lại): luận điểm mua, hành động, khi nào rút, đối thủ. */
+    val bull: List<String> = emptyList(),
+    val play: String = "",
+    val exit: String = "",
+    val competitors: String = "",
     val sources: List<ExplorerSource> = emptyList(),
     val facts: ExplorerDetailFacts = ExplorerDetailFacts(),
     val error: String? = null,
+)
+
+/** Dossier một coin GAINERS (market/mkt/coin_detail.py, 4/11). */
+@Serializable
+data class ExplorerCoinDetail(
+    val asset: String = "",
+    val sym: String = "",
+    val verdict: String = "UNKNOWN",
+    val confidence: Double = 0.0,
+    val headline: String = "",
+    val summary: String = "",
+    val why: String = "",
+    val sustain: String = "",
+    val bull: List<String> = emptyList(),
+    val risks: List<String> = emptyList(),
+    val play: String = "",
+    val exit: String = "",
+    val token: String = "",
+    val catalysts: List<String> = emptyList(),
+    val sources: List<ExplorerSource> = emptyList(),
+    @Serializable(with = LenientLongSerializer::class)
+    @SerialName("checked_at") val checkedAt: Long? = null,
 )
 
 @Serializable

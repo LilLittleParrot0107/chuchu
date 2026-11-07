@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jossephus.chuchu.data.model.dbtop.DeFiFormatter
 import com.jossephus.chuchu.data.model.explorer.ExplorerGain
+import com.jossephus.chuchu.data.model.explorer.ExplorerCoinDetail
 import com.jossephus.chuchu.data.model.explorer.ExplorerProjectDetail
 import com.jossephus.chuchu.data.model.explorer.ProjectEntry
 import com.jossephus.chuchu.ui.layout.gridColumns
@@ -707,7 +708,7 @@ internal fun WatchlistMergedPane(
     }
 
     gainSheet?.let { g ->
-        GainerSheet(gain = g, onDismiss = { gainSheet = null })
+        GainerSheet(gain = g, detail = g.asset?.let { explorer?.coinDetails?.get(it) }, onDismiss = { gainSheet = null })
     }
 }
 
@@ -817,7 +818,7 @@ private fun GainRow(
  * so instead of silently presenting old data as fresh.
  */
 @Composable
-private fun ProjectDetailSheet(
+internal fun ProjectDetailSheet(
     title: String,
     subtitle: String,
     detail: ExplorerProjectDetail?,
@@ -881,31 +882,18 @@ private fun ProjectDetailSheet(
                 style = type.label.copy(fontWeight = FontWeight.Bold),
                 color = verdictColor(detail.verdict, colors) ?: colors.textPrimary,
             )
-            if (detail.summary.isNotBlank()) {
-                SheetSection("SUMMARY")
-                ChuText(detail.summary, style = type.bodySmall, color = colors.textSecondary)
-            }
-            if (detail.what.isNotBlank()) {
-                SheetSection("WHAT IT DOES")
-                ChuText(detail.what, style = type.bodySmall, color = colors.textSecondary)
-            }
-            if (detail.why.isNotBlank()) {
-                SheetSection("WHY NOW")
-                ChuText(detail.why, style = type.bodySmall, color = colors.textSecondary)
-            }
-            if (detail.traction.isNotBlank()) {
-                SheetSection("TRACTION")
-                ChuText(detail.traction, style = type.bodySmall, color = colors.textSecondary)
-            }
-            if (detail.token.isNotBlank()) {
-                SheetSection("TOKEN / POINTS")
-                ChuText(detail.token, style = type.bodySmall, color = colors.textSecondary)
-            }
-            if (detail.yieldText.isNotBlank()) {
-                SheetSection("YIELD")
-                ChuText(detail.yieldText, style = type.bodySmall, color = colors.textSecondary)
-            }
+            // 4/11: dossier viết lại — hành động (PLAY/EXIT) lên ngay dưới tóm tắt, rồi mới tới
+            // luận điểm và rủi ro; WHAT IT DOES/TOKEN/YIELD là tham khảo nên xuống dưới.
+            DetailText("SUMMARY", detail.summary)
+            PlayBox(detail.play, detail.exit)
+            DetailText("WHY NOW", detail.why)
+            DetailBullets("BULL CASE", detail.bull)
             DetailBullets("RISKS", detail.risks)
+            DetailText("WHAT IT DOES", detail.what)
+            DetailText("TRACTION", detail.traction)
+            DetailText("TOKEN / POINTS", detail.token)
+            DetailText("YIELD", detail.yieldText)
+            DetailText("COMPETITORS", detail.competitors)
             DetailBullets("CATALYSTS", detail.catalysts)
             if (detail.team.isNotBlank() || detail.backers.isNotBlank()) {
                 SheetSection("TEAM / BACKERS")
@@ -941,6 +929,41 @@ private fun DetailBullets(label: String, items: List<String>) {
     }
 }
 
+@Composable
+private fun DetailText(label: String, text: String) {
+    if (text.isBlank()) return
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    SheetSection(label)
+    ChuText(text, style = type.bodySmall, color = colors.textSecondary)
+}
+
+/** PLAY (làm gì) + EXIT (khi nào rút) trong một khung nhấn — phần trader đọc đầu tiên. */
+@Composable
+private fun PlayBox(play: String, exit: String) {
+    if (play.isBlank() && exit.isBlank()) return
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .background(colors.surfaceVariant, RoundedCornerShape(4.dp)),
+    ) {
+        Box(Modifier.width(3.dp).fillMaxHeight().background(colors.accent))
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (play.isNotBlank()) {
+                ChuText("PLAY", style = type.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp), color = colors.textMuted)
+                ChuText(play, style = type.bodySmall, color = colors.textPrimary)
+            }
+            if (exit.isNotBlank()) {
+                ChuText("EXIT IF", style = type.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp), color = colors.textMuted)
+                ChuText(exit, style = type.bodySmall, color = colors.textSecondary)
+            }
+        }
+    }
+}
+
 private fun verdictColor(verdict: String?, colors: ChuColorPalette): Color? = when (verdict) {
     "ENTRY" -> colors.success
     "AVOID" -> colors.error
@@ -958,18 +981,19 @@ private fun verdictColor(verdict: String?, colors: ChuColorPalette): Color? = wh
 @Composable
 private fun GainerSheet(
     gain: ExplorerGain,
+    detail: ExplorerCoinDetail?,
     onDismiss: () -> Unit,
 ) {
     val colors = ChuColors.current
     KohiBottomSheet(onDismiss = onDismiss) {
-        Box(Modifier.fillMaxWidth().heightIn(max = 560.dp).background(colors.surface)) {
-            GainerDetail(gain = gain, onClose = onDismiss)
+        Box(Modifier.fillMaxWidth().heightIn(max = 640.dp).background(colors.surface)) {
+            GainerDetail(gain = gain, detail = detail, onClose = onDismiss)
         }
     }
 }
 
 @Composable
-internal fun GainerDetail(gain: ExplorerGain, onClose: () -> Unit) {
+internal fun GainerDetail(gain: ExplorerGain, detail: ExplorerCoinDetail? = null, onClose: () -> Unit) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     val uriHandler = LocalUriHandler.current
@@ -1060,6 +1084,44 @@ internal fun GainerDetail(gain: ExplorerGain, onClose: () -> Unit) {
                 ChuText("SECTOR", style = type.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp),
                     color = colors.textMuted, modifier = Modifier.width(64.dp))
                 ChuText(gain.family, style = type.bodySmall, color = colors.textSecondary)
+            }
+        }
+
+        // 4/11: dossier coin (model tự tìm tin) — câu WHY ở trên là headline của nó.
+        if (detail != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val checked = detail.checkedAt?.let { SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date(it * 1000L)) }
+                ChuText(
+                    buildString {
+                        append(detail.verdict)
+                        append(" · confidence ").append((detail.confidence * 100).toInt()).append("%")
+                        if (checked != null) append(" · checked ").append(checked)
+                    },
+                    style = type.label.copy(fontWeight = FontWeight.Bold),
+                    color = verdictColor(detail.verdict, colors) ?: colors.textPrimary,
+                )
+                PlayBox(detail.play, detail.exit)
+                DetailText("WHY IT MOVED", detail.why)
+                DetailText("MOMENTUM", detail.sustain)
+                DetailText("WHAT IT IS", detail.summary)
+                DetailBullets("BULL CASE", detail.bull)
+                DetailBullets("RISKS", detail.risks)
+                DetailText("TOKENOMICS", detail.token)
+                DetailBullets("CATALYSTS", detail.catalysts)
+                if (detail.sources.isNotEmpty()) {
+                    SheetSection("SOURCES")
+                    // open() qua LocalUriHandler (không LinkLine): trong bubble mở browser thẳng sẽ thu bubble.
+                    detail.sources.forEach { source ->
+                        ChuText(
+                            "↗ " + source.label,
+                            style = type.bodySmall,
+                            color = colors.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().noRippleClickable { open(source.url) }.padding(vertical = 4.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -1154,7 +1216,7 @@ private fun SheetFrame(
 }
 
 /** true = [SheetFrame] vẽ tại chỗ (cột chi tiết của màn rộng), không bật bottom sheet. */
-private val LocalInlineSheet = staticCompositionLocalOf { false }
+internal val LocalInlineSheet = staticCompositionLocalOf { false }
 
 @Composable
 private fun SheetSection(label: String) {
