@@ -188,6 +188,21 @@ class QueueClient(
      * `GET /blocked?pane=` (21/9): qsrv đọc màn hình pane NGAY LÚC GỌI (không cache) và bóc
      * prompt đang chặn — chỉ gọi khi agent kẹt, và thưa (xem QueueViewModel.syncBlockedPolling).
      */
+    /** `GET /diff?pane=`: thay đổi chưa commit trong thư mục của pane (null = lỗi / không phải git). */
+    fun diff(pane: String): WorkspaceDiff? = runCatching {
+        val (code, body) = request("/diff?pane=" + URLEncoder.encode(pane, "UTF-8"), null)
+        if (code == HttpURLConnection.HTTP_OK) WorkspaceDiff.parse(body) else null
+    }.getOrNull()
+
+    /** `GET /diff/file?pane=&path=`: patch của một file nằm trong danh sách diff. */
+    fun diffFile(pane: String, path: String): FileDiff? = runCatching {
+        val (code, body) = request(
+            "/diff/file?pane=" + URLEncoder.encode(pane, "UTF-8") + "&path=" + URLEncoder.encode(path, "UTF-8"),
+            null,
+        )
+        if (code == HttpURLConnection.HTTP_OK) FileDiff.parse(body) else null
+    }.getOrNull()
+
     fun blocked(pane: String): BlockedFetch = try {
         val (code, body) = request("/blocked?pane=" + URLEncoder.encode(pane, "UTF-8"), null)
         when (code) {

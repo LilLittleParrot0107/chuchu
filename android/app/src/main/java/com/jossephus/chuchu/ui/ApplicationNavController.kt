@@ -680,6 +680,15 @@ private fun QueueDestination(
         onLoadOlderChat = sharedQueueVm::loadOlderChat,
         onRefreshChat = sharedQueueVm::refreshChatNow,
         onSendChat = sharedQueueVm::sendChat,
+        chatPending = run {
+            val pend by sharedQueueVm.pending.collectAsStateWithLifecycle()
+            val pane = sharedQueueVm.chat.collectAsStateWithLifecycle().value.pane
+            pane?.let { pend[it] }.orEmpty()
+        },
+        onRetryPending = { id -> sharedQueueVm.chat.value.pane?.let { sharedQueueVm.retryPending(it, id) } },
+        onDismissPending = { id -> sharedQueueVm.chat.value.pane?.let { sharedQueueVm.dismissPending(it, id) } },
+        chatDiff = sharedQueueVm.diff.collectAsStateWithLifecycle().value,
+        onLoadFileDiff = sharedQueueVm::loadFileDiff,
         onAnswerBlocked = sharedQueueVm::answerBlocked,
         onSubmitBlocked = sharedQueueVm::answerBlockedMulti,
         // FILES + NEW SESSION (23/9, thay TIMELINE)

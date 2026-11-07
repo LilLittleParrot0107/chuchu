@@ -106,6 +106,12 @@ fun QueueScreen(
     onLoadOlderChat: () -> Unit = {},
     onRefreshChat: () -> Unit = {},
     onSendChat: (String) -> Unit = {},
+    /** Tin vừa gửi chưa vào transcript của pane đang mở (6/11). */
+    chatPending: List<PendingSend> = emptyList(),
+    onRetryPending: (Long) -> Unit = {},
+    onDismissPending: (Long) -> Unit = {},
+    chatDiff: WorkspaceDiff? = null,
+    onLoadFileDiff: suspend (String) -> FileDiff? = { null },
     /** Thẻ NEEDS YOU trong chat (21/9): chạm lựa chọn n → qsrv gõ số đó vào pane. */
     onAnswerBlocked: (Int) -> Unit = {},
     onSubmitBlocked: (List<Int>) -> Unit = {},
@@ -131,6 +137,36 @@ fun QueueScreen(
     val context = LocalContext.current
     val chatOpen = chat.pane != null
     val chatListState = rememberLazyListState()
+    // Sheet CHANGES (6/11): danh sách file → patch của một file.
+    var diffOpen by remember { mutableStateOf(false) }
+    var diffFile by remember { mutableStateOf<DiffFile?>(null) }
+    var fileDiff by remember { mutableStateOf<FileDiff?>(null) }
+    var loadingFileDiff by remember { mutableStateOf(false) }
+    LaunchedEffect(diffFile) {
+        val f = diffFile ?: return@LaunchedEffect
+        loadingFileDiff = true
+        fileDiff = onLoadFileDiff(f.path)
+        loadingFileDiff = false
+    }
+    LaunchedEffect(chat.pane) { diffOpen = false; diffFile = null; fileDiff = null }
+    // Anh đang xem phiên này (app đầy đủ — bubble có BubblePresence riêng): push của pane này
+    // không kêu (AgentWatch.onPush), và noti cũ của nó trong khay là thừa → dọn.
+    DisposableEffect(chat.pane) {
+        val pane = chat.pane
+        com.jossephus.chuchu.service.agents.ChatPresence.shown(pane)
+        if (pane != null) com.jossephus.chuchu.service.agents.AgentNotifier.cancel(context, pane)
+        onDispose { com.jossephus.chuchu.service.agents.ChatPresence.hidden(pane) }
+    }
+    if (diffOpen && chatDiff != null) {
+        DiffSheet(
+            diff = chatDiff,
+            open = diffFile,
+            fileDiff = fileDiff,
+            loadingFile = loadingFileDiff,
+            onOpenFile = { diffFile = it },
+            onDismiss = { diffOpen = false; diffFile = null; fileDiff = null },
+        )
+    }
     val chatScope = rememberCoroutineScope()
     // Tấm NEW SESSION (23/9): mở là nạp danh sách thư mục gợi ý.
     var launchOpen by rememberSaveable { mutableStateOf(false) }
@@ -407,17 +443,17 @@ fun QueueScreen(
                     // mép phải), cột phải chứa chat + dải máy + ô gõ — machine/composer
                     // KHÔNG cắt ngang rail nữa (2B duyệt preview 16/10). 172 → 148dp.
                     Row(Modifier.fillMaxWidth().weight(1f)) {
-                        QueueAgentRail(
-                            agents = agents,
-                            currentPane = chat.pane,
-                            chatSeen = chatSeen,
-                            onSwitch = onSwitchAgent,
-                            orientation = AgentRailOrientation.Vertical,
-                            // 27/10: 148 → 176dp. Tên phiên giờ xuống hai dòng (không còn cắt
-                            // "Context sessi…"), nên rail không cần rộng thêm; user chốt PA B
-                            // "cho chat rộng thêm xíu" — 676dp còn ~430dp cho chat.
-                            modifier = Modifier.width(176.dp).fillMaxHeight(),
-                        )
+                        Column(Modifier.width(176.dp).fillMaxHeight()) {
+                            QueueAgentRail(
+                                agents = agents,
+                                currentPane = chat.pane,
+                                chatSeen = chatSeen,
+                                onSwitch = onSwitchAgent,
+                                orientation = AgentRailOrientation.Vertical,
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                            )
+                            RailWorkspace(chatDiff, onOpenDiff = { diffOpen = true })
+                        }
                         // Vạch phân cách rail|chat là BOX 1dp THẬT nằm NGOÀI rail:
                         // bản trước vẽ bằng drawBehind trên container rail → bị NỀN
                         // hàng (background đặc) đè mất, chỉ ló 2 khe 8dp trên/dưới =
@@ -439,6 +475,12 @@ fun QueueScreen(
                                 onAnswerBlocked = onAnswerBlocked,
                                 onSubmitBlocked = onSubmitBlocked,
                                 onRetry = onRefreshChat,
+                                pending = chatPending,
+                                onRetryPending = onRetryPending,
+                                onDismissPending = onDismissPending,
+                                // Màn trong đã có khối thay đổi ở chân rail — pill trên dải thư mục là lặp.
+                                diff = null,
+                                onOpenDiff = { diffOpen = true },
                                 composerFocus = composerFocus,
                                 keyboard = keyboard,
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -459,6 +501,11 @@ fun QueueScreen(
                         onAnswerBlocked = onAnswerBlocked,
                         onSubmitBlocked = onSubmitBlocked,
                         onRetry = onRefreshChat,
+                        pending = chatPending,
+                        onRetryPending = onRetryPending,
+                        onDismissPending = onDismissPending,
+                        diff = chatDiff,
+                        onOpenDiff = { diffOpen = true },
                         composerFocus = composerFocus,
                         keyboard = keyboard,
                         modifier = Modifier.fillMaxWidth().weight(1f),
@@ -625,6 +672,12 @@ internal fun ChatThreadView(
     onAnswerBlocked: (Int) -> Unit,
     onSubmitBlocked: (List<Int>) -> Unit,
     onRetry: () -> Unit = {},
+    pending: List<PendingSend> = emptyList(),
+    onRetryPending: (Long) -> Unit = {},
+    onDismissPending: (Long) -> Unit = {},
+    /** Diff thư mục của pane (6/11); null = không hiện pill (bubble không truyền). */
+    diff: WorkspaceDiff? = null,
+    onOpenDiff: () -> Unit = {},
     composerFocus: FocusRequester,
     keyboard: SoftwareKeyboardController?,
     modifier: Modifier = Modifier,
@@ -633,7 +686,7 @@ internal fun ChatThreadView(
     // Tuổi chat phải nhích theo đồng hồ, không đóng băng ở lúc compose.
     val now by rememberTicking(30_000L)
     Column(modifier = modifier) {
-        ChatMetaRow(chat)
+        ChatMetaRow(chat, diff, onOpenDiff)
         QueueChatView(
             chat = chat,
             onLoadOlder = onLoadOlder,
@@ -650,6 +703,9 @@ internal fun ChatThreadView(
             },
             onSubmitBlocked = onSubmitBlocked,
             onRetry = onRetry,
+            pending = pending,
+            onRetryPending = onRetryPending,
+            onDismissPending = onDismissPending,
             modifier = Modifier.fillMaxWidth().weight(1f),
         )
     }
@@ -662,7 +718,7 @@ internal fun ChatThreadView(
  * tin nhắn bỏ 26/10 — cả ba đã hiện ở chỗ khác, xem chú thích trong hàm.
  */
 @Composable
-private fun ChatMetaRow(chat: ChatUiState) {
+private fun ChatMetaRow(chat: ChatUiState, diff: WorkspaceDiff? = null, onOpenDiff: () -> Unit = {}) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     // 26/10 (user: "trong dải này có quá nhiều phần thừa… giữ đúng cái file
@@ -680,16 +736,23 @@ private fun ChatMetaRow(chat: ChatUiState) {
     } else {
         cwd
     }
-    ChuText(
-        shortCwd,
-        style = type.labelSmall,
-        color = colors.textMuted,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
+    // 6/11: pill diff cuối dải (học Paseo) — cùng dòng với thư mục vì đó chính là thư mục bị sửa.
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp),
-    )
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChuText(
+            shortCwd,
+            style = type.labelSmall,
+            color = colors.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        DiffPill(diff, onClick = onOpenDiff, modifier = Modifier.padding(start = 8.dp))
+    }
 }
 
 /** Việc cần làm với một cú back khi đang ở màn Queue. */

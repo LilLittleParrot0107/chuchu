@@ -49,3 +49,17 @@ internal object BubblePresence {
         }
     }
 }
+
+/**
+ * Pane đang mở trên màn CHAT của app đầy đủ (6/11, học Paseo agent-attention-policy):
+ * thông báo chỉ im khi anh đang nhìn ĐÚNG phiên đó, không phải khi app mở ở bất kỳ màn nào.
+ */
+internal object ChatPresence {
+    @Volatile private var pane: String? = null
+
+    fun shown(p: String?) { pane = p?.takeIf { it.isNotBlank() } }
+
+    fun hidden(p: String?) { if (p == null || pane == p) pane = null }
+
+    fun isViewing(p: String): Boolean = pane == p
+}

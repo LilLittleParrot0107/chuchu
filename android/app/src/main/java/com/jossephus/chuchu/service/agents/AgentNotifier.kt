@@ -87,6 +87,8 @@ object AgentNotifier {
         val at: Long,
         /** Danh tính của lần post; dùng để biết "đã có alert MỚI" lúc dọn trễ. */
         val id: Long = 0,
+        /** App đang mở (nhưng không ở phiên này): vào khay im lặng, không bubble — xem [postAlert]. */
+        val quiet: Boolean = false,
     )
 
     /** Cấp số cho [AlertSnapshot.id]. */
@@ -177,9 +179,11 @@ object AgentNotifier {
         pane: String,
         agentName: String,
         text: String,
+        quiet: Boolean = false,
     ) {
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
         val snapshot = AlertSnapshot(
+            quiet = quiet,
             kind = kind,
             name = agentName.ifBlank { pane },
             body = refineAlertText(text).ifBlank {
@@ -253,7 +257,7 @@ object AgentNotifier {
         // bubble của CHÍNH pane này đang nở trước mặt user — nội dung vẫn phải cập nhật
         // (notification là neo, và vẫn là NEEDS YOU/XONG) nhưng user đang nhìn thẳng vào
         // hội thoại đó, kêu lên chỉ tổ giật mình. Thu gọn thành đầu bubble là kêu lại.
-        val silent = anchored || BubblePresence.isVisible(pane)
+        val silent = anchored || snapshot.quiet || BubblePresence.isVisible(pane)
         // 13/10 (user: "refine thông báo tin nhắn cuối cho thanh lịch hơn"): thay title
         // "✓ XONG · name" bằng notification HỘI THOẠI — tên agent là conversation title,
         // tin cuối là một message trong khung chat (MessagingStyle), trạng thái nằm ở
@@ -304,7 +308,8 @@ object AgentNotifier {
         // Công tắc "bubble window" (20/10): tắt thì notification vẫn y nguyên, chỉ không
         // đính cửa sổ bubble — dùng cho máy mà SystemUI tạo được đầu bubble nhưng không
         // nở nổi activity (đầu bubble thành rác bấm không ăn).
-        val bubbleWindow = SettingsRepository.getInstance(context).bubbleWindowEnabled.value
+        // quiet = app đang mở: đầu bubble đè lên chính app là lỗi 20/10, chỉ để trong khay.
+        val bubbleWindow = SettingsRepository.getInstance(context).bubbleWindowEnabled.value && !snapshot.quiet
         val bubbleMetadata = if (!bubbleWindow) null else runCatching { buildBubbleMetadata(context, pane, shortcutId) }
             .onFailure { error ->
                 // Dựng metadata ném lỗi (shortcut không long-lived, id lạ…) thì đường

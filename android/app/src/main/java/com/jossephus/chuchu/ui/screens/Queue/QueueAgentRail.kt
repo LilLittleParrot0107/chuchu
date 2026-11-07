@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -93,9 +94,11 @@ internal fun QueueAgentRail(
             state = listState,
             contentPadding = PaddingValues(vertical = 8.dp),
         ) {
-            itemsIndexed(agents, key = { _, a -> a.pane }) { i, agent ->
-                if (i > 0) RailHDivider()
-                AgentRailSideItem(
+            // 7/11 (user: "thanh tab bên trái rất xấu"): bỏ vạch kẻ giữa hàng — hàng tách bằng
+            // khoảng trống 2dp, hàng đang mở đã có nền + vạch nhấn trái.
+            // 7/11: thẻ phiên (B) — xem QueueRailCard.kt.
+            itemsIndexed(agents, key = { _, a -> a.pane }) { _, agent ->
+                RailCard(
                     agent = agent,
                     active = agent.pane == currentPane,
                     hasNew = agent.chatRev != null && agent.chatRev != chatSeen[agent.pane],
@@ -114,20 +117,6 @@ private fun RailVDivider() {
         modifier = Modifier
             .width(1.dp)
             .height(18.dp)
-            .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
-    )
-}
-
-/** Vạch ngang phân cách 2 hàng dọc — CHẠY HẾT NGANG (17/10): bản trước thụt
- *  10dp cả 2 đầu nên không chạm mép nào, ghép với vạch phải bị đè thành dải
- *  "méo + phân cách đứt đoạn". Hàng đã full-width nền thì vạch cũng full-width. */
-@Composable
-private fun RailHDivider() {
-    val colors = ChuColors.current
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(1.dp)
             .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
     )
 }
@@ -176,67 +165,6 @@ private fun AgentRailTab(
         )
         if (hasNew) {
             Spacer(Modifier.width(5.dp))
-            ChuText("●", style = type.labelSmall.copy(fontSize = 7.5.sp), color = colors.accent)
-        }
-    }
-}
-
-/** Một hàng dọc trái: chấm + tên (cắt …) + chấm tin mới; active vạch trái. */
-@Composable
-private fun AgentRailSideItem(
-    agent: QueueAgent,
-    active: Boolean,
-    hasNew: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = ChuColors.current
-    val type = ChuTypography.current
-    val kColor = AgentKind.of(agent.agent).sessionColor(agent.name)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .noRippleClickable(onClick = onClick)
-            .background(if (active) colors.surfaceVariant else colors.background)
-            .drawBehind {
-                if (active) {
-                    val stroke = 2.dp.toPx()
-                    drawLine(kColor, Offset(stroke / 2, 0f), Offset(stroke / 2, size.height), stroke)
-                }
-            }
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        // Tên hai dòng: chấm trạng thái bám dòng đầu, không trôi giữa khối.
-        verticalAlignment = Alignment.Top,
-    ) {
-        ChuText(
-            runtimeDot(agent),
-            style = type.labelSmall,
-            color = sessionStatusColor(agent),
-        )
-        Spacer(Modifier.width(7.dp))
-        // 27/10 (foldable PA B): tên xuống hai dòng thay vì cắt ở ~15 ký tự
-        // ("Context session ko…"), dòng dưới là câu cuối — nhận ra phiên mà không
-        // phải bấm thử.
-        Column(Modifier.weight(1f)) {
-            ChuText(
-                // 1B (duyệt preview 16/10): tên phiên sạch — hết tiền tố "OC |" lặp.
-                cleanSessionName(agent.name),
-                style = type.label,
-                // 30/9 (user): như tab ngang — nhạt khi chưa mở, đúng màu khi mở.
-                color = if (active) kColor else kColor.copy(alpha = RAIL_IDLE_ALPHA),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (agent.preview.isNotBlank()) {
-                ChuText(
-                    stripPreviewMarkdown(agent.preview),
-                    style = type.labelSmall,
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        if (hasNew) {
             ChuText("●", style = type.labelSmall.copy(fontSize = 7.5.sp), color = colors.accent)
         }
     }

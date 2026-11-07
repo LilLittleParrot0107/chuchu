@@ -255,15 +255,31 @@ class UiAuditRender {
         }
     }
 
+    /** Dossier dự án (4/11) — vẽ inline, cao đủ để thấy TOÀN BỘ nội dung cuộn của sheet. */
+    @Test fun projectDossiers() {
+        val d = dash(); assumeTrue(d != null)
+        val want = File(dataDir, "DOSSIERS").takeIf { it.isFile }?.readLines()?.map { it.trim() }?.filter { it.isNotEmpty() }
+        val picks = d!!.explorer?.details.orEmpty().filterKeys { want == null || it in want }.values
+            .filter { it.play.isNotBlank() }.take(3)
+        picks.forEachIndexed { i, det ->
+            shoot("project-dossier-$i", 360, 4200) {
+                androidx.compose.runtime.CompositionLocalProvider(com.jossephus.chuchu.ui.screens.Dbtop.LocalInlineSheet provides true) {
+                    com.jossephus.chuchu.ui.screens.Dbtop.ProjectDetailSheet(
+                        title = det.name, subtitle = det.facts.category.orEmpty(), detail = det, onDismiss = {})
+                }
+            }
+        }
+    }
+
     /** Tấm chi tiết gainer (27/10 làm lại) — 3 đồng đầu, màn ngoài, đặt sát đáy như sheet. */
     @Test fun gainerDetails() {
         val d = dash(); assumeTrue(d != null)
         d!!.explorer?.gain.orEmpty().take(3).forEachIndexed { i, g ->
-            shoot("gainer-detail-$i", 360, 773) {
+            shoot("gainer-detail-$i", 360, if (d.explorer?.coinDetails.isNullOrEmpty()) 773 else 4200) {
                 com.jossephus.chuchu.ui.components.DashboardTheme {
-                    Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
                         Box(Modifier.fillMaxWidth().background(ChuColors.current.surface)) {
-                            com.jossephus.chuchu.ui.screens.Dbtop.GainerDetail(gain = g, onClose = {})
+                            com.jossephus.chuchu.ui.screens.Dbtop.GainerDetail(gain = g, detail = g.asset?.let { d.explorer?.coinDetails?.get(it) }, onClose = {})
                         }
                     }
                 }
@@ -279,16 +295,27 @@ class UiAuditRender {
 
     // ─────────────────────────────── CHAT ───────────────────────────────
 
-    private fun chatScreen(name: String, open: Boolean) {
+    private fun chatScreen(
+        name: String,
+        open: Boolean,
+        pending: List<com.jossephus.chuchu.ui.screens.Queue.PendingSend> = emptyList(),
+        diff: com.jossephus.chuchu.ui.screens.Queue.WorkspaceDiff? = null,
+        /** >0: chỉ giữ N tin cuối để thấy được đáy chat (tin chờ) trong một ảnh. */
+        tail: Int = 0,
+        sizesOverride: List<Triple<String, Int, Int>>? = null,
+        /** Phiên coi như đã xem (để thấy khác biệt chưa đọc / đã đọc). */
+        seenAll: Set<String> = emptySet(),
+    ) {
         val qs = data("qstate.json") ?: return
         val state = QueueState.parse(qs)
         val page = data("chat.json")?.let { ChatPage.parse(it) }
+            ?.let { if (tail > 0) it.copy(messages = it.messages.takeLast(tail), hasMore = false) else it }
         val chat = if (open && page != null) {
             ChatUiState(pane = page.pane, name = page.name).withFreshPage(page)
         } else ChatUiState()
         val machine = data("machine.json")?.let { MachineUiState(readout = derive(null, parseMachineSnapshot(it))) }
             ?: MachineUiState()
-        for ((label, w, h) in sizes) {
+        for ((label, w, h) in sizesOverride ?: sizes) {
             shoot("$name-$label", w, h) {
                 KohiNavShell(selectedRoute = KohiTab.QUEUE.route, onSelect = {}, hideRail = open) {
                     QueueScreen(
@@ -299,6 +326,9 @@ class UiAuditRender {
                         onSaveConfig = { _, _ -> },
                         machine = machine,
                         chat = chat,
+                        chatPending = pending,
+                        chatDiff = diff,
+                        chatSeen = state.agents.filter { it.pane in seenAll }.associate { it.pane to (it.chatRev ?: "") },
                     )
                 }
             }
@@ -307,4 +337,51 @@ class UiAuditRender {
 
     @Test fun chatList() { assumeTrue(data("qstate.json") != null); chatScreen("chat-list", open = false) }
     @Test fun chatThread() { assumeTrue(data("chat.json") != null); chatScreen("chat-thread", open = true) }
+
+    // 6/11 (học Paseo): tin chờ gửi cuối chat + pill diff ở dải thư mục.
+    @Test fun chatPendingDiff() {
+        assumeTrue(data("chat.json") != null)
+        val diff = data("diff.json")?.let { com.jossephus.chuchu.ui.screens.Queue.WorkspaceDiff.parse(it) }
+        val now = System.currentTimeMillis()
+        val pane = ChatPage.parse(data("chat.json")!!).pane
+        val pend = listOf(
+            com.jossephus.chuchu.ui.screens.Queue.PendingSend(1, pane, "chạy lại test rồi commit giúp t", now,
+                com.jossephus.chuchu.ui.screens.Queue.PendingState.Queued),
+            com.jossephus.chuchu.ui.screens.Queue.PendingSend(2, pane, "nhớ bump versionCode", now,
+                com.jossephus.chuchu.ui.screens.Queue.PendingState.Sending),
+            com.jossephus.chuchu.ui.screens.Queue.PendingSend(3, pane, "build APK luôn", now,
+                com.jossephus.chuchu.ui.screens.Queue.PendingState.Failed),
+        )
+        chatScreen("chat-pending-diff", open = true, pending = pend, diff = diff, tail = 2)
+    }
+
+    // 7/11: rail phiên bên trái (màn trong) — bản làm lại theo style kohi.
+    @Test fun chatRail() {
+        assumeTrue(data("chat.json") != null)
+        val fold = listOf(Triple("fold", 676, 763))
+        // Hai phiên coi như đã đọc để thấy kiểu "chưa đọc" khác "đã đọc".
+        val st = QueueState.parse(data("qstate.json")!!)
+        val seen = st.agents.drop(1).take(2).map { it.pane }.toSet()
+        val diff = data("diff.json")?.let { com.jossephus.chuchu.ui.screens.Queue.WorkspaceDiff.parse(it) }
+        chatScreen("rail-b2", open = true, tail = 9, sizesOverride = fold, seenAll = seen, diff = diff)
+    }
+
+    @Test fun diffSheet() {
+        val diff = data("diff.json")?.let { com.jossephus.chuchu.ui.screens.Queue.WorkspaceDiff.parse(it) }
+        assumeTrue(diff != null)
+        val fd = data("filediff.json")?.let { com.jossephus.chuchu.ui.screens.Queue.FileDiff.parse(it) }
+        val file = diff!!.files.first { it.path == fd?.path }
+        for ((label, w, h) in sizes) {
+            shoot("diff-list-$label", w, h) {
+                Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {
+                    com.jossephus.chuchu.ui.screens.Queue.DiffSheetBody(diff, null, null, false, {}, {})
+                }
+            }
+            shoot("diff-file-$label", w, h) {
+                Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {
+                    com.jossephus.chuchu.ui.screens.Queue.DiffSheetBody(diff, file, fd, false, {}, {})
+                }
+            }
+        }
+    }
 }

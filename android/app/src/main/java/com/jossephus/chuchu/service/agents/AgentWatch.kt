@@ -111,14 +111,16 @@ object AgentWatch {
         ) {
             return
         }
-        // App đang hiện trước mặt user: UI đầy đủ đã có trạng thái agent, và mọi thứ
-        // đang nằm trong tầm mắt. Post alert lúc này chỉ dựng thêm một đầu bubble đè
-        // lên chính app — đúng lỗi "vào trong app rồi mà bubble vẫn hiện" (20/10).
-        // Không resume vòng trực luôn: ON_START vừa stop() nó, resume ở đây là bật
-        // lại polling nền trong lúc user đang xem.
+        // App đang mở (6/11, học Paseo): chỉ nuốt khi anh đang nhìn ĐÚNG phiên đó (màn chat
+        // hoặc bubble của pane). Đang ở màn khác thì vẫn báo nhưng vào khay im lặng, không
+        // đầu bubble — đầu bubble đè lên chính app là lỗi 20/10. Không resume vòng trực:
+        // ON_START vừa stop() nó, resume ở đây là bật lại polling nền trong lúc user đang xem.
         if (TerminalSessionRepository.getInstance(app as Application).isForeground()) {
-            Log.d(TAG, "push bỏ qua: app đang foreground")
-            BubbleDiag.report(app, "push-skip", pane, "foreground")
+            if (ChatPresence.isViewing(pane) || BubblePresence.isVisible(pane)) {
+                BubbleDiag.report(app, "push-skip", pane, "viewing")
+                return
+            }
+            AgentNotifier.postAlert(app, kind, pane, agentName.ifBlank { pane }, text, quiet = true)
             return
         }
         resume(app)

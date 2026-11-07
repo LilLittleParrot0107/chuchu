@@ -105,6 +105,10 @@ internal fun QueueChatView(
     onAnswerBlocked: (BlockedOption) -> Unit = {},
     onSubmitBlocked: (List<Int>) -> Unit = {},
     onRetry: () -> Unit = {},
+    /** Tin vừa gửi chưa vào transcript (QueuePending.kt) — nằm cuối chat, mờ. */
+    pending: List<PendingSend> = emptyList(),
+    onRetryPending: (Long) -> Unit = {},
+    onDismissPending: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
@@ -129,7 +133,13 @@ internal fun QueueChatView(
     // Bản gộp giữ key ĐẦU của lượt để không đổi chỗ, nên phải theo cả ts (đổi mỗi
     // đoạn mới về) thì tin mới của đúng lượt cuối vẫn kéo được đáy đang ghim.
     // Thẻ NEEDS YOU nằm sau transcript — hiện ra cũng kéo đáy như tin mới.
-    val lastIndex = messages.size + (if (blocked != null) 1 else 0)
+    val lastIndex = messages.size + pending.size + (if (blocked != null) 1 else 0)
+    // Vừa bấm gửi: luôn kéo xuống tin mình vừa gửi, kể cả khi đang đọc tin cũ.
+    var pendingSeen by remember { mutableStateOf(pending.size) }
+    LaunchedEffect(pending.size) {
+        if (pending.size > pendingSeen && lastIndex > 0) listState.scrollToItem(lastIndex)
+        pendingSeen = pending.size
+    }
     // Bàn phím mở làm viewport co lại: nếu trước đó đang ở đáy thì giữ đáy,
     // đừng để tin mới nhất trượt ra sau bàn phím.
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
@@ -238,6 +248,9 @@ internal fun QueueChatView(
                         // think/tin rỗng đã bị collapseAssistantTurns bỏ ở tầng đọc.
                         else -> Unit
                     }
+                }
+                items(pending, key = { "pending:${it.id}" }) { p ->
+                    PendingRow(p, bodyStyle, onRetry = { onRetryPending(p.id) }, onDismiss = { onDismissPending(p.id) })
                 }
                 if (blocked != null) item(key = "blocked") {
                     BlockedCard(
@@ -443,9 +456,66 @@ private fun Center(text: String) {
     }
 }
 
+/**
+ * Tin vừa gửi chưa vào transcript: cùng hộp với tin của anh nhưng mờ, góc dưới là trạng thái
+ * thay cho giờ. FAILED thì chữ đỏ + RETRY / × (gỡ).
+ */
+@Composable
+private fun PendingRow(
+    p: PendingSend,
+    bodyStyle: androidx.compose.ui.text.TextStyle,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    val failed = p.state == PendingState.Failed
+    TintBox(fillColor = userColor(), fraction = 0.88f, alignEnd = true) {
+        LinkifiedText(
+            p.text,
+            style = bodyStyle,
+            color = if (failed) colors.textPrimary else colors.textMuted,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.weight(1f))
+            if (failed) {
+                ChuText("not sent", style = type.labelSmall, color = colors.error)
+                Spacer(Modifier.width(8.dp))
+                KohiCompactAction(label = "RETRY", onClick = onRetry)
+                Spacer(Modifier.width(4.dp))
+                KohiCompactAction(label = "×", onClick = onDismiss)
+            } else {
+                ChuText(
+                    if (p.state == PendingState.Sending) "sending…" else "queued",
+                    style = type.labelSmall,
+                    color = colors.textMuted,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun UserRow(m: ChatMessage, bodyStyle: androidx.compose.ui.text.TextStyle) {
     val colors = ChuColors.current
+    // Ghi chú máy (ảnh, file đính, ngắt lượt) — xem userNoteLabel.
+    val note = userNoteLabel(m.text)
+    if (note != null) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            ChuText(
+                note,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = ChuTypography.current.labelSmall,
+                color = colors.textMuted,
+                modifier = Modifier
+                    .border(1.dp, colors.border, BoxShape)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+        return
+    }
     // ② + tint (user chốt 18/9): hộp TÔ MÀU không viền — accent 12%, lề phải, bo 4dp,
     // không tem tên (tin của anh luôn là của anh vì ở bên phải), giờ góc dưới phải.
     // Nền bọt của anh = màu riêng xa cả ba họ agent, tối để chữ dễ đọc (user 22/9), không còn
@@ -651,5 +721,24 @@ internal fun chatWhen(ts: String, now: Long = System.currentTimeMillis()): Strin
         }
     } catch (e: Exception) {
         ""
+    }
+}
+
+
+/**
+ * "Tin" của anh mà thực ra là ghi chú máy chèn vào transcript (7/11, ảnh chat của user):
+ * `[Image: original WxH…]` khi gửi ảnh, `Uploaded file: <tên>\nPath:…` khi đính file qua
+ * Paseo, `[Request interrupted by user]` khi ngắt lượt. Trả nhãn gọn để vẽ thành chip, null =
+ * tin thật.
+ */
+private val IMAGE_NOTE = Regex("""^\[Image: original \d+x\d+[^\]]*]$""")
+private val UPLOAD_NOTE = Regex("""^Uploaded file: ([^\n]+)\n(?:Path|MIME|Size):""")
+
+internal fun userNoteLabel(text: String): String? {
+    val t = text.trim()
+    return when {
+        IMAGE_NOTE.matches(t) -> "▣ image"
+        t == "[Request interrupted by user]" || t == "[Request interrupted by user for tool use]" -> "interrupted"
+        else -> UPLOAD_NOTE.find(t)?.let { "▣ " + it.groupValues[1].trim() }
     }
 }

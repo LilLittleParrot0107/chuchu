@@ -102,6 +102,84 @@ class QueueViewModel(
     // ── Màn CHAT của một agent (16/9): đọc transcript qua qsrv /chat ──────────────
     private val _chat = MutableStateFlow(ChatUiState())
     val chat: StateFlow<ChatUiState> = _chat.asStateFlow()
+    /** Diff thư mục của pane đang mở (QueueDiff.kt); null = chưa tải / không phải git. */
+    private val _diff = MutableStateFlow<WorkspaceDiff?>(null)
+    val diff: StateFlow<WorkspaceDiff?> = _diff.asStateFlow()
+    private var diffJob: Job? = null
+    private var diffKey: String? = null
+
+    /** Tải lại diff khi mở chat hoặc transcript đổi (agent vừa làm gì đó) — gom 2s. */
+    private fun refreshDiff(pane: String, rev: String) {
+        val key = "$pane|$rev"
+        if (key == diffKey) return
+        val paneChanged = diffKey?.substringBefore('|') != pane
+        diffKey = key
+        if (paneChanged) _diff.value = null
+        diffJob?.cancel()
+        diffJob = viewModelScope.launch {
+            if (!paneChanged) delay(2_000)
+            val c = client() ?: return@launch
+            val d = withContext(Dispatchers.IO) { c.diff(pane) }
+            if (_chat.value.pane == pane) _diff.value = d
+        }
+    }
+
+    suspend fun loadFileDiff(path: String): FileDiff? {
+        val pane = _chat.value.pane ?: return null
+        val c = client() ?: return null
+        return withContext(Dispatchers.IO) { c.diffFile(pane, path) }
+    }
+
+    /** pane -> tin vừa gửi chưa vào transcript (QueuePending.kt). */
+    private val _pending = MutableStateFlow<Map<String, List<PendingSend>>>(emptyMap())
+    val pending: StateFlow<Map<String, List<PendingSend>>> = _pending.asStateFlow()
+    private val pendingSeq = AtomicLong(0)
+
+    init {
+        // Transcript của pane đang mở đổi → tin chờ nào đã vào thì gỡ.
+        viewModelScope.launch {
+            _chat.collect { c ->
+                val pane = c.pane
+                if (pane == null) {
+                    diffKey = null; diffJob?.cancel(); _diff.value = null
+                } else {
+                    reconcilePendingFor(pane, c.messages)
+                    refreshDiff(pane, c.rev)
+                }
+            }
+        }
+    }
+
+    private fun reconcilePendingFor(pane: String, messages: List<ChatMessage>) {
+        _pending.update { m ->
+            val cur = m[pane] ?: return@update m
+            val next = reconcilePending(cur, messages, System.currentTimeMillis())
+            if (next === cur) m else if (next.isEmpty()) m - pane else m + (pane to next)
+        }
+    }
+
+    private fun setPendingState(pane: String, id: Long, state: PendingState) {
+        _pending.update { m ->
+            val cur = m[pane] ?: return@update m
+            m + (pane to cur.map { if (it.id == id) it.copy(state = state, at = System.currentTimeMillis()) else it })
+        }
+    }
+
+    fun dismissPending(pane: String, id: Long) {
+        _pending.update { m ->
+            val next = m[pane].orEmpty().filterNot { it.id == id }
+            if (next.isEmpty()) m - pane else m + (pane to next)
+        }
+    }
+
+    /** Gửi lại tin FAILED: gỡ bản cũ rồi gửi như mới. Pane đang gửi tin khác thì chờ — gỡ trước
+     *  rồi sendToPane bỏ qua vì busy là mất luôn chữ. */
+    fun retryPending(pane: String, id: Long) {
+        if ("chat-send:$pane" in _ui.value.busyOps) return
+        val p = _pending.value[pane]?.firstOrNull { it.id == id } ?: return
+        dismissPending(pane, id)
+        sendToPane(pane, p.text, fromChat = _chat.value.pane == pane)
+    }
     /** pane -> rev đã xem; app so với `QueueAgent.chatRev` để hiện "CHAT · MỚI". */
     private val _chatSeen = MutableStateFlow<Map<String, String>>(settings.allChatSeenRevs())
     val chatSeen: StateFlow<Map<String, String>> = _chatSeen.asStateFlow()
@@ -633,6 +711,9 @@ class QueueViewModel(
         val agent = _ui.value.state.agents.firstOrNull { it.pane == pane }
         _ui.update { it.copy(busyOps = it.busyOps + key) }
         if (fromChat) _chat.update { it.copy(sending = true) }
+        val known = if (_chat.value.pane == pane) knownUserUuids(_chat.value.messages, text) else emptySet()
+        val pend = PendingSend(pendingSeq.incrementAndGet(), pane, text.trim(), System.currentTimeMillis(), known = known)
+        _pending.update { it + (pane to (it[pane].orEmpty() + pend)) }
         viewModelScope.launch {
             try {
                 val c = client() ?: return@launch
@@ -641,7 +722,9 @@ class QueueViewModel(
                 val name = agent?.name?.takeIf { it.isNotBlank() } ?: pane
                 when (r) {
                     is QueueClient.Act.Ok -> {
-                        postFeedback("", "Sent to $name", QueueFeedbackTone.Success)
+                        setPendingState(pane, pend.id, PendingState.Queued)
+                        // Tin chờ đã nằm trong chat thì band "Sent" là thừa; chỉ báo khi gửi từ ngoài chat.
+                        if (_chat.value.pane != pane) postFeedback("", "Sent to $name", QueueFeedbackTone.Success)
                         // Đừng đợi long-poll 25s mới thấy tin mình vừa gửi. Đá
                         // một vòng chat ngay; long-poll cũ tự bỏ vì seq đã nhích.
                         if (_chat.value.pane == pane) {
@@ -649,13 +732,21 @@ class QueueViewModel(
                             launch { chatRefreshOnce(pane, waitSec = 0) }
                         }
                     }
-                    is QueueClient.Act.Conflict -> postFeedback("", "Send again", QueueFeedbackTone.Warning)
+                    is QueueClient.Act.Conflict -> {
+                        setPendingState(pane, pend.id, PendingState.Failed)
+                        postFeedback("", "Send again", QueueFeedbackTone.Warning)
+                    }
                     is QueueClient.Act.Failed -> {
+                        setPendingState(pane, pend.id, PendingState.Failed)
                         _ui.update { it.copy(needsSetup = r.needsAuth) }
                         postFeedback(r.message, "Send failed", QueueFeedbackTone.Error)
                     }
                 }
             } finally {
+                // Không tới được qsrv (chưa cấu hình, huỷ giữa chừng): tin không được nằm SENDING mãi.
+                if (_pending.value[pane]?.any { it.id == pend.id && it.state == PendingState.Sending } == true) {
+                    setPendingState(pane, pend.id, PendingState.Failed)
+                }
                 _ui.update { it.copy(busyOps = it.busyOps - key) }
                 if (fromChat) _chat.update { it.copy(sending = false) }
             }
