@@ -157,6 +157,8 @@ fun QueueScreen(
         if (pane != null) com.jossephus.chuchu.service.agents.AgentNotifier.cancel(context, pane)
         onDispose { com.jossephus.chuchu.service.agents.ChatPresence.hidden(pane) }
     }
+    // Nhận xét trên diff (7/11): giữ qua lúc đóng/mở sheet, mất khi đổi phiên.
+    var reviewComments by remember(chat.pane) { mutableStateOf(listOf<ReviewComment>()) }
     if (diffOpen && chatDiff != null) {
         DiffSheet(
             diff = chatDiff,
@@ -165,6 +167,14 @@ fun QueueScreen(
             loadingFile = loadingFileDiff,
             onOpenFile = { diffFile = it },
             onDismiss = { diffOpen = false; diffFile = null; fileDiff = null },
+            comments = reviewComments,
+            onAddComment = { reviewComments = reviewComments + it },
+            onRemoveComment = { c -> reviewComments = reviewComments - c },
+            onSendReview = {
+                onSendChat(buildReviewMessage(reviewComments))
+                reviewComments = emptyList()
+                diffOpen = false; diffFile = null; fileDiff = null
+            },
         )
     }
     val chatScope = rememberCoroutineScope()

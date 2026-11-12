@@ -79,4 +79,15 @@ class QueueDiffTest {
         assertEquals(67, ChatContext(670_923, 1_000_000).percent)
         assertEquals(100, ChatContext(250_000, 200_000).percent)
     }
+
+    @Test
+    fun `tin review ghi file dong va code`() {
+        val msg = buildReviewMessage(listOf(
+            ReviewComment("a/X.kt", 12, '+', "  val b = 3", "đổi tên biến"),
+            ReviewComment("a/Y.kt", 4, '-', "old()", "sao xoá?\ngiữ lại"),
+        ))
+        assertTrue(msg.contains("1. a/X.kt:12 (added line)\n   `val b = 3`\n   đổi tên biến"))
+        assertTrue(msg.contains("2. a/Y.kt:4 (removed line)"))
+        assertTrue(msg.contains("   sao xoá?\n   giữ lại"))
+    }
 }

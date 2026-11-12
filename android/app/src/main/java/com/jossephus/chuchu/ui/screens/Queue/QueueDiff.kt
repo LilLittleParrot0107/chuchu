@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.Alignment
@@ -139,6 +142,28 @@ internal fun parsePatch(patch: String): List<PatchRow> {
     return out
 }
 
+/**
+ * Nhận xét trên một dòng của diff (7/11, học Paseo review comments): chạm dòng trong patch,
+ * viết nhận xét, gom vài cái rồi gửi agent MỘT tin — agent biết đúng file, dòng, đoạn code.
+ * [side] '+' dòng mới, '-' dòng bị xoá, ' ' dòng ngữ cảnh.
+ */
+data class ReviewComment(val path: String, val line: Int?, val side: Char, val code: String, val body: String)
+
+internal fun buildReviewMessage(comments: List<ReviewComment>): String = buildString {
+    append("Review on the uncommitted changes:\n")
+    comments.forEachIndexed { i, c ->
+        val where = c.path + (c.line?.let { ":$it" } ?: "") + when (c.side) {
+            '+' -> " (added line)"
+            '-' -> " (removed line)"
+            else -> ""
+        }
+        append("\n").append(i + 1).append(". ").append(where).append("\n")
+        val code = c.code.trim()
+        if (code.isNotEmpty()) append("   `").append(code.take(160)).append("`\n")
+        append("   ").append(c.body.trim().replace("\n", "\n   ")).append("\n")
+    }
+}
+
 /** Thư mục cha gọn: hai cấp cuối mới phân biệt được file ("…/screens/Queue"), gốc repo thì lặp. */
 internal fun shortDir(dir: String): String {
     val parts = dir.split('/').filter { it.isNotEmpty() }
@@ -172,11 +197,16 @@ internal fun DiffSheet(
     loadingFile: Boolean,
     onOpenFile: (DiffFile?) -> Unit,
     onDismiss: () -> Unit,
+    comments: List<ReviewComment> = emptyList(),
+    onAddComment: (ReviewComment) -> Unit = {},
+    onRemoveComment: (ReviewComment) -> Unit = {},
+    onSendReview: () -> Unit = {},
 ) {
     KohiBottomSheet(onDismiss = onDismiss) {
         // Back khi đang xem một file = về danh sách, không đóng cả sheet.
         androidx.activity.compose.BackHandler(enabled = open != null) { onOpenFile(null) }
-        DiffSheetBody(diff, open, fileDiff, loadingFile, onOpenFile, onDismiss)
+        DiffSheetBody(diff, open, fileDiff, loadingFile, onOpenFile, onDismiss,
+            comments = comments, onAddComment = onAddComment, onRemoveComment = onRemoveComment, onSendReview = onSendReview)
     }
 }
 
@@ -190,6 +220,12 @@ internal fun DiffSheetBody(
     onOpenFile: (DiffFile?) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    comments: List<ReviewComment> = emptyList(),
+    onAddComment: (ReviewComment) -> Unit = {},
+    onRemoveComment: (ReviewComment) -> Unit = {},
+    onSendReview: () -> Unit = {},
+    /** Chỉ cho UiAuditRender: mở sẵn ô nhận xét ở dòng thứ n của patch. */
+    initialPick: Int? = null,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
@@ -213,6 +249,7 @@ internal fun DiffSheetBody(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (comments.isNotEmpty()) ReviewSend(comments.size, onSendReview)
                 KohiCompactAction(label = "CLOSE", onClick = onDismiss)
             } else {
                 KohiCompactAction(label = "‹ BACK", onClick = { onOpenFile(null) })
@@ -226,17 +263,21 @@ internal fun DiffSheetBody(
                     modifier = Modifier.weight(1f),
                 )
                 CountText(open.add, open.del)
+                if (comments.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    ReviewSend(comments.size, onSendReview)
+                }
             }
         }
         if (open == null) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                diff.files.forEach { f -> DiffFileRow(f, onClick = { onOpenFile(f) }) }
+                diff.files.forEach { f -> DiffFileRow(f, comments.count { it.path == f.path }, onClick = { onOpenFile(f) }) }
                 if (diff.count > diff.files.size) {
                     ChuText("+${diff.count - diff.files.size} more", style = type.labelSmall, color = colors.textMuted)
                 }
             }
         } else {
-            PatchView(open, fileDiff, loadingFile)
+            PatchView(open, fileDiff, loadingFile, comments.filter { it.path == open.path }, onAddComment, onRemoveComment, initialPick)
         }
     }
 }
@@ -254,7 +295,7 @@ private fun CountText(add: Int, del: Int) {
 }
 
 @Composable
-private fun DiffFileRow(f: DiffFile, onClick: () -> Unit) {
+private fun DiffFileRow(f: DiffFile, commentCount: Int, onClick: () -> Unit) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     val dir = shortDir(f.path.substringBeforeLast('/', ""))
@@ -290,14 +331,29 @@ private fun DiffFileRow(f: DiffFile, onClick: () -> Unit) {
             }
         }
         Spacer(Modifier.width(8.dp))
+        if (commentCount > 0) {
+            ChuText("✎$commentCount", style = type.labelSmall, color = colors.accent)
+            Spacer(Modifier.width(8.dp))
+        }
         if (f.binary) ChuText("bin", style = type.labelSmall, color = colors.textMuted) else CountText(f.add, f.del)
     }
 }
 
 @Composable
-private fun PatchView(open: DiffFile, fileDiff: FileDiff?, loading: Boolean) {
+private fun PatchView(
+    open: DiffFile,
+    fileDiff: FileDiff?,
+    loading: Boolean,
+    comments: List<ReviewComment>,
+    onAddComment: (ReviewComment) -> Unit,
+    onRemoveComment: (ReviewComment) -> Unit,
+    initialPick: Int?,
+) {
     val colors = ChuColors.current
     val type = ChuTypography.current
+    // Dòng đang viết nhận xét (chỉ số trong rows); null = không mở ô nào.
+    var pick by remember(open.path) { mutableStateOf(initialPick) }
+    var draft by remember(open.path) { mutableStateOf("") }
     when {
         loading || fileDiff == null || fileDiff.path != open.path ->
             ChuText("loading…", style = type.labelSmall, color = colors.textMuted)
@@ -331,7 +387,15 @@ private fun PatchView(open: DiffFile, fileDiff: FileDiff?, loading: Boolean) {
                             '-' -> colors.error.copy(alpha = 0.14f)
                             else -> colors.surface
                         }
-                        Row(Modifier.fillMaxWidth().background(bg)) {
+                        val lineNo = if (r.kind == '-') r.old else r.new
+                        val here = comments.filter { it.line == lineNo && it.side == r.kind && it.code == r.text }
+                        // Chạm dòng = mở ô nhận xét ngay dưới nó (chạm lại = đóng).
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(if (pick == i) colors.accent.copy(alpha = 0.18f) else bg)
+                                .noRippleClickable { pick = if (pick == i) null else i; draft = "" },
+                        ) {
                             ChuText(
                                 ((if (r.kind == '-') r.old else r.new)?.toString() ?: "").padStart(width),
                                 style = mono,
@@ -346,10 +410,87 @@ private fun PatchView(open: DiffFile, fileDiff: FileDiff?, loading: Boolean) {
                                 modifier = Modifier.weight(1f),
                             )
                         }
+                        here.forEach { c -> CommentNote(c, onRemove = { onRemoveComment(c) }) }
+                        if (pick == i) {
+                            CommentEditor(
+                                line = lineNo,
+                                draft = draft,
+                                onDraft = { draft = it },
+                                onCancel = { pick = null; draft = "" },
+                                onAdd = {
+                                    if (draft.isNotBlank()) {
+                                        onAddComment(ReviewComment(open.path, lineNo, r.kind, r.text, draft.trim()))
+                                        pick = null; draft = ""
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
                 if (fileDiff.truncated) item { ChuText("… truncated", style = type.labelSmall, color = colors.textMuted) }
             }
+        }
+    }
+}
+
+@Composable
+private fun ReviewSend(n: Int, onSend: () -> Unit) {
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    ChuText(
+        "SEND REVIEW · $n",
+        style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+        color = colors.onAccent,
+        maxLines = 1,
+        modifier = Modifier
+            .padding(end = 6.dp)
+            .background(colors.accent, BoxShape)
+            .noRippleClickable(onClick = onSend)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+    )
+}
+
+/** Nhận xét đã thêm — nằm ngay dưới dòng của nó, × để gỡ. */
+@Composable
+private fun CommentNote(c: ReviewComment, onRemove: () -> Unit) {
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, top = 3.dp, bottom = 3.dp)
+            .background(colors.accent.copy(alpha = 0.12f), BoxShape)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+    ) {
+        ChuText("✎ " + c.body, style = type.labelSmall, color = colors.textPrimary, modifier = Modifier.weight(1f))
+        ChuText("×", style = type.label, color = colors.textMuted, modifier = Modifier.padding(start = 8.dp).noRippleClickable(onClick = onRemove))
+    }
+}
+
+@Composable
+private fun CommentEditor(line: Int?, draft: String, onDraft: (String) -> Unit, onCancel: () -> Unit, onAdd: () -> Unit) {
+    val colors = ChuColors.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, top = 4.dp, bottom = 6.dp)
+            .background(colors.surfaceVariant, BoxShape)
+            .padding(6.dp),
+    ) {
+        com.jossephus.chuchu.ui.components.ChuTextField(
+            value = draft,
+            onValueChange = onDraft,
+            label = "",
+            showLabel = false,
+            placeholder = line?.let { "Comment on line $it…" } ?: "Comment…",
+            autoFocus = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            Spacer(Modifier.weight(1f))
+            KohiCompactAction(label = "CANCEL", onClick = onCancel)
+            Spacer(Modifier.width(6.dp))
+            KohiCompactAction(label = "ADD", onClick = onAdd)
         }
     }
 }

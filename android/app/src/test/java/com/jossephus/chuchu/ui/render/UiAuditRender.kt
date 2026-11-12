@@ -383,6 +383,18 @@ class UiAuditRender {
                     com.jossephus.chuchu.ui.screens.Queue.DiffSheetBody(diff, file, fd, false, {}, {})
                 }
             }
+            // 7/11: nhận xét trên diff — một nhận xét đã thêm + ô đang viết ở dòng khác.
+            val rows = com.jossephus.chuchu.ui.screens.Queue.parsePatch(fd!!.patch)
+            val target = rows.indexOfFirst { it.kind == '+' }
+            val r0 = rows[target]
+            val note = com.jossephus.chuchu.ui.screens.Queue.ReviewComment(file.path, r0.new, '+', r0.text, "chỗ này nên kiểm null trước")
+            val pickAt = rows.indices.firstOrNull { it > target + 2 && rows[it].kind == '+' }
+            shoot("diff-review-$label", w, h) {
+                Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {
+                    com.jossephus.chuchu.ui.screens.Queue.DiffSheetBody(diff, file, fd, false, {}, {},
+                        comments = listOf(note), initialPick = pickAt)
+                }
+            }
         }
     }
 }
