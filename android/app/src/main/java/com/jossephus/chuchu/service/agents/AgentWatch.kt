@@ -78,8 +78,15 @@ object AgentWatch {
             .onFailure { Log.w(TAG, "FCM register failed", it) }
         // Guard long-poll bắt đầu ngay; alarm đầu chỉ để bắt trường hợp process chết yểu.
         AgentWatchScheduler.schedule(app, WATCH_FIRST_ALARM_MS)
-        startGuard(app)
+        // 12/11 (user duyệt, học Paseo: app nền chỉ dựa push): đã có FCM token thì KHÔNG giữ
+        // long-poll 25s/lần trong nền — đó là chỗ tốn pin chính (radio thức mỗi ~25s qua
+        // Tailscale). FCM đánh thức là đủ; alarm 5 phút còn lại làm lưới. Chưa có token
+        // (máy không có Google Play, FCM hỏng) thì giữ guard như cũ.
+        if (fcmReady(app)) Log.d(TAG, "guard bỏ: đã có FCM") else startGuard(app)
     }
+
+    /** Có FCM token = qsrv đánh thức được app; guard long-poll nền là thừa. */
+    private fun fcmReady(app: Context): Boolean = !KohiFcm.token(app).isNullOrBlank()
 
     fun stop(context: Context) {
         val app = context.applicationContext
@@ -130,12 +137,31 @@ object AgentWatch {
             // FCM có thể tới trễ: qsrv đã về idle nhưng payload vẫn nói done.
             // Chỉ fallback khi state vừa đọc khớp với payload; nếu không thì
             // đây chính là notification "XONG" lặp lại dù user đã thấy.
-            val current = AgentWatchStore(app).savedSnaps().firstOrNull { it.pane == pane }
+            val store = AgentWatchStore(app)
+            val current = store.savedSnaps().firstOrNull { it.pane == pane }
             val stateKnown = result is Tick.Fresh || result is Tick.Unchanged
             if (stateKnown && current != null && pushKindMatchesState(kind, current.label)) {
                 AgentNotifier.postAlert(
                     app, kind, pane, agentName.ifBlank { pane }, text,
                 )
+            } else if (result is Tick.Failed) {
+                // 7/11: không tới được qsrv (Tailscale tắt theo app, mạng chập) mà FCM vẫn về —
+                // trước đây rơi vào "push-stale" và thông báo MẤT HẲN (log 26–27/10: 16 lần, mất
+                // mạng thì log cũng không gửi về được). qsrv chỉ push lúc vừa chuyển sang
+                // blocked/done, nên payload đáng tin. Ghi nhãn vào tracker để nhịp đọc được sau
+                // không coi là chuyển trạng thái mới rồi báo lần nữa.
+                AgentNotifier.postAlert(app, kind, pane, agentName.ifBlank { pane }, text)
+                val label = if (kind == AgentAlertKind.NeedsYou) "blocked" else "done"
+                synchronized(evalLock) {
+                    val rev = store.rev()
+                    if (rev != null) {
+                        val snaps = store.savedSnaps()
+                        val next = if (snaps.any { it.pane == pane }) snaps.map { if (it.pane == pane) it.copy(label = label) else it }
+                        else snaps + AgentSnap(pane = pane, name = agentName.ifBlank { pane }, label = label, preview = text)
+                        store.save(rev, next)
+                    }
+                }
+                BubbleDiag.report(app, "push-offline", pane, "kind=$kind")
             } else {
                 BubbleDiag.report(
                     app,
@@ -145,8 +171,7 @@ object AgentWatch {
                 )
             }
         }
-        val store = AgentWatchStore(app)
-        val snaps = store.savedSnaps()
+        val snaps = AgentWatchStore(app).savedSnaps()
         if (snaps.isNotEmpty()) scheduleNext(app, snaps)
         else AgentWatchScheduler.schedule(app, WATCH_FIRST_ALARM_MS)
     }
@@ -185,7 +210,7 @@ object AgentWatch {
         val settings = SettingsRepository.getInstance(app)
         if (settings.queueUrl.value.isBlank() || !settings.agentAlertsEnabled.value) return
         if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return
-        AgentWatchScheduler.schedule(app, alarmIntervalMs(snaps, guardAlive = guardJob?.isActive == true))
+        AgentWatchScheduler.schedule(app, alarmIntervalMs(snaps, guardAlive = guardJob?.isActive == true || fcmReady(app)))
     }
 
     private sealed interface Tick {

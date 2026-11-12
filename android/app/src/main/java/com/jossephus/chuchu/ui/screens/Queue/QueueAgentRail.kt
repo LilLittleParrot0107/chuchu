@@ -38,19 +38,15 @@ import com.jossephus.chuchu.ui.theme.sessionColor
  *
  * Màn hẹp: hàng ngang cuộn được, đặt ngay TRÊN dải machine (dưới vùng chat,
  * trên machine + composer). Màn rộng (máy gập mở, ≥ 600dp): cùng dải đó xoay
- * dọc TRÁI full-height, kiểu KohiSideRail. Tab active gạch màu session
- * (dưới khi ngang, trái khi dọc) + nền nhẹ; chấm trạng thái và chấm "tin mới"
- * cùng luật với hàng HỘI THOẠI nên mắt không phải học lại.
+ * dọc TRÁI full-height, kiểu KohiSideRail. 7/11: cả hai chiều dùng khung thẻ B2
+ * (QueueRailCard.kt, sọc màu agent); dọc có dòng "● done · giờ", ngang giữ ruột tab cũ.
  */
 internal enum class AgentRailOrientation { Horizontal, Vertical }
 
 /** Rộng mỗi tab ngang — CỐ ĐỊNH cho mọi phiên (28/9, user: không show hết tên,
  *  tab nào cũng bằng nhau kiểu browser tab); tên dài tự cắt … . 29/9: 112 → 140
  *  cho thấy thêm tên. */
-private val RAIL_TAB_WIDTH = 140.dp
-
-/** Alpha tên phiên chưa mở — vẫn nhận ra màu session nhưng biết không phải tab hiện tại. */
-private const val RAIL_IDLE_ALPHA = 0.45f
+private val RAIL_TAB_WIDTH = 146.dp   // 7/11: +6 bù lề thẻ + sọc, chỗ cho tên như tab cũ
 
 @Composable
 internal fun QueueAgentRail(
@@ -79,13 +75,15 @@ internal fun QueueAgentRail(
             contentPadding = PaddingValues(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            itemsIndexed(agents, key = { _, a -> a.pane }) { i, agent ->
-                if (i > 0) RailVDivider()
-                AgentRailTab(
+            // 7/11: cùng thẻ B2 với rail dọc — rộng bằng nhau, không vạch ngăn.
+            itemsIndexed(agents, key = { _, a -> a.pane }) { _, agent ->
+                RailCard(
                     agent = agent,
                     active = agent.pane == currentPane,
                     hasNew = agent.chatRev != null && agent.chatRev != chatSeen[agent.pane],
                     onClick = { if (agent.pane != currentPane) onSwitch(agent.pane) },
+                    modifier = Modifier.width(RAIL_TAB_WIDTH).padding(horizontal = 3.dp, vertical = 6.dp),
+                    compact = true,
                 )
             }
         }
@@ -109,63 +107,3 @@ internal fun QueueAgentRail(
     }
 }
 
-/** Vạch đứng phân cách 2 tab ngang (28/9, user) — hairline như mọi nét kẻ app. */
-@Composable
-private fun RailVDivider() {
-    val colors = ChuColors.current
-    Box(
-        modifier = Modifier
-            .width(1.dp)
-            .height(18.dp)
-            .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
-    )
-}
-
-/** Một tab ngang kiểu browser: chấm trạng thái + tên phiên + chấm tin mới. */
-@Composable
-private fun AgentRailTab(
-    agent: QueueAgent,
-    active: Boolean,
-    hasNew: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = ChuColors.current
-    val type = ChuTypography.current
-    val kColor = AgentKind.of(agent.agent).sessionColor(agent.name)
-    Row(
-        modifier = Modifier
-            .width(RAIL_TAB_WIDTH)
-            .noRippleClickable(onClick = onClick)
-            .background(if (active) colors.surfaceVariant else colors.background)
-            // Gạch chân màu session cho tab đang mở — tab kia trong suốt giữ chỗ.
-            .drawBehind {
-                if (active) {
-                    val stroke = 2.dp.toPx()
-                    drawLine(kColor, Offset(0f, size.height - stroke / 2), Offset(size.width, size.height - stroke / 2), stroke)
-                }
-            }
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ChuText(
-            runtimeDot(agent),
-            style = type.labelSmall,
-            color = sessionStatusColor(agent),
-        )
-        Spacer(Modifier.width(6.dp))
-        ChuText(
-            // 1B (duyệt preview 16/10): tên phiên sạch — hết tiền tố "OC |" lặp.
-            cleanSessionName(agent.name),
-            style = type.label,
-            // 30/9 (user): tên phiên luôn mang màu session — chưa mở thì nhạt
-            // (alpha), đang mở mới đúng màu.
-            color = if (active) kColor else kColor.copy(alpha = RAIL_IDLE_ALPHA),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (hasNew) {
-            Spacer(Modifier.width(5.dp))
-            ChuText("●", style = type.labelSmall.copy(fontSize = 7.5.sp), color = colors.accent)
-        }
-    }
-}

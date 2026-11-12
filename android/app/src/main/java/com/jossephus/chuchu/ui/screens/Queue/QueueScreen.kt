@@ -751,6 +751,21 @@ private fun ChatMetaRow(chat: ChatUiState, diff: WorkspaceDiff? = null, onOpenDi
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        // Context đã dùng: mờ khi còn rộng, vàng từ 70%, đỏ từ 85% — lúc đó nên /compact.
+        chat.context?.let { cx ->
+            val p = cx.percent
+            ChuText(
+                "ctx $p%",
+                style = type.labelSmall,
+                color = when {
+                    p >= 85 -> colors.error
+                    p >= 70 -> colors.warning
+                    else -> colors.textMuted
+                },
+                maxLines = 1,
+                modifier = Modifier.padding(start = 8.dp),
+            )
+        }
         DiffPill(diff, onClick = onOpenDiff, modifier = Modifier.padding(start = 8.dp))
     }
 }

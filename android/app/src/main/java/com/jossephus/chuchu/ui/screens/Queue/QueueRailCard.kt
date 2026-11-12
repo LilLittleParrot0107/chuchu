@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.noRippleClickable
 import com.jossephus.chuchu.ui.theme.AgentKind
@@ -29,7 +30,9 @@ import com.jossephus.chuchu.ui.theme.sessionColor
 /**
  * Rail phiên dọc kiểu THẺ có SỌC (7/11, user chọn B2 trong 3 biến thể thẻ): nền thẻ + sọc màu
  * agent bên trái, tên trung tính một dòng, dòng dưới "● done · 00:38". Mọi thẻ CAO BẰNG NHAU —
- * thẻ đang mở không nở thêm câu cuối (user: "kích thước các ô đều bằng nhau").
+ * thẻ đang mở không nở thêm câu cuối (user: "kích thước các ô đều bằng nhau"). Dải tab ngang ở
+ * màn ngoài dùng cùng KHUNG thẻ này nhưng ruột như tab cũ — chấm trạng thái + tên màu session +
+ * chấm tin mới ([compact]; 7/11 user: "cái thẻ thì t duyệt, nma nội dung bên trong giống hiện tại").
  */
 @Composable
 private fun stateBits(agent: QueueAgent): Triple<String, Color, String> {
@@ -44,20 +47,47 @@ private fun stateBits(agent: QueueAgent): Triple<String, Color, String> {
 }
 
 @Composable
-internal fun RailCard(agent: QueueAgent, active: Boolean, hasNew: Boolean, onClick: () -> Unit) {
+internal fun RailCard(
+    agent: QueueAgent,
+    active: Boolean,
+    hasNew: Boolean,
+    onClick: () -> Unit,
+    /** Rail dọc: rộng hết cột; dải tab ngang (màn ngoài) truyền bề rộng cố định. */
+    modifier: Modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp),
+    /** Dải tab ngang: một dòng "● tên ●" như tab cũ, không dòng trạng thái/giờ. */
+    compact: Boolean = false,
+) {
     val c = ChuColors.current
     val t = ChuTypography.current
     val k = AgentKind.of(agent.agent).sessionColor(agent.name)
     val (dot, dotColor, word) = stateBits(agent)
     Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 3.dp)
+        modifier
             .height(IntrinsicSize.Min)
             .background(if (active) c.surfaceVariant else c.surface.copy(alpha = 0.55f), BoxShape)
             .noRippleClickable(onClick = onClick),
     ) {
         Box(Modifier.width(3.dp).fillMaxHeight().background(if (active) k else k.copy(alpha = 0.35f)))
+        if (compact) {
+            Row(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                ChuText(runtimeDot(agent), style = t.labelSmall, color = sessionStatusColor(agent))
+                Spacer(Modifier.width(6.dp))
+                ChuText(
+                    cleanSessionName(agent.name),
+                    style = t.label,
+                    // Như tab cũ (30/9): tên luôn màu session, chưa mở thì nhạt.
+                    color = if (active) k else k.copy(alpha = 0.45f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (hasNew) {
+                    Spacer(Modifier.width(5.dp))
+                    ChuText("●", style = t.labelSmall.copy(fontSize = 7.5.sp), color = c.accent)
+                }
+            }
+            return@Row
+        }
         Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp)) {
             ChuText(
                 cleanSessionName(agent.name),

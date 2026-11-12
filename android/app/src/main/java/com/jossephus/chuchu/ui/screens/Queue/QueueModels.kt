@@ -224,6 +224,14 @@ data class ChatMessage(
     val isTool: Boolean get() = role == "tool"
 }
 
+/**
+ * Context đã dùng của phiên (7/11, học Paseo context-window-meter): biết lúc nào nên /compact
+ * khi đang ở trên điện thoại. qsrv đọc usage của lượt assistant cuối trong transcript.
+ */
+data class ChatContext(val used: Long, val max: Long) {
+    val percent: Int get() = ((used * 100) / max).toInt().coerceIn(0, 100)
+}
+
 data class ChatPage(
     val pane: String,
     val name: String,
@@ -237,6 +245,8 @@ data class ChatPage(
     /** Offset để xin trang cũ hơn (`before=`); null = đã tới đầu file. */
     val cursor: Long?,
     val hasMore: Boolean,
+    /** Token context phiên đang chiếm / cửa sổ của model (7/11); null = nguồn không báo. */
+    val context: ChatContext? = null,
 ) {
     companion object {
         fun parse(json: String): ChatPage {
@@ -278,6 +288,9 @@ data class ChatPage(
                 messages = out,
                 cursor = if (o.has("cursor") && !o.isNull("cursor")) o.optLong("cursor") else null,
                 hasMore = o.optBoolean("has_more", false),
+                context = o.optJSONObject("context")?.let { c ->
+                    ChatContext(c.optLong("used"), c.optLong("max")).takeIf { it.max > 0 }
+                },
             )
         }
 

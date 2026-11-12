@@ -364,6 +364,7 @@ class UiAuditRender {
         val seen = st.agents.drop(1).take(2).map { it.pane }.toSet()
         val diff = data("diff.json")?.let { com.jossephus.chuchu.ui.screens.Queue.WorkspaceDiff.parse(it) }
         chatScreen("rail-b2", open = true, tail = 9, sizesOverride = fold, seenAll = seen, diff = diff)
+        chatScreen("rail-b2", open = true, tail = 9, sizesOverride = listOf(Triple("phone", 360, 773)), seenAll = seen, diff = diff)
     }
 
     @Test fun diffSheet() {

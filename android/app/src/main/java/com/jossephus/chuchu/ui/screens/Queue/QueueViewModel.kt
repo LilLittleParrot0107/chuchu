@@ -54,6 +54,7 @@ data class ChatUiState(
     val uploading: Boolean = false,
     val error: String? = null,
     val updatedAt: Long = 0L,
+    val context: ChatContext? = null,
     /** Prompt đang chặn pane (thẻ NEEDS YOU, 21/9) — null = không có hoặc chưa hỏi. */
     val blocked: BlockedPrompt? = null,
     /** Lựa chọn vừa gửi: ô đó xanh, thẻ khoá tới khi prompt đổi (hoặc hết BLOCKED_LOCK_MS). */

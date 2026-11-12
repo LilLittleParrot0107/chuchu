@@ -73,4 +73,10 @@ class QueueDiffTest {
         assertEquals("…/screens/Queue", shortDir("android/app/src/ui/screens/Queue"))
         assertEquals("a/b", shortDir("a/b"))
     }
+
+    @Test
+    fun `phan tram context`() {
+        assertEquals(67, ChatContext(670_923, 1_000_000).percent)
+        assertEquals(100, ChatContext(250_000, 200_000).percent)
+    }
 }
