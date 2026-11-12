@@ -64,7 +64,18 @@ fun DbtopScreen(
     val nowSec = ui.nowSec
     val currentPerDay = ui.currentPerDay(nowSec)
     val selectedRow = ui.state.rows.firstOrNull { it.positionKey() == ui.selectedPositionKey }
-    val watchlistItems = remember(ui.state, ui.spending) { ui.state.buildWatchlist(ui.spending?.px24 ?: emptyMap()) }
+    val watchlistItems = remember(ui.state, ui.spending, ui.cgQuotes) {
+        ui.state.buildWatchlist(ui.spending?.px24 ?: emptyMap(), ui.cgQuotes)
+    }
+    // Gainer trong WATCH cũng theo giá CoinGecko tươi (asset = mã CoinGecko của pipeline market).
+    val watchExplorer = remember(ui.explorer, ui.cgQuotes) {
+        ui.explorer?.let { ex ->
+            if (ui.cgQuotes.isEmpty()) ex
+            else ex.copy(gain = ex.gain.map { g ->
+                g.asset?.let { ui.cgQuotes[it] }?.let { q -> g.copy(px = q.usd, chg24 = q.chg24 ?: g.chg24) } ?: g
+            })
+        }
+    }
     // Bang summary va chart NET RATE dung CHUNG mot bo so KPI (user chot 26/9):
     // tinh mot lan o day roi truyen xuong, thay vi moi noi tu tinh lai.
     val spendByDay = ui.spending?.byDay ?: emptyMap()
@@ -98,6 +109,8 @@ fun DbtopScreen(
     val coroutineScope = rememberCoroutineScope()
     val currentPage = pagerState.currentPage
     val currentGroup = DbtopGroup.groupOf(currentPage)
+    // Đứng ở WATCH thì VM cập nhật giá CoinGecko 30s/lần; rời trang là dừng.
+    LaunchedEffect(currentGroup) { viewModel.setWatchVisible(currentGroup == DbtopGroup.WATCH) }
 
     // 5/10 (user: mở app vào dashboard bị "lửng lơ giữa POS và SPEND"): pager là
     // rememberSaveable nên khi app bị kill giữa chừng, nó khôi phục NGUYÊN cả offset
@@ -300,7 +313,7 @@ fun DbtopScreen(
                     )
                     DbtopGroup.WATCH -> WatchlistMergedPane(
                         items = watchlistItems,
-                        explorer = ui.explorer,
+                        explorer = watchExplorer,
                         moneyDisplay = ui.moneyDisplay,
                         vndRate = ui.spending?.usdVnd ?: 0.0,
                     )

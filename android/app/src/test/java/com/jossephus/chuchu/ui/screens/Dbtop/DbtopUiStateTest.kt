@@ -70,6 +70,22 @@ class DbtopUiStateTest {
     }
 
     @Test
+    fun `buildWatchlist dung gia CoinGecko khi co, vi the van theo DeBank`() {
+        val testState = DbtopState(
+            px = mapOf("HYPE" to 84.0, "BTC" to 77000.0),
+            walletTokens = listOf(WalletToken(sym = "HYPE", amt = 10.0, usd = 840.0, px = 84.0)),
+            cg = mapOf("HYPE" to "hyperliquid", "WHYPE" to "hyperliquid"),
+        )
+        val quotes = mapOf("hyperliquid" to com.jossephus.chuchu.data.network.CgQuote(86.0, 3.5))
+        val hype = testState.buildWatchlist(quotes = quotes).first { it.symbol == "HYPE" }
+        assertEquals(86.0, hype.price, 0.001)
+        assertEquals(860.0, hype.totalUsd, 0.001)
+        assertEquals(3.5, hype.changePct24h!!, 0.001)
+        // BTC không có mã trong cg → giữ giá DeBank.
+        assertEquals(77000.0, testState.buildWatchlist(quotes = quotes).first { it.symbol == "BTC" }.price, 0.01)
+    }
+
+    @Test
     fun `buildWatchlist always includes and pins BTC first even with zero holdings`() {
         val testState = DbtopState(
             px = mapOf("ETH" to 2500.0, "BTC" to 77000.0, "MON" to 0.025),

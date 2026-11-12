@@ -14,6 +14,8 @@ import com.jossephus.chuchu.data.model.dbtop.FlowState
 import com.jossephus.chuchu.data.model.dbtop.SpendingState
 import com.jossephus.chuchu.data.model.explorer.ExplorerState
 import com.jossephus.chuchu.data.model.explorer.decodeExplorer
+import com.jossephus.chuchu.data.network.CgQuote
+import com.jossephus.chuchu.data.network.CoinGeckoQuotes
 import com.jossephus.chuchu.data.network.DbtopClient
 import com.jossephus.chuchu.data.network.JsonFileClient
 import com.jossephus.chuchu.data.repository.DbtopCacheManager
@@ -104,7 +106,11 @@ private data class TokenHoldingAccum(
     val proto: String,
 )
 
-fun DbtopState.buildWatchlist(px24: Map<String, Double> = emptyMap()): List<WatchlistTokenItem> {
+fun DbtopState.buildWatchlist(
+    px24: Map<String, Double> = emptyMap(),
+    /** Giá CoinGecko theo mã coin (12/11) — có thì thay giá DeBank cho dòng token đó. */
+    quotes: Map<String, CgQuote> = emptyMap(),
+): List<WatchlistTokenItem> {
     val map = mutableMapOf<String, MutableList<TokenHoldingAccum>>()
 
     fun add(sym: String, amt: Double, usd: Double, px: Double, proto: String) {
@@ -167,7 +173,16 @@ fun DbtopState.buildWatchlist(px24: Map<String, Double> = emptyMap()): List<Watc
             ((currentPx - it) / it * 100.0).takeIf { pct -> pct.isFinite() }
         }
 
-        WatchlistTokenItem(
+        // CoinGecko (12/11): giá + % 24h tươi; số đang giữ quy theo giá mới để khớp dòng.
+        val q = (cg[baseSym] ?: cg["W$baseSym"])?.let { quotes[it] }
+        if (q != null) {
+            WatchlistTokenItem(
+                symbol = baseSym,
+                price = q.usd,
+                totalUsd = totalUsd * (q.usd / currentPx),
+                changePct24h = q.chg24 ?: changePct,
+            )
+        } else WatchlistTokenItem(
             symbol = baseSym,
             price = currentPx,
             totalUsd = totalUsd,
@@ -216,6 +231,9 @@ data class DbtopUiState(
     /** Bộ lọc đang chọn trong tab PROJECTS (nhớ qua các lần đổi tab trong phiên). */
     val projFilter: ProjectFilter = ProjectFilter.ALL,
     val moneyDisplay: MoneyDisplay = MoneyDisplay.USD,
+    /** Giá CoinGecko theo mã coin cho tab WATCH (12/11); rỗng = dùng giá DeBank. */
+    val cgQuotes: Map<String, CgQuote> = emptyMap(),
+    val cgAt: Long = 0L,
 ) {
     /**
      * dbtop tính tốc độ từ các row chưa đáo hạn và ẩn hẳn khi snapshot chết.
@@ -245,6 +263,9 @@ class DbtopViewModel(
     val ui: StateFlow<DbtopUiState> = _ui.asStateFlow()
 
     private var pollJob: Job? = null
+    // Vòng giá CoinGecko cho WATCH: chỉ chạy khi màn đang hiện (pollJob sống) VÀ đang ở WATCH.
+    private var watchJob: Job? = null
+    @Volatile private var watchVisible = false
     private var client: DbtopClient? = null
     private var clientConfig: ClientConfig? = null
     private var spendingClient: JsonFileClient<SpendingState>? = null
@@ -329,7 +350,7 @@ class DbtopViewModel(
      * Chu kỳ chuẩn: 20s, tự động backoff khi gặp lỗi mạng (20s -> 40s -> 60s).
      */
     fun startPolling() {
-        if (pollJob?.isActive == true) return
+        if (pollJob?.isActive == true) { ensureWatchLoop(); return }
         pollJob = viewModelScope.launch {
             var currentInterval = ACTIVE_POLL_INTERVAL_MS
             while (isActive) {
@@ -342,6 +363,7 @@ class DbtopViewModel(
                 delay(currentInterval)
             }
         }
+        ensureWatchLoop()
     }
 
     /**
@@ -350,6 +372,45 @@ class DbtopViewModel(
     fun stopPolling() {
         pollJob?.cancel()
         pollJob = null
+        watchJob?.cancel()
+        watchJob = null
+    }
+
+    /** Màn gọi khi đổi trang: đang đứng ở WATCH thì cập nhật giá CoinGecko liên tục. */
+    fun setWatchVisible(visible: Boolean) {
+        watchVisible = visible
+        if (!visible) {
+            watchJob?.cancel(); watchJob = null
+        } else {
+            ensureWatchLoop()
+        }
+    }
+
+    /**
+     * 12/11 (user: WATCH "cập nhật càng sớm càng tốt"): 30s/lần — nhịp an toàn của API công khai
+     * CoinGecko; bị 429 thì giãn 90s. Mã coin: `cg` của state.json (token trong danh mục) + mã
+     * asset của gainer (pipeline market vốn lấy từ CoinGecko).
+     */
+    private fun ensureWatchLoop() {
+        if (watchJob?.isActive == true || !watchVisible || pollJob?.isActive != true) return
+        watchJob = viewModelScope.launch {
+            while (isActive && watchVisible) {
+                val ui = _ui.value
+                val ids = ui.state.cg.values.toMutableSet()
+                ui.explorer?.gain?.forEach { g -> g.asset?.let { ids += it } }
+                val wait = when (val r = withContext(Dispatchers.IO) { CoinGeckoQuotes.fetch(ids) }) {
+                    is CoinGeckoQuotes.Result.Ok -> {
+                        if (r.quotes.isNotEmpty()) {
+                            _ui.update { it.copy(cgQuotes = it.cgQuotes + r.quotes, cgAt = System.currentTimeMillis()) }
+                        }
+                        WATCH_CG_INTERVAL_MS
+                    }
+                    CoinGeckoQuotes.Result.RateLimited -> WATCH_CG_BACKOFF_MS
+                    is CoinGeckoQuotes.Result.Failed -> WATCH_CG_INTERVAL_MS
+                }
+                delay(wait)
+            }
+        }
     }
 
     /**
@@ -589,3 +650,6 @@ class DbtopViewModel(
             }
     }
 }
+
+private const val WATCH_CG_INTERVAL_MS = 30_000L
+private const val WATCH_CG_BACKOFF_MS = 90_000L

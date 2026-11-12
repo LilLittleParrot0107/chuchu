@@ -63,6 +63,8 @@ data class DbtopState(
     val daily: List<DailyYield> = emptyList(),
     val mtd: MtdStats? = null,
     val benchmarks: List<String> = emptyList(),
+    /** SYMBOL → mã CoinGecko (12/11): tab WATCH tự lấy giá CoinGecko theo mã này. */
+    val cg: Map<String, String> = emptyMap(),
 ) {
     /** Độ tuổi của dữ liệu tính theo giây */
     fun ageSeconds(nowSec: Long = System.currentTimeMillis() / 1000): Long =
