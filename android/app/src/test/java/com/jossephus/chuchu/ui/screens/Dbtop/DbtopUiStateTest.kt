@@ -6,6 +6,7 @@ import com.jossephus.chuchu.data.model.dbtop.DataFreshness
 import com.jossephus.chuchu.data.model.dbtop.DbtopState
 import com.jossephus.chuchu.data.model.dbtop.OptionDetail
 import com.jossephus.chuchu.data.model.dbtop.TokenPosition
+import com.jossephus.chuchu.data.model.dbtop.UnderlyingAsset
 import com.jossephus.chuchu.data.model.dbtop.WalletToken
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -83,6 +84,21 @@ class DbtopUiStateTest {
         assertEquals(3.5, hype.changePct24h!!, 0.001)
         // BTC không có mã trong cg → giữ giá DeBank.
         assertEquals(77000.0, testState.buildWatchlist(quotes = quotes).first { it.symbol == "BTC" }.price, 0.01)
+    }
+
+    @Test
+    fun `buildWatchlist khong cong underlying cua option vao hold`() {
+        // 14/11: call Rysk thế chấp 325 WHYPE, underlying cũng là 325 WHYPE đó — hold phải là 325, không phải 650.
+        val testState = DbtopState(
+            px = mapOf("HYPE" to 70.0, "BTC" to 77000.0),
+            rows = listOf(DappRow(name = "Call WHYPE @75", proto = "Rysk", detail = DappDetail(
+                collateral = listOf(TokenPosition(sym = "WHYPE", amt = 325.0, px = 70.0, usd = 22750.0)),
+                option = OptionDetail(type = "Call", underlying = UnderlyingAsset(sym = "WHYPE", amt = 325.0, px = 70.0)),
+            ))),
+            walletTokens = listOf(WalletToken(sym = "HYPE", amt = 1.0, usd = 70.0, px = 70.0)),
+        )
+        val hype = testState.buildWatchlist().first { it.symbol == "HYPE" }
+        assertEquals(22820.0, hype.totalUsd, 0.01)
     }
 
     @Test

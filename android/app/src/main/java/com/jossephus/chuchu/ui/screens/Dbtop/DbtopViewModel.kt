@@ -128,7 +128,10 @@ fun DbtopState.buildWatchlist(
         d?.supply?.forEach { add(it.sym, it.amt, it.usd, it.px, row.proto) }
         d?.borrow?.forEach { add(it.sym, -it.amt, -it.usd, it.px, row.proto) }
         d?.reward?.forEach { add(it.sym, it.amt, it.usd, it.px, row.proto) }
-        d?.option?.underlying?.let { add(it.sym, it.amt, it.amt * it.px, it.px, row.proto) }
+        // 14/11 (user: "hold hype bên watch vẫn bị lỗi"): KHÔNG cộng option.underlying — đó là quy mô
+        // danh nghĩa của hợp đồng, không phải token thứ hai. Call Rysk có thế chấp chính là số WHYPE
+        // underlying → cộng cả hai thành 650 WHYPE trong khi ví chỉ có 325. Hold = token thật sự sở
+        // hữu (thế chấp/gửi − vay + ví); put thế chấp USDC nên không tính HYPE khống.
     }
 
     for (wt in walletTokens) {
