@@ -75,8 +75,10 @@ fun ChatUiState.withFreshPage(page: ChatPage): ChatUiState {
     // của hai phiên không so sánh được với nhau (opencode rev = số tin.max time —
     // phiên mới ít tin hơn sẽ bị isChatRevNewer coi là cũ), và offset/seq cũng
     // thuộc nguồn khác. Thay TOÀN BỘ, không ghép.
+    // page.reset: server thấy rev LUI trong cùng nguồn (rewind/truncate — Paseo
+    // gọi là cursor stale). Rev-guard bên dưới sẽ bỏ qua rev lui, nên phải thay cả trang.
     val sourceChanged = file.isNotBlank() && page.file.isNotBlank() && page.file != file
-    if (sourceChanged) {
+    if (sourceChanged || page.reset) {
         return copy(
             name = page.name.ifBlank { name },
             cwd = page.cwd,

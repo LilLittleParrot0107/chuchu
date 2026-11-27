@@ -11,10 +11,10 @@ class ChatCacheMergeTest {
     )
 
     private fun page(rev: String, offsets: List<Long>, hasMore: Boolean = false, cursor: Long? = null,
-                     file: String = "", name: String = "a") =
+                     file: String = "", name: String = "a", reset: Boolean = false) =
         ChatPage(
             pane = "w1:p1", name = name, cwd = "", home = "", file = file, size = 0L,
-            rev = rev, messages = offsets.map { msg(it) }, cursor = cursor, hasMore = hasMore,
+            rev = rev, reset = reset, messages = offsets.map { msg(it) }, cursor = cursor, hasMore = hasMore,
         )
 
     private fun state(rev: String, offsets: List<Long>, file: String = "") = ChatUiState(
@@ -52,6 +52,16 @@ class ChatCacheMergeTest {
         assertEquals("opencode:ses_b", out.file)
         assertTrue(out.hasMore)
         assertEquals(1L, out.cursor)
+    }
+
+    @Test fun `server bao reset thi thay ca trang du rev lui`() {
+        // OpenCode rewind trong cung session: rev lui (it tin hon). Rev-guard mot
+        // minh se bo qua; co reset tu server thi phai thay ca khung.
+        val out = state("100.10", listOf(10, 11), file = "opencode:ses_a")
+            .withFreshPage(page("90.5", listOf(1, 2), file = "opencode:ses_a", reset = true))
+        assertEquals(listOf(1L, 2L), out.messages.map { it.offset })
+        assertEquals("90.5", out.rev)
+        assertEquals("opencode:ses_a", out.file)
     }
 
     @Test fun `cung nguon van ghep binh thuong`() {

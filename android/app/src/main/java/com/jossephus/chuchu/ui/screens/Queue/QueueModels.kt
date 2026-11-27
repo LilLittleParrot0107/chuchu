@@ -241,6 +241,11 @@ data class ChatPage(
     val file: String,
     val size: Long,
     val rev: String,
+    /**
+     * Server bao nguon bi rewind/truncate (Paseo: cursor stale -> reset). Khi true
+     * phải THAY ca trang, khong ghep theo offset — rev lui se bi rev-guard bo qua.
+     */
+    val reset: Boolean = false,
     val messages: List<ChatMessage>,
     /** Offset để xin trang cũ hơn (`before=`); null = đã tới đầu file. */
     val cursor: Long?,
@@ -285,6 +290,7 @@ data class ChatPage(
                 file = o.optString("file"),
                 size = o.optLong("size", 0L),
                 rev = o.optString("rev"),
+                reset = o.optBoolean("reset", false),
                 messages = out,
                 cursor = if (o.has("cursor") && !o.isNull("cursor")) o.optLong("cursor") else null,
                 hasMore = o.optBoolean("has_more", false),
