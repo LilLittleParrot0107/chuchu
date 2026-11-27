@@ -160,9 +160,16 @@ internal fun MachineView(state: MachineUiState, modifier: Modifier = Modifier) {
                                     color = if (a.id == q.current) colors.success else colors.textMuted,
                                     modifier = Modifier.width(16.dp),
                                 )
-                                ChuText(a.id, style = monoStyle(type),
-                                    color = if (a.id == q.current) colors.textPrimary else colors.textSecondary,
-                                    modifier = Modifier.width(48.dp))
+                                Column(Modifier.width(146.dp)) {
+                                    ChuText(a.id, style = monoStyle(type),
+                                        color = if (a.id == q.current) colors.textPrimary else colors.textSecondary)
+                                    // Email là thứ user nhận ra tài khoản (acc1 = khoithanthanh02@gmail.com);
+                                    // trước đây chỉ hiện accN nên nhìn không biết usage của ai.
+                                    a.email?.let { email ->
+                                        ChuText(email, style = type.labelSmall, color = colors.textMuted,
+                                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    }
+                                }
                                 if (!a.configured) {
                                     ChuText("not set", style = monoStyle(type), color = colors.textMuted)
                                 } else if (a.error != null) {
