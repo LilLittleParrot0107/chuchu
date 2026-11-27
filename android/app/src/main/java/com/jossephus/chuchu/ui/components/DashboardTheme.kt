@@ -31,6 +31,18 @@ fun DashboardTheme(content: @Composable () -> Unit) {
     )
 }
 
+/**
+ * Nhuộm palette kiểu Dashboard cho **detail sheet/dialog/screen** — nơi trước đây
+ * dùng palette gốc nên card/sheet ra xám xi măng. Không bật LocalInDashboard
+ * (giữ viền card của detail); nếu đang ở Dashboard rồi thì không nhuộm lần hai.
+ */
+@Composable
+fun DetailTheme(content: @Composable () -> Unit) {
+    val base = ChuColors.current
+    val tinted = if (LocalInDashboard.current) base else base.tintedForDashboard()
+    CompositionLocalProvider(LocalChuColors provides tinted, content = content)
+}
+
 fun ChuColorPalette.tintedForDashboard(): ChuColorPalette {
     // Theme sáng: card pha trắng không bị "xi măng" như theme tối, và làm sáng chữ
     // ở đây là sai chiều — giữ nguyên palette.

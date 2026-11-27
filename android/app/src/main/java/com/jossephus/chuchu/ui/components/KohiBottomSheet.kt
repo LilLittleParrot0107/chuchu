@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -35,6 +36,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.jossephus.chuchu.ui.theme.ChuColors
+import com.jossephus.chuchu.ui.theme.LocalChuColors
 
 // 300ms vao / 220ms ra, giam toc — user 27/8: "nhanh qua bi giat minh",
 // can nhip du cham de mat kip doan truoc chuyen dong.
@@ -56,7 +58,10 @@ fun KohiBottomSheet(
     onDismiss: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val colors = ChuColors.current
+    val baseColors = ChuColors.current
+    // Detail sheet là cửa sổ Dialog riêng: không dựa vào CompositionLocal của màn
+    // gọi (mở từ Queue/Settings vẫn phải cùng sắc Dashboard, không xám xi măng).
+    val colors = if (LocalInDashboard.current) baseColors else baseColors.tintedForDashboard()
     val navBottom = rememberRootNavBottomDp()
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
@@ -94,6 +99,7 @@ fun KohiBottomSheet(
             animationSpec = tween(SHEET_IN_MS),
             label = "sheet-scrim",
         )
+        CompositionLocalProvider(LocalChuColors provides colors) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -133,6 +139,7 @@ fun KohiBottomSheet(
                     content()
                 }
             }
+        }
         }
     }
 }
