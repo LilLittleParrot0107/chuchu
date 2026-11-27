@@ -550,13 +550,6 @@ private fun UserRow(m: ChatMessage, bodyStyle: androidx.compose.ui.text.TextStyl
             TimeStamp(m.ts)
         }
     }
-    // Paseo turn-summary (server tính từ transcript, không gửi tool rows): biết
-    // agent đã đọc/sửa/chạy gì mà không phải mở terminal.
-    if (m.summary.isNotBlank()) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            ChuText("▸ ${m.summary}", style = ChuTypography.current.labelSmall, color = colors.textMuted)
-        }
-    }
 }
 
 @Composable
