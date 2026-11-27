@@ -320,6 +320,7 @@ fun DbtopScreen(
                     DbtopGroup.PROJ -> ProjectsPane(
                         payload = ui.projects,
                         details = ui.explorer?.details ?: emptyMap(),
+                        radar = ui.explorer?.radar ?: emptyList(),
                         filter = ui.projFilter,
                         onFilter = viewModel::setProjectFilter,
                     )

@@ -47,6 +47,30 @@ data class ExplorerState(
     val details: Map<String, ExplorerProjectDetail> = emptyMap(),
     /** 4/11: dossier coin của GAINERS, theo id CoinGecko (`gain[].asset`). */
     @SerialName("coin_details") val coinDetails: Map<String, ExplorerCoinDetail> = emptyMap(),
+    /** 25/11: radar chiến dịch thưởng mới / APR tăng thật trên chain của user (mkt/radar.py). */
+    val radar: List<ExplorerRadar> = emptyList(),
+)
+
+/** Một sự kiện radar: `kind` = "new" (cơ hội mới) | "boost" (APR tăng thật so với ~24h trước). */
+@Serializable
+data class ExplorerRadar(
+    val id: String = "",
+    val src: String? = null,
+    val kind: String = "",
+    val at: Long = 0L,
+    val chain: String? = null,
+    val protocol: String? = null,
+    val name: String = "",
+    val tvl: Double? = null,
+    val apr: Double? = null,
+    @SerialName("reward_apr") val rewardApr: Double? = null,
+    @SerialName("base_apr") val baseApr: Double? = null,
+    @SerialName("prev_apr") val prevApr: Double? = null,
+    @SerialName("days_left") val daysLeft: Double? = null,
+    val rewards: List<String> = emptyList(),
+    val url: String? = null,
+    val unverified: Boolean = false,
+    val live: Boolean = true,
 )
 
 /**
@@ -82,6 +106,7 @@ private fun decodeExplorerPiecewise(body: String): ExplorerState {
         yields = list("yields", ExplorerYield.serializer()),
         details = map("details", ExplorerProjectDetail.serializer()),
         coinDetails = map("coin_details", ExplorerCoinDetail.serializer()),
+        radar = list("radar", ExplorerRadar.serializer()),
     )
 }
 

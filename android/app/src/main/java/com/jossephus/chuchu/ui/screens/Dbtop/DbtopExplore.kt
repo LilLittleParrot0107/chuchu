@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,6 +56,7 @@ import com.jossephus.chuchu.data.model.dbtop.DeFiFormatter
 import com.jossephus.chuchu.data.model.explorer.ExplorerGain
 import com.jossephus.chuchu.data.model.explorer.ExplorerCoinDetail
 import com.jossephus.chuchu.data.model.explorer.ExplorerProjectDetail
+import com.jossephus.chuchu.data.model.explorer.ExplorerRadar
 import com.jossephus.chuchu.data.model.explorer.ProjectEntry
 import com.jossephus.chuchu.ui.layout.gridColumns
 import com.jossephus.chuchu.ui.layout.windowSizeOf
@@ -92,6 +94,7 @@ import java.util.Locale
 internal fun ProjectsPane(
     payload: ProjectsPayload?,
     details: Map<String, ExplorerProjectDetail>,
+    radar: List<ExplorerRadar> = emptyList(),
     filter: ProjectFilter = ProjectFilter.ALL,
     onFilter: (ProjectFilter) -> Unit = {},
 ) {
@@ -132,7 +135,11 @@ internal fun ProjectsPane(
     val listCols = if (wide) 1 else cols
 
     Column(Modifier.fillMaxSize()) {
-        ProjectFilterBar(payload, filter, onFilter)
+        ProjectFilterBar(payload, filter, onFilter, radarCount = radar.size)
+        if (filter == ProjectFilter.REWARDS) {
+            RadarList(radar, onOpen = { openUrl(context, httpUrl(it)) })
+            return@Column
+        }
         Row(Modifier.fillMaxSize()) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(listCols),
@@ -306,6 +313,8 @@ enum class ProjectFilter(val label: String) {
     FRESH("New"),
     GROWING("Rising"),
     UNLISTED("Unlisted"),
+    /** 25/11: không lọc dự án — hiện radar chiến dịch thưởng mới (ExplorerState.radar). */
+    REWARDS("Rewards"),
     ;
 
     fun accepts(e: ProjectEntry): Boolean = when (this) {
@@ -314,6 +323,7 @@ enum class ProjectFilter(val label: String) {
         GROWING -> (e.growth7d ?: 0.0) >= 25.0
         // "Chưa list" = DefiLlama không phải nguồn của nó, tức chưa có protocol.
         UNLISTED -> "defillama" !in e.sources
+        REWARDS -> false
     }
 }
 
@@ -322,10 +332,13 @@ private fun ProjectFilterBar(
     payload: ProjectsPayload,
     filter: ProjectFilter,
     onFilter: (ProjectFilter) -> Unit,
+    radarCount: Int = 0,
 ) {
+    // 25/11: thêm chip Rewards → năm chip không vừa 360dp (chữ "Rewards" xuống dòng) → hàng vuốt ngang.
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -333,7 +346,7 @@ private fun ProjectFilterBar(
         val colors = ChuColors.current
         val type = ChuTypography.current
         ProjectFilter.entries.forEach { f ->
-            val count = payload.projects.count { f.accepts(it) }
+            val count = if (f == ProjectFilter.REWARDS) radarCount else payload.projects.count { f.accepts(it) }
             // 24/10: số hiện ở MỌI chip (chip 0 vẫn "0") để biết bộ lọc nào còn nội dung.
             // 27/10: chip đang chọn phải TRÔNG khác — trước đây bốn chip y hệt nhau, không
             // biết đang lọc gì. Đang chọn = accent đậm + gạch chân; còn lại chữ mờ.
@@ -352,6 +365,8 @@ private fun ProjectFilterBar(
                     f.label,
                     style = type.label.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Normal),
                     color = if (active) colors.accent else colors.textSecondary,
+                    maxLines = 1,
+                    softWrap = false,
                 )
                 Spacer(Modifier.width(5.dp))
                 ChuText(
@@ -1284,6 +1299,94 @@ private fun LinkLine(label: String, url: String) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+    }
+}
+
+/**
+ * Radar chiến dịch thưởng (25/11): mỗi hàng một sự kiện — NEW hoặc APR↑ (cũ → mới), chain · giao thức,
+ * tên chiến dịch, APR tổng to bên phải, dòng dưới TVL · còn N ngày · token thưởng. Chạm = mở trang gửi.
+ */
+@Composable
+private fun RadarList(items: List<ExplorerRadar>, onOpen: (String) -> Unit) {
+    if (items.isEmpty()) {
+        EmptyPane("NO NEW REWARD CAMPAIGNS IN 72H")
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 8.dp)) {
+        items(items, key = { it.id + ":" + it.kind + ":" + it.at }) { r -> RadarRow(r, onOpen) }
+    }
+}
+
+@Composable
+private fun RadarRow(r: ExplorerRadar, onOpen: (String) -> Unit) {
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    val boost = r.kind == "boost"
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .noRippleClickable { r.url?.let(onOpen) }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ChuText(
+                if (boost) "APR↑" else "NEW",
+                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = if (boost) colors.warning else colors.success,
+            )
+            Spacer(Modifier.width(8.dp))
+            ChuText(
+                listOfNotNull(r.chain, r.protocol?.takeIf { it.isNotBlank() }).joinToString(" · ").uppercase(),
+                style = type.labelSmall,
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            ChuText(agoLabel(r.at), style = type.labelSmall, color = colors.textMuted)
+        }
+        Spacer(Modifier.height(3.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ChuText(
+                r.name,
+                style = type.label,
+                color = if (r.live) colors.textPrimary else colors.textMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                ChuText(
+                    String.format(Locale.US, "%.1f%%", r.apr ?: 0.0),
+                    style = type.title.copy(fontWeight = FontWeight.ExtraBold, fontFeatureSettings = "tnum"),
+                    color = colors.success,
+                )
+                if (boost && r.prevApr != null) {
+                    ChuText(String.format(Locale.US, "from %.1f%%", r.prevApr), style = type.labelSmall, color = colors.textMuted)
+                }
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        val bits = buildList {
+            r.tvl?.let { add("TVL " + DeFiFormatter.formatUsdCompact(it)) }
+            r.daysLeft?.let { add(String.format(Locale.US, "%.0fD LEFT", it)) }
+            if (r.rewards.isNotEmpty()) add(r.rewards.joinToString("/"))
+            if (r.unverified) add("UNVERIFIED")
+            if (!r.live) add("ENDED")
+        }
+        ChuText(bits.joinToString(" · "), style = type.labelSmall, color = colors.textSecondary, maxLines = 1,
+            overflow = TextOverflow.Ellipsis)
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(ChuColors.current.border.copy(alpha = CHU_HAIRLINE_ALPHA)))
+}
+
+private fun agoLabel(at: Long, now: Long = System.currentTimeMillis() / 1000): String {
+    val s = (now - at).coerceAtLeast(0)
+    return when {
+        s < 3600 -> "${maxOf(1, s / 60)}m"
+        s < 86_400 -> "${s / 3600}h"
+        else -> "${s / 86_400}d"
     }
 }
 

@@ -255,6 +255,17 @@ class UiAuditRender {
         }
     }
 
+    /** Radar chiến dịch thưởng (25/11): tab PROJ, bộ lọc Rewards, dữ liệu explorer.json thật. */
+    @Test fun rewardsRadar() {
+        val d = dash(); assumeTrue(d != null)
+        for ((label, w, h) in sizes) {
+            shoot("radar-$label", w, h) {
+                ProjectsPane(payload = d!!.projects, details = d.explorer?.details ?: emptyMap(),
+                    radar = d.explorer?.radar ?: emptyList(), filter = ProjectFilter.REWARDS)
+            }
+        }
+    }
+
     /** Dossier dự án (4/11) — vẽ inline, cao đủ để thấy TOÀN BỘ nội dung cuộn của sheet. */
     @Test fun projectDossiers() {
         val d = dash(); assumeTrue(d != null)
