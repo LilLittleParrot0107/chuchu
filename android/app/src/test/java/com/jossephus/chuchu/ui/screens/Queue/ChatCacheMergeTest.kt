@@ -98,6 +98,20 @@ class ChatCacheMergeTest {
         assertNotNull(cache.forPane("p$MAX_CHAT_SNAPSHOTS"))
     }
 
+    @Test fun `store xoa cac co request dang bay de mo lai khong ket`() {
+        val cache = ChatSnapshotCache()
+        val st = state("1.1", listOf(1)).copy(
+            loadingOlder = true, uploading = true, answering = true, sending = true, answered = 2,
+        )
+        cache.store("p1", st)
+        val out = cache.forPane("p1")!!
+        assertFalse(out.loadingOlder)
+        assertFalse(out.uploading)
+        assertFalse(out.answering)
+        assertFalse(out.sending)
+        assertNull(out.answered)
+    }
+
     @Test fun `clear xoa het snapshot`() {
         val cache = ChatSnapshotCache()
         cache.store("p1", state("1.1", listOf(1)))

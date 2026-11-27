@@ -148,6 +148,12 @@ class ChatSnapshotCache(private val maxPanes: Int = MAX_CHAT_SNAPSHOTS) {
             sending = false,
             answering = false,
             loading = false,
+            // 27/11 (audit): đóng chat giữa lúc "load older"/upload/đang trả lời mà
+            // không xoá cờ thì mở lại bị kẹt (nút load older bị chặn, card NEEDS YOU
+            // khoá vĩnh viễn). Đều là trạng thái của request đang bay, không phải dữ liệu.
+            loadingOlder = false,
+            uploading = false,
+            answered = null,
             error = null,
         )
     }
