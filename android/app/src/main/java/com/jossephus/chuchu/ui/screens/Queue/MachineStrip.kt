@@ -96,26 +96,11 @@ private fun stripCellsOf(readout: MachineReadout, ids: List<String>): List<Strip
             StripCells.AGYWK -> agyCur?.pctWeek?.let {
                 StripCell("AGY·WK", "${it.toInt()}%", leftTone(it, colors))
             }
-            StripCells.BAI -> s.bai?.takeIf { it.ok }?.let {
-                StripCell("BAI", "${credits(it.balance)}cr", colors.textPrimary)
-            }
             StripCells.OC5H -> s.opencode?.takeIf { it.ok }?.rolling?.let {
                 StripCell("OC·5H", "${(100 - it.usedPct).toInt()}%", leftTone(100 - it.usedPct, colors))
             }
             StripCells.OCWK -> s.opencode?.takeIf { it.ok }?.weekly?.let {
                 StripCell("OC·WK", "${(100 - it.usedPct).toInt()}%", leftTone(100 - it.usedPct, colors))
-            }
-            // 22/10: WorkBuddy. `remaining` da la credit (server doi tu %), ve so
-            // giong BAI; canh bao khi gan het de nhin thay truoc khi bi chan.
-            StripCells.WB -> s.workbuddy?.takeIf { it.ok }?.let {
-                val left = it.remaining
-                val ratio = if (it.limit > 0) 100.0 * left / it.limit else 100.0
-                val t = when {
-                    left <= 0 || ratio <= 5.0 -> colors.error
-                    ratio <= 20.0 -> colors.warning
-                    else -> colors.textPrimary
-                }
-                StripCell("WB", "${credits(left)}cr", t)
             }
             else -> null
         }
@@ -574,7 +559,7 @@ private fun UsagePage(readout: MachineReadout, alpha: Float) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     val s = readout.snapshot
-    if (s.claude == null && s.agy == null && s.bai == null && s.opencode == null && s.workbuddy == null) {
+    if (s.claude == null && s.agy == null && s.opencode == null) {
         ChuText("Loading quota…", style = rowStyle(), color = colors.textMuted)
         return
     }
@@ -617,42 +602,9 @@ private fun UsagePage(readout: MachineReadout, alpha: Float) {
             tail = tail, alpha = alpha, labelColor = colors.success, labelWidth = PANEL_LABEL_W, reserveTail = true, modifier = rowMod(),
             fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP)
     }
-    // b.ai (17/9): chi co SO DU, khong co han muc — khong co tong thi khong ve
-    // duoc thanh (thanh can mot cai de so sanh). Nen day la dong CHU nhu topRam,
-    // nhung van nam trong luoi cua BlockBar: nhan chiem cot nhan, so canh phai
-    // dung cot phai. So khong rut gon: credit la tien that, doc duoc tung con.
-    s.bai?.let { b ->
-        Row(rowMod().fillMaxWidth().padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-            ChuText("bai·credit", style = rowStyle(), color = colors.accentSecondary.copy(alpha = alpha),
-                maxLines = 1, modifier = Modifier.weight(1f))
-            ChuText(
-                if (b.ok) "${credits(b.balance)} cr" else "—",
-                style = rowStyle().copy(textAlign = TextAlign.End),
-                color = (if (b.ok) colors.textPrimary else colors.textMuted).copy(alpha = alpha),
-                maxLines = 1, modifier = Modifier.width(PANEL_RIGHT_W.dp),
-            )
-        }
-    }
-    // workbuddy (22/10): CO han muc (limit) nen ve duoc thanh binh xang that, khac
-    // bai chi co so du. `remaining` da la credit con lai. Nhan "wb·<plan>" chi khi
-    // goi tra tien — goi free thi ten plan khong noi them gi.
-    s.workbuddy?.takeIf { it.ok }?.let { wb ->
-        val left = wb.remaining
-        val ratio = if (wb.limit > 0) (100.0 * left / wb.limit) else 100.0
-        BlockBar(
-            "wb·" + (wb.plan?.lowercase() ?: "credit"),
-            (ratio / 100.0).coerceIn(0.0, 1.0),
-            "${credits(left)} cr",
-            leftColor(ratio.toInt(), colors),
-            tail = if (wb.limit > 0) "${credits(wb.used)}/${credits(wb.limit)}" else "",
-            alpha = alpha, labelColor = colors.accentSecondary, labelWidth = PANEL_LABEL_W,
-            reserveTail = true, modifier = rowMod(),
-            fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP,
-        )
-    }
     // opencode-go (28/9): subscription như Claude — percent ĐÃ DÙNG nên đổi ra CÒN
     // LẠI trước khi vẽ (đúng luật thanh bình xăng). Nhãn accentSecondary = màu họ
-    // OPENCODE trong roster (AgentKind.OPENCODE), cùng cách đặt tên cl·/agy·/bai·.
+    // OPENCODE trong roster (AgentKind.OPENCODE), cùng cách đặt tên cl·/agy·.
     s.opencode?.takeIf { it.ok }?.let { oc ->
         listOf("oc·5h" to oc.rolling, "oc·week" to oc.weekly).forEach { (name, w) ->
             w?.let {
@@ -711,8 +663,6 @@ private fun quotaAge(s: Long): String = when {
 
 private fun pct(v: Double?): String = v?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—"
 
-/** 14275165 -> "14,275,165" — so Credit that, khong rut gon kieu 14.3M (17/9). */
-internal fun credits(v: Long): String = String.format(Locale.US, "%,d", v)
 
 private fun gMb(mb: Long): String = String.format(Locale.US, "%.1f", mb / 1024.0)
 
