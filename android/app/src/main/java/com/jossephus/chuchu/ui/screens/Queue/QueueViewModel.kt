@@ -48,6 +48,8 @@ data class ChatUiState(
     val messages: List<ChatMessage> = emptyList(),
     val cursor: Long? = null,
     val hasMore: Boolean = false,
+    /** Mốc cuối đã thấy khi chat incremental (after=); 0 = chưa có. */
+    val afterCursor: Long = 0L,
     val loading: Boolean = false,
     val loadingOlder: Boolean = false,
     val sending: Boolean = false,
@@ -589,9 +591,18 @@ class QueueViewModel(
     /** true nếu hỏng. Trang mới về thì GHÉP với tin cũ hơn đã tải (offset là vị trí byte, ổn định). */
     private suspend fun chatRefreshOnce(pane: String, waitSec: Int): Boolean {
         val c = client() ?: run { _chat.update { it.copy(loading = false, error = "qsrv is not configured yet") }; return true }
-        val since = _chat.value.rev.takeIf { it.isNotBlank() }
+        val cur0 = _chat.value
+        val since = cur0.rev.takeIf { it.isNotBlank() }
+        // OpenCode: hội thoại dài/chạy nền thì xin "mọi tin sau mốc" thay vì trang mới
+        // nhất — tránh mất đoạn giữa khi >CHAT_PAGE tin đến lúc chat đóng (Paseo
+        // direction:"after"). Provider khác giữ đường cũ tới khi có reader after.
+        val after = if (cur0.file.startsWith("opencode:") && cur0.messages.isNotEmpty() && !cur0.loadingOlder) {
+            cur0.afterCursor.takeIf { it > 0 } ?: cur0.messages.maxOfOrNull { it.offset }
+        } else null
         val mySeq = chatRefreshSeq.incrementAndGet()
-        val result = withContext(Dispatchers.IO) { c.chat(pane, limit = CHAT_PAGE, sinceRev = since, waitSec = waitSec) }
+        val result = withContext(Dispatchers.IO) {
+            c.chat(pane, limit = CHAT_PAGE, sinceRev = since, waitSec = waitSec, after = after)
+        }
         persistAuthRecovery(c)
         // Singleflight: trong lúc long-poll treo đã có lần refresh mới hơn
         // (reconnect đá poll, đổi pane) — trả lời này stale, bỏ.
@@ -606,14 +617,38 @@ class QueueViewModel(
         val cur = _chat.value
         return when (val r = result) {
             is QueueClient.ChatFetch.Fresh -> {
-                val page = r.page
+                var page = r.page
                 val sourceChanged = cur.file.isNotBlank() && page.file.isNotBlank()
                     && page.file != cur.file
                 if (!sourceChanged && !isChatRevNewer(cur.rev, page.rev)) {
                     _chat.update { it.copy(loading = false, error = null) }
                     return false
                 }
-                _chat.update { c -> c.withFreshPage(page) }
+                if (after != null && !sourceChanged && !page.reset) {
+                    _chat.update { c -> c.withAfterPage(page) }
+                    // Còn tin mới hơn page: xin tiếp ngay, tối đa 10 trang để một
+                    // phiên bận không giữ coroutine vô hạn.
+                    var guard = 0
+                    while (page.hasNewer && guard++ < 10) {
+                        if (chatRefreshSeq.get() != mySeq) return false
+                        val nextAfter = page.afterCursor ?: _chat.value.afterCursor
+                        if (nextAfter <= 0) break
+                        val next = withContext(Dispatchers.IO) {
+                            c.chat(pane, limit = CHAT_PAGE, after = nextAfter, waitSec = 0)
+                        }
+                        if (next !is QueueClient.ChatFetch.Fresh) break
+                        page = next.page
+                        val curNow = _chat.value
+                        if (page.reset || (curNow.file.isNotBlank() && page.file.isNotBlank() && page.file != curNow.file)) {
+                            _chat.update { c -> c.withFreshPage(page) }
+                            break
+                        }
+                        if (!isChatRevNewer(curNow.rev, page.rev)) break
+                        _chat.update { c -> c.withAfterPage(page) }
+                    }
+                } else {
+                    _chat.update { c -> c.withFreshPage(page) }
+                }
                 // Trang mới về là cất snapshot ngay — lần mở sau hiện liền, rớt mạng vẫn còn.
                 // Nhánh Failed/Unchanged bên dưới cố tình KHÔNG đụng snapshot.
                 chatSnapshots.store(pane, _chat.value)

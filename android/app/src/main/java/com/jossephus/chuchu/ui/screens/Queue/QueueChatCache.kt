@@ -89,6 +89,7 @@ fun ChatUiState.withFreshPage(page: ChatPage): ChatUiState {
             messages = page.messages,
             hasMore = page.hasMore,
             cursor = page.cursor,
+            afterCursor = page.messages.maxOfOrNull { it.offset } ?: page.afterCursor ?: 0L,
             context = page.context,
             loading = false,
             error = null,
@@ -100,6 +101,7 @@ fun ChatUiState.withFreshPage(page: ChatPage): ChatUiState {
     if (!isChatRevNewer(rev, page.rev)) return copy(loading = false, error = null)
     val firstNew = page.messages.firstOrNull()?.offset ?: Long.MAX_VALUE
     val kept = messages.filter { it.offset < firstNew }
+    val merged = kept + page.messages
     val hasMore = if (kept.isEmpty()) page.hasMore else this.hasMore
     val cursor = if (kept.isEmpty()) page.cursor else this.cursor
     return copy(
@@ -109,9 +111,39 @@ fun ChatUiState.withFreshPage(page: ChatPage): ChatUiState {
         size = page.size,
         file = page.file.ifBlank { file },
         rev = page.rev,
-        messages = kept + page.messages,
+        messages = merged,
         hasMore = hasMore,
         cursor = cursor,
+        afterCursor = page.afterCursor ?: merged.maxOfOrNull { it.offset } ?: afterCursor,
+        context = page.context ?: context,
+        loading = false,
+        error = null,
+        updatedAt = now,
+    )
+}
+
+/**
+ * Ghép trang incremental (`after=`) vào snapshot: chỉ nối tin CHƯA có, KHÔNG đụng
+ * cursor/hasMore của trang cũ. `reset`/đổi nguồn thì thay cả trang như withFreshPage.
+ * Đây là phần học từ Paseo: hội thoại dài/chạy nền không bị mất đoạn giữa vì server
+ * trả "mọi tin sau mốc" thay vì "trang mới nhất".
+ */
+fun ChatUiState.withAfterPage(page: ChatPage): ChatUiState {
+    val now = System.currentTimeMillis()
+    val sourceChanged = file.isNotBlank() && page.file.isNotBlank() && page.file != file
+    if (sourceChanged || page.reset) return withFreshPage(page)
+    if (!isChatRevNewer(rev, page.rev)) return copy(loading = false, error = null)
+    val seen = messages.mapTo(HashSet()) { it.key }
+    val add = page.messages.filter { it.key !in seen }
+    return copy(
+        name = page.name.ifBlank { name },
+        cwd = page.cwd,
+        home = page.home.ifBlank { home },
+        size = page.size,
+        file = page.file.ifBlank { file },
+        rev = page.rev,
+        messages = messages + add,
+        afterCursor = page.afterCursor ?: add.maxOfOrNull { it.offset } ?: afterCursor,
         context = page.context ?: context,
         loading = false,
         error = null,

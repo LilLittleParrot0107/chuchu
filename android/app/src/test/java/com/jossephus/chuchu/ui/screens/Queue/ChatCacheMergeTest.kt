@@ -11,10 +11,12 @@ class ChatCacheMergeTest {
     )
 
     private fun page(rev: String, offsets: List<Long>, hasMore: Boolean = false, cursor: Long? = null,
-                     file: String = "", name: String = "a", reset: Boolean = false) =
+                     file: String = "", name: String = "a", reset: Boolean = false,
+                     afterCursor: Long? = null, hasNewer: Boolean = false) =
         ChatPage(
             pane = "w1:p1", name = name, cwd = "", home = "", file = file, size = 0L,
             rev = rev, reset = reset, messages = offsets.map { msg(it) }, cursor = cursor, hasMore = hasMore,
+            afterCursor = afterCursor, hasNewer = hasNewer,
         )
 
     private fun state(rev: String, offsets: List<Long>, file: String = "") = ChatUiState(
@@ -52,6 +54,35 @@ class ChatCacheMergeTest {
         assertEquals("opencode:ses_b", out.file)
         assertTrue(out.hasMore)
         assertEquals(1L, out.cursor)
+    }
+
+    @Test fun `after noi tiep khong dung cursor cua trang cu`() {
+        val st = state("1.11", listOf(10, 11), file = "opencode:ses_a")
+            .copy(cursor = 9, hasMore = true, afterCursor = 11)
+        val out = st.withAfterPage(
+            page("2.13", listOf(12, 13), file = "opencode:ses_a", afterCursor = 13, hasNewer = true)
+        )
+        assertEquals(listOf(10L, 11L, 12L, 13L), out.messages.map { it.offset })
+        assertEquals(13L, out.afterCursor)
+        assertEquals(9L, out.cursor)
+        assertTrue(out.hasMore)
+    }
+
+    @Test fun `after khong lap tin da co`() {
+        val st = state("1.11", listOf(10, 11), file = "opencode:ses_a").copy(afterCursor = 11)
+        val out = st.withAfterPage(
+            page("2.12", listOf(11, 12), file = "opencode:ses_a", afterCursor = 12)
+        )
+        assertEquals(listOf(10L, 11L, 12L), out.messages.map { it.offset })
+    }
+
+    @Test fun `after reset thi thay ca trang`() {
+        val st = state("1.11", listOf(10, 11), file = "opencode:ses_a").copy(afterCursor = 11)
+        val out = st.withAfterPage(
+            page("2.1", listOf(1), file = "opencode:ses_a", reset = true)
+        )
+        assertEquals(listOf(1L), out.messages.map { it.offset })
+        assertEquals(1L, out.afterCursor)
     }
 
     @Test fun `server bao reset thi thay ca trang du rev lui`() {

@@ -250,6 +250,10 @@ data class ChatPage(
     /** Offset để xin trang cũ hơn (`before=`); null = đã tới đầu file. */
     val cursor: Long?,
     val hasMore: Boolean,
+    /** Mốc cuối đã quét khi xin incremental (`after=`), kể cả row không tạo tin. */
+    val afterCursor: Long? = null,
+    /** Còn tin MỚI hơn sau [afterCursor] — app xin tiếp ngay, không đợi long-poll. */
+    val hasNewer: Boolean = false,
     /** Token context phiên đang chiếm / cửa sổ của model (7/11); null = nguồn không báo. */
     val context: ChatContext? = null,
 ) {
@@ -294,6 +298,8 @@ data class ChatPage(
                 messages = out,
                 cursor = if (o.has("cursor") && !o.isNull("cursor")) o.optLong("cursor") else null,
                 hasMore = o.optBoolean("has_more", false),
+                afterCursor = if (o.has("after_cursor") && !o.isNull("after_cursor")) o.optLong("after_cursor") else null,
+                hasNewer = o.optBoolean("has_newer", false),
                 context = o.optJSONObject("context")?.let { c ->
                     ChatContext(c.optLong("used"), c.optLong("max")).takeIf { it.max > 0 }
                 },
