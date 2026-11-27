@@ -217,6 +217,13 @@ data class ChatMessage(
      * chỉ hiện đoạn cuối, đoạn này nở ra khi chạm "N earlier".
      */
     val paras: List<String> = emptyList(),
+    /**
+     * Chỉ dùng cho role "summary" (sinh ở client): các tool call của lượt, giữ
+     * nguyên để mở rộng xem chi tiết. Không đến từ JSON /chat.
+     */
+    val children: List<ChatMessage> = emptyList(),
+    /** qsrv tóm tắt tool của lượt (chỉ tin user): "3 read · 1 edit". */
+    val summary: String = "",
 ) {
     // /chat cũ/khuyết `off` từng gán offset=-1 cho mọi tin → key trùng và
     // LazyColumn ném "Key was already used". UUID là duy nhất trong file.
@@ -284,6 +291,7 @@ data class ChatPage(
                     err = m.optBoolean("err", false),
                     offset = off,
                     sub = sub,
+                    summary = m.optString("summary"),
                 )
             }
             return ChatPage(
@@ -380,13 +388,39 @@ internal fun lastUserMessageIndex(messages: List<ChatMessage>): Int =
 
 fun collapseAssistantTurns(messages: List<ChatMessage>): List<ChatMessage> {
     val out = ArrayList<ChatMessage>(messages.size)
+    var tools = ArrayList<ChatMessage>()
+
+    // Paseo fold: tool call của một lượt gom thành MỘT dòng tóm tắt dưới tin user;
+    // chạm mới mở children. Trước đây tool bị bỏ hẳn nên chat chỉ thấy chữ cuối.
+    fun flushTools() {
+        if (tools.isEmpty()) return
+        val first = tools.first()
+        out.add(first.copy(
+            role = "summary",
+            uuid = "summary:${first.key}",
+            text = summarizeTools(tools),
+            offset = -1L,
+            sub = 0,
+            toolName = "",
+            desc = "",
+            res = null,
+            resLen = 0,
+            err = false,
+            paras = emptyList(),
+            children = tools.toList(),
+        ))
+        tools = ArrayList()
+    }
+
     var i = 0
     while (i < messages.size) {
         val m = messages[i]
         when {
             m.role == "think" -> i++
+            m.role == "tool" -> { tools.add(m); i++ }
             m.role == "assistant" && m.text.isBlank() -> i++
             m.role == "assistant" -> {
+                flushTools()
                 val run = ArrayList<String>()
                 run.add(m.text)
                 var last = m
@@ -402,10 +436,35 @@ fun collapseAssistantTurns(messages: List<ChatMessage>): List<ChatMessage> {
                 out.add(if (run.size == 1) m else m.copy(text = last.text, ts = last.ts, paras = run.dropLast(1)))
                 i = j
             }
-            else -> { out.add(m); i++ }
+            else -> { flushTools(); out.add(m); i++ }
         }
     }
+    flushTools()
     return out
+}
+
+/** Nhãn ngắn cho tool, giữ đúng các tool phổ biến của Claude/OpenCode/Codex. */
+internal fun toolCategory(name: String): String {
+    val n = name.trim().lowercase()
+    return when {
+        n in setOf("read", "view", "open", "cat") -> "read"
+        n in setOf("edit", "write", "patch", "apply_patch", "multiedit") -> "edit"
+        n in setOf("shell", "bash", "exec", "command", "run", "terminal") -> "shell"
+        n in setOf("grep", "glob", "search", "find", "ls") -> "search"
+        n in setOf("webfetch", "websearch", "fetch", "browser") -> "web"
+        n in setOf("task", "agent", "subagent") -> "agent"
+        else -> n.ifBlank { "tool" }
+    }
+}
+
+/** "1 read · 2 edit · 3 shell" theo thứ tự xuất hiện; không đếm think. */
+internal fun summarizeTools(tools: List<ChatMessage>): String {
+    val counts = LinkedHashMap<String, Int>()
+    for (t in tools) {
+        val k = toolCategory(t.toolName)
+        counts[k] = (counts[k] ?: 0) + 1
+    }
+    return counts.entries.joinToString(" · ") { (k, v) -> "$v $k" }
 }
 
 /**

@@ -5,6 +5,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -87,6 +88,21 @@ internal fun chatReadMax(fontSize: androidx.compose.ui.unit.TextUnit): androidx.
     return (76f * sp * 0.6f).dp
 }
 
+/**
+ * Đưa list xuống ĐÁY thật, không chỉ đưa item cuối lên đầu viewport: item cuối
+ * thường cao hơn màn hình (một lượt agent dài), scrollToItem(index) để lộ phần
+ * đầu rồi đứng im — đúng lỗi "stream thêm chữ mà không tự xuống". Sau khi item
+ * cuối vào viewport, bù phần overshoot để thấy dòng cuối.
+ */
+private suspend fun LazyListState.scrollToBottom(index: Int) {
+    if (index < 0) return
+    scrollToItem(index)
+    val info = layoutInfo
+    val last = info.visibleItemsInfo.lastOrNull() ?: return
+    val overshoot = last.offset + last.size - info.viewportEndOffset
+    if (overshoot > 0) scrollBy(overshoot.toFloat())
+}
+
 @Composable
 internal fun QueueChatView(
     chat: ChatUiState,
@@ -137,24 +153,30 @@ internal fun QueueChatView(
     // Vừa bấm gửi: luôn kéo xuống tin mình vừa gửi, kể cả khi đang đọc tin cũ.
     var pendingSeen by remember { mutableStateOf(pending.size) }
     LaunchedEffect(pending.size) {
-        if (pending.size > pendingSeen && lastIndex > 0) listState.scrollToItem(lastIndex)
+        if (pending.size > pendingSeen && lastIndex > 0) listState.scrollToBottom(lastIndex)
         pendingSeen = pending.size
     }
     // Bàn phím mở làm viewport co lại: nếu trước đó đang ở đáy thì giữ đáy,
     // đừng để tin mới nhất trượt ra sau bàn phím.
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     LaunchedEffect(imeBottom) {
-        if (pinnedToBottom && lastIndex > 0) listState.scrollToItem(lastIndex)
+        if (pinnedToBottom && lastIndex > 0) listState.scrollToBottom(lastIndex)
     }
     // Mở chat (25/9 user: "xuống đoạn chat cuối cùng t nhắn"): neo vào tin CỦA ANH gửi
     // cuối cùng thay vì đáy tuyệt đối — đáy là đuôi agent đang chạy, không phải chỗ cần
     // đọc. Nhớ pane: mở hội thoại khác thì neo lại từ đầu; đóng mở lại cũng neo lại vì
     // view rời cây UI. Sau đó tin mới / kéo trang cũ vẫn theo luật pinnedToBottom cũ.
     var anchoredPane by remember { mutableStateOf<String?>(null) }
+    val tail = messages.lastOrNull()
+    // Text của đúng bubble cuối lớn lên khi agent stream nhưng key/ts không đổi;
+    // thiếu độ dài ở key thì effect không chạy lại -> mất ghim đáy (Paseo
+    // bottom-anchor). Theo cả paras đã gộp.
     LaunchedEffect(
-        messages.lastOrNull()?.key,
-        messages.lastOrNull()?.ts,
+        tail?.key,
+        tail?.ts,
         messages.size,
+        tail?.text?.length ?: 0,
+        tail?.paras?.sumOf { it.length } ?: 0,
         blocked?.signature,
     ) {
         if (lastIndex <= 0) return@LaunchedEffect
@@ -171,7 +193,7 @@ internal fun QueueChatView(
             }
             return@LaunchedEffect
         }
-        if (pinnedToBottom) listState.scrollToItem(lastIndex)
+        if (pinnedToBottom) listState.scrollToBottom(lastIndex)
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -245,6 +267,7 @@ internal fun QueueChatView(
                         "user" -> UserRow(m, bodyStyle)
                         "assistant" -> AssistantRow(m, textSize, tone = tone, bubbleColor = sessionColor)
                         "tool" -> ToolRow(m, tone = tone)
+                        "summary" -> TurnSummaryRow(m, tone = tone)
                         // think/tin rỗng đã bị collapseAssistantTurns bỏ ở tầng đọc.
                         else -> Unit
                     }
@@ -527,6 +550,13 @@ private fun UserRow(m: ChatMessage, bodyStyle: androidx.compose.ui.text.TextStyl
             TimeStamp(m.ts)
         }
     }
+    // Paseo turn-summary (server tính từ transcript, không gửi tool rows): biết
+    // agent đã đọc/sửa/chạy gì mà không phải mở terminal.
+    if (m.summary.isNotBlank()) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            ChuText("▸ ${m.summary}", style = ChuTypography.current.labelSmall, color = colors.textMuted)
+        }
+    }
 }
 
 @Composable
@@ -676,6 +706,29 @@ private fun ToolRow(m: ChatMessage, tone: ChatTone?) {
                 ChuText("… ${m.resLen - (m.res?.length ?: 0)} more chars", style = type.labelSmall, color = colors.accentSecondary)
             }
         }
+    }
+}
+
+/**
+ * Dòng tóm tắt một lượt (Paseo turn-collapse): "1 read · 2 edit · 3 shell".
+ * Chạm để mở children (các ToolRow đã gom khỏi danh sách chính).
+ */
+@Composable
+private fun TurnSummaryRow(m: ChatMessage, tone: ChatTone?) {
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    var open by remember(m.key) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(start = 26.dp)) {
+        Row(
+            modifier = Modifier
+                .noRippleClickable(enabled = m.children.isNotEmpty()) { open = !open }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ChuText(if (open) "▾ " else "▸ ", style = type.labelSmall, color = tone?.meta ?: colors.textMuted)
+            ChuText(m.text, style = type.labelSmall, color = tone?.meta ?: colors.textMuted)
+        }
+        if (open) m.children.forEach { ToolRow(it, tone = tone) }
     }
 }
 
