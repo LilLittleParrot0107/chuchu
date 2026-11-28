@@ -80,6 +80,7 @@ internal fun WatchlistTokenRow(
     img: String?,
     hold: String?,
     modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
     compact: Boolean = false,
     /** false = không vẽ vạch dưới hàng (bubble MONEY gộp vùng). */
     showDivider: Boolean = true,
@@ -92,7 +93,7 @@ internal fun WatchlistTokenRow(
     KohiSelectableRow(
         selected = false,
         tone = colors.accent,
-        onClick = null,
+        onClick = onClick,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = if (compact) 4.dp else 6.dp),
         modifier = modifier,
         divider = showDivider,

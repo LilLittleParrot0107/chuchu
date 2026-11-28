@@ -40,6 +40,8 @@ data class ExplorerState(
     val imgs: Map<String, String> = emptyMap(),
     val trend: List<ExplorerTrend> = emptyList(),
     val gain: List<ExplorerGain> = emptyList(),
+    /** Coin user đang hold/benchmark (cùng khuôn ExplorerGain để mở sheet dossier). */
+    val held: List<ExplorerGain> = emptyList(),
     val yields: List<ExplorerYield> = emptyList(),
     // 23/10: `x`, `market`, `follow` đã bị bỏ khỏi payload cùng pipeline BUZZ/FOLLOW.
     // Tab PROJECTS đọc `ProjectsPayload` (out/projects.json) thay cho ba danh sách này.
@@ -79,6 +81,7 @@ private fun decodeExplorerPiecewise(body: String): ExplorerState {
         imgs = map("imgs", String.serializer()),
         trend = list("trend", ExplorerTrend.serializer()),
         gain = list("gain", ExplorerGain.serializer()),
+        held = list("held", ExplorerGain.serializer()),
         yields = list("yields", ExplorerYield.serializer()),
         details = map("details", ExplorerProjectDetail.serializer()),
         coinDetails = map("coin_details", ExplorerCoinDetail.serializer()),
