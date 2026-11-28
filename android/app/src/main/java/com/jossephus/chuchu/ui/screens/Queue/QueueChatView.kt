@@ -550,6 +550,7 @@ private fun UserRow(m: ChatMessage, bodyStyle: androidx.compose.ui.text.TextStyl
             TimeStamp(m.ts)
         }
     }
+    ChatMediaStrip(m.text, Modifier.padding(top = 4.dp))
 }
 
 @Composable
@@ -572,6 +573,7 @@ private fun AssistantRow(m: ChatMessage, textSize: TextUnit, tone: ChatTone?, bu
         TintBox(fillColor = bubbleColor.copy(alpha = 0.10f)) {
             ParasFold(m.key, m.paras, textSize, tone)
             MiniMarkdownText(stripStepMarker(m.text), fontSize = textSize, tone = tone)
+            ChatMediaStrip(m.text, Modifier.padding(top = 6.dp))
         }
     }
 }
