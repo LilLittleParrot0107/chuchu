@@ -175,13 +175,13 @@ class QueueViewModel(
         }
     }
 
-    /** Gửi lại tin FAILED: gỡ bản cũ rồi gửi như mới. Pane đang gửi tin khác thì chờ — gỡ trước
-     *  rồi sendToPane bỏ qua vì busy là mất luôn chữ. */
+    /** Gửi lại tin FAILED: gỡ bản cũ rồi gửi lại với CÙNG clientMessageId để qsrv chống trùng.
+     *  Pane đang gửi tin khác thì chờ — gỡ trước rồi sendToPane bỏ qua vì busy là mất luôn chữ. */
     fun retryPending(pane: String, id: Long) {
         if ("chat-send:$pane" in _ui.value.busyOps) return
         val p = _pending.value[pane]?.firstOrNull { it.id == id } ?: return
         dismissPending(pane, id)
-        sendToPane(pane, p.text, fromChat = _chat.value.pane == pane)
+        sendToPane(pane, p.text, fromChat = _chat.value.pane == pane, clientMessageId = p.clientMessageId)
     }
     /** pane -> rev đã xem; app so với `QueueAgent.chatRev` để hiện "CHAT · MỚI". */
     private val _chatSeen = MutableStateFlow<Map<String, String>>(settings.allChatSeenRevs())
@@ -740,7 +740,12 @@ class QueueViewModel(
      * Luôn gõ thẳng vào session (27/10, user: "nhắn thì cứ send cho session thôi") —
      * agent đang chạy thì TUI của nó tự nhận tin làm follow-up.
      */
-    fun sendToPane(pane: String, text: String, fromChat: Boolean = false) {
+    fun sendToPane(
+        pane: String,
+        text: String,
+        fromChat: Boolean = false,
+        clientMessageId: String? = null,
+    ) {
         if (pane.isBlank() || text.isBlank()) return
         val key = "chat-send:$pane"
         if (key in _ui.value.busyOps) return
@@ -748,12 +753,20 @@ class QueueViewModel(
         _ui.update { it.copy(busyOps = it.busyOps + key) }
         if (fromChat) _chat.update { it.copy(sending = true) }
         val known = if (_chat.value.pane == pane) knownUserUuids(_chat.value.messages, text) else emptySet()
-        val pend = PendingSend(pendingSeq.incrementAndGet(), pane, text.trim(), System.currentTimeMillis(), known = known)
+        val msgId = clientMessageId?.takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString()
+        val pend = PendingSend(
+            id = pendingSeq.incrementAndGet(),
+            pane = pane,
+            text = text.trim(),
+            at = System.currentTimeMillis(),
+            known = known,
+            clientMessageId = msgId,
+        )
         _pending.update { it + (pane to (it[pane].orEmpty() + pend)) }
         viewModelScope.launch {
             try {
                 val c = client() ?: return@launch
-                val r = withContext(Dispatchers.IO) { c.chatSend(pane, text.trim()) }
+                val r = withContext(Dispatchers.IO) { c.chatSend(pane, text.trim(), msgId) }
                 persistAuthRecovery(c)
                 val name = agent?.name?.takeIf { it.isNotBlank() } ?: pane
                 when (r) {

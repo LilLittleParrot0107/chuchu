@@ -39,6 +39,15 @@ class QueuePendingTest {
         val fresh = user("u2", "tiếp tục đi", ts = "2026-11-07T10:00:05.000Z")
         assertTrue(reconcilePending(listOf(p), listOf(old, fresh), now = sent + 6_000).isEmpty())
     }
+
+    @Test
+    fun `moi pending send co clientMessageId rieng va giu nguyen khi copy`() {
+        val a = PendingSend(1, "w1:p1", "hi", at = 0)
+        val b = PendingSend(2, "w1:p1", "hi", at = 0)
+        assertTrue(a.clientMessageId.isNotBlank())
+        assertTrue(a.clientMessageId != b.clientMessageId)
+        assertEquals(a.clientMessageId, a.copy(state = PendingState.Failed).clientMessageId)
+    }
 }
 
 class QueueDiffTest {

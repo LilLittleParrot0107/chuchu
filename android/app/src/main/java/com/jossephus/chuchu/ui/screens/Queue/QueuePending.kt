@@ -20,6 +20,8 @@ data class PendingSend(
     val known: Set<String> = emptySet(),
     /** Lúc bấm gửi — không đổi theo trạng thái. Tin transcript cũ hơn mốc này không phải nó. */
     val sentAt: Long = at,
+    /** ID ổn định cho mỗi tin gửi — giữ nguyên khi bấm RETRY để qsrv chống gửi trùng. */
+    val clientMessageId: String = java.util.UUID.randomUUID().toString(),
 )
 
 /** Lệch đồng hồ điện thoại ↔ host chấp nhận được khi so mốc tin. */

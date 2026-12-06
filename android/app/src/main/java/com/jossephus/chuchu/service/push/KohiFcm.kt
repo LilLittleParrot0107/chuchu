@@ -25,11 +25,20 @@ object KohiFcm {
     const val INSTANCE = "kohi-agent-alerts"
     private const val PREFS = "kohi_fcm"
     private const val KEY_TOKEN = "token"
+    private const val KEY_DEVICE_ID = "device_id"
 
     private val io = Executors.newSingleThreadExecutor()
 
     fun token(context: Context): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_TOKEN, null)
+
+    fun deviceId(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.getString(KEY_DEVICE_ID, null)?.takeIf { it.isNotBlank() }?.let { return it }
+        val fresh = java.util.UUID.randomUUID().toString()
+        prefs.edit().putString(KEY_DEVICE_ID, fresh).apply()
+        return fresh
+    }
 
     /** Gọi mỗi lần watch bật/background: lấy token hiện tại và đăng ký lại qsrv. */
     fun ensureRegistered(context: Context) {
@@ -56,6 +65,7 @@ object KohiFcm {
             .put("provider", "fcm")
             .put("token", token)
             .put("instance", INSTANCE)
+            .put("device_id", deviceId(context))
             .toString()
         io.execute {
             runCatching {

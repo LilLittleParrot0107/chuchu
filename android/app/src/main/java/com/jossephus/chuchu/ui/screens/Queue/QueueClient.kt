@@ -171,10 +171,11 @@ class QueueClient(
     }
 
     /** `POST /chat/send`: gõ thẳng [text] + Enter vào pane của agent (không qua hàng đợi). */
-    fun chatSend(pane: String, text: String): Act {
+    fun chatSend(pane: String, text: String, clientMessageId: String? = null): Act {
         val payload = JSONObject().apply {
             put("pane", pane)
             put("text", text)
+            if (!clientMessageId.isNullOrBlank()) put("clientMessageId", clientMessageId)
         }
         return send("/chat/send", payload)
     }
