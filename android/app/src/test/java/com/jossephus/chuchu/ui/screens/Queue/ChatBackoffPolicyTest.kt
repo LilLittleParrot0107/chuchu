@@ -10,10 +10,18 @@ class ChatBackoffPolicyTest {
         assertTrue(shouldPollChat(isOnline = true))
     }
 
-    @Test fun `reconnect reset backoff ve base`() {
+    @Test fun `lan poll thanh cong reset backoff ve 0, reconnect loi reset ve base`() {
+        assertEquals(
+            0L,
+            nextChatBackoff(currentBackoffMs = 16000L, reconnected = false, failed = false),
+        )
+        assertEquals(
+            0L,
+            nextChatBackoff(currentBackoffMs = 16000L, reconnected = true, failed = false),
+        )
         assertEquals(
             QueueViewModel.FOREGROUND_POLL_MS,
-            nextChatBackoff(currentBackoffMs = 16000L, reconnected = true, failed = false),
+            nextChatBackoff(currentBackoffMs = 16000L, reconnected = true, failed = true),
         )
     }
 

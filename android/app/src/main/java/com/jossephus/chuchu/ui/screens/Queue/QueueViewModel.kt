@@ -22,7 +22,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Trạng thái màn hình hàng đợi.
@@ -113,6 +115,7 @@ class QueueViewModel(
 
     /** Tải lại diff khi mở chat hoặc transcript đổi (agent vừa làm gì đó) — gom 2s. */
     private fun refreshDiff(pane: String, rev: String) {
+        if (!_isOnline.value || rev.isBlank()) return
         val key = "$pane|$rev"
         if (key == diffKey) return
         val paneChanged = diffKey?.substringBefore('|') != pane
@@ -123,7 +126,7 @@ class QueueViewModel(
             if (!paneChanged) delay(2_000)
             val c = client() ?: return@launch
             val d = withContext(Dispatchers.IO) { c.diff(pane) }
-            if (_chat.value.pane == pane) _diff.value = d
+            if (_chat.value.pane == pane && (d != null || paneChanged)) _diff.value = d
         }
     }
 
@@ -207,16 +210,29 @@ class QueueViewModel(
      * về base) rồi đá poll ngay nếu đang mở chat — không đợi hết nhịp delay cũ.
      */
     fun setOnline(online: Boolean) {
-        val was = _isOnline.value
-        _isOnline.value = online
-        if (!was && online) {
-            chatReconnectPending = true
-            if (_chat.value.pane != null) {
-                // Job đang delay backoff cũ thì huỷ để đọc NGAY; job đang long-poll
-                // thì guard isActive trong syncChatPolling chặn job mới — nhưng chính
-                // nó sắp trả về (mạng đã có) nên không kẹt.
-                chatJob?.cancel(); chatJob = null
-                syncChatPolling()
+        viewModelScope.launch {
+            val was = _isOnline.value
+            _isOnline.value = online
+            if (!online) {
+                // Mất mạng: ngắt SSE/long-poll ngay để khỏi treo 90s nửa mở; vòng poll tự ngủ.
+                eventsConn.getAndSet(null)?.let { runCatching { it.disconnect() } }
+                syncBlockedPolling()
+                return@launch
+            }
+            if (!was) {
+                chatReconnectPending = true
+                // Ngắt socket nửa mở và khởi lại poll/chat/blocked ngay, không đợi backoff cũ.
+                eventsConn.getAndSet(null)?.let { runCatching { it.disconnect() } }
+                if (pollingMode != QueuePollingMode.Stopped) {
+                    pollJob?.cancel(); pollJob = null
+                    syncPollingMode()
+                }
+                if (_chat.value.pane != null) {
+                    chatJob?.cancel(); chatJob = null
+                    syncChatPolling()
+                    syncBlockedPolling()
+                    refreshDiff(_chat.value.pane!!, _chat.value.rev)
+                }
             }
         }
     }
@@ -348,15 +364,16 @@ class QueueViewModel(
     private var pollJob: Job? = null
     private var pollingMode = QueuePollingMode.Stopped
     /** SSE (/events): qsrv hỗ trợ thì thay long-poll — lúc rảnh 0 request; 404 = server cũ. */
-    private var sseUnsupported = false
-    @Volatile private var eventsConn: java.net.HttpURLConnection? = null
+    @Volatile private var sseUnsupported = false
+    private val eventsConn = AtomicReference<HttpURLConnection?>(null)
+    private val configGen = AtomicLong(0)
     private var isAppActive = false
     private var isQueueVisible = false
     private var cachedClientUrl = ""
     private var cachedClientToken = ""
     private var cachedClient: QueueClient? = null
     private val refreshMutex = Mutex()
-    private var feedbackSerial = 0L
+    private val feedbackSerial = AtomicLong(0)
 
     private fun postFeedback(
         raw: String,
@@ -364,13 +381,14 @@ class QueueViewModel(
         tone: QueueFeedbackTone,
     ) {
         val feedback = QueueFeedback(
-            id = ++feedbackSerial,
+            id = feedbackSerial.incrementAndGet(),
             text = normalizeQueueFeedbackText(raw, fallback),
             tone = tone,
         )
         _ui.update { it.copy(feedback = feedback) }
     }
 
+    @Synchronized
     private fun client(): QueueClient? {
         val url = settings.queueUrl.value
         if (url.isBlank()) {
@@ -491,10 +509,11 @@ class QueueViewModel(
     private fun syncBlockedPolling() {
         val pane = _chat.value.pane
         val agent = pane?.let { p -> _ui.value.state.agents.firstOrNull { it.pane == p } }
-        val wanted = pane != null && isAppActive && isQueueVisible && agent?.state == AgentState.Blocked
+        val isBlocked = agent?.state == AgentState.Blocked
+        val wanted = pane != null && isAppActive && isQueueVisible && isBlocked && _isOnline.value
         if (!wanted) {
             blockedJob?.cancel(); blockedJob = null
-            if (_chat.value.blocked != null || _chat.value.answered != null) {
+            if (!isBlocked && (_chat.value.blocked != null || _chat.value.answered != null)) {
                 _chat.update { it.copy(blocked = null, answered = null) }
             }
             return
@@ -525,7 +544,8 @@ class QueueViewModel(
     fun answerBlocked(n: Int) {
         val cur = _chat.value
         val pane = cur.pane ?: return
-        if (cur.answering || cur.answered != null || cur.blocked?.options?.none { it.n == n } != false) return
+        val promptSig = cur.blocked?.signature ?: return
+        if (cur.answering || cur.answered != null || cur.blocked.options.none { it.n == n }) return
         _chat.update { it.copy(answering = true) }
         viewModelScope.launch {
             val r = try {
@@ -540,7 +560,11 @@ class QueueViewModel(
                     _chat.update { it.copy(answered = n) }
                     // Prompt vẫn y nguyên sau một lúc (số không ăn?) → mở khoá cho chạm lại.
                     delay(BLOCKED_LOCK_MS)
-                    _chat.update { if (it.answered == n) it.copy(answered = null) else it }
+                    _chat.update {
+                        if (it.pane == pane && it.blocked?.signature == promptSig && it.answered == n) {
+                            it.copy(answered = null)
+                        } else it
+                    }
                 }
                 is QueueClient.Act.Conflict -> {
                     postFeedback("", "Prompt changed — reread", QueueFeedbackTone.Warning)
@@ -559,6 +583,7 @@ class QueueViewModel(
         val cur = _chat.value
         val pane = cur.pane ?: return
         val prompt = cur.blocked ?: return
+        val promptSig = prompt.signature
         if (cur.answering || cur.answered != null || !prompt.multi || ns.isEmpty()) return
         if (ns.any { n -> prompt.options.none { it.n == n && it.checkbox && !it.opensComposer } }) return
         _chat.update { it.copy(answering = true) }
@@ -574,7 +599,11 @@ class QueueViewModel(
                 is QueueClient.Act.Ok -> {
                     _chat.update { it.copy(answered = BLOCKED_MULTI_SENT) }
                     delay(BLOCKED_LOCK_MS)
-                    _chat.update { if (it.answered == BLOCKED_MULTI_SENT) it.copy(answered = null) else it }
+                    _chat.update {
+                        if (it.pane == pane && it.blocked?.signature == promptSig && it.answered == BLOCKED_MULTI_SENT) {
+                            it.copy(answered = null)
+                        } else it
+                    }
                 }
                 is QueueClient.Act.Conflict -> {
                     postFeedback("", "Prompt changed — reread", QueueFeedbackTone.Warning)
@@ -601,7 +630,23 @@ class QueueViewModel(
         } else null
         val mySeq = chatRefreshSeq.incrementAndGet()
         val result = withContext(Dispatchers.IO) {
-            c.chat(pane, limit = CHAT_PAGE, sinceRev = since, waitSec = waitSec, after = after)
+            val activeConn = AtomicReference<HttpURLConnection?>(null)
+            val handle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                activeConn.getAndSet(null)?.let { runCatching { it.disconnect() } }
+            }
+            try {
+                c.chat(
+                    pane,
+                    limit = CHAT_PAGE,
+                    sinceRev = since,
+                    waitSec = waitSec,
+                    after = after,
+                    onConnection = if (waitSec > 0) { conn -> activeConn.set(conn) } else null,
+                )
+            } finally {
+                handle?.dispose()
+                activeConn.set(null)
+            }
         }
         persistAuthRecovery(c)
         // Singleflight: trong lúc long-poll treo đã có lần refresh mới hơn
@@ -613,46 +658,52 @@ class QueueViewModel(
         // Rev đã nhích trong lúc bay (lần refresh khác vào trước): trang này tính
         // trên since cũ — chỉ ghép khi rev của nó vẫn mới hơn khung đang xem,
         // nếu không là lùi lịch sử (mất tin). Ngoại lệ: pane đổi NGUỒN transcript
-        // (/clear, chọn session khác) — rev hai phiên không so sánh được, phải nhận.
+        // (/clear, chọn session khác) hoặc server báo reset (rewind/truncate).
         val cur = _chat.value
         return when (val r = result) {
             is QueueClient.ChatFetch.Fresh -> {
                 var page = r.page
                 val sourceChanged = cur.file.isNotBlank() && page.file.isNotBlank()
                     && page.file != cur.file
-                if (!sourceChanged && !isChatRevNewer(cur.rev, page.rev)) {
+                if (!sourceChanged && !page.reset && !isChatRevNewer(cur.rev, page.rev)) {
                     _chat.update { it.copy(loading = false, error = null) }
                     return false
                 }
                 if (after != null && !sourceChanged && !page.reset) {
-                    _chat.update { c -> c.withAfterPage(page) }
+                    _chat.update { st -> st.withAfterPage(page) }
                     // Còn tin mới hơn page: xin tiếp ngay, tối đa 10 trang để một
                     // phiên bận không giữ coroutine vô hạn.
                     var guard = 0
                     while (page.hasNewer && guard++ < 10) {
-                        if (chatRefreshSeq.get() != mySeq) return false
+                        if (chatRefreshSeq.get() != mySeq || !currentCoroutineContext().isActive || _chat.value.pane != pane) {
+                            return false
+                        }
                         val nextAfter = page.afterCursor ?: _chat.value.afterCursor
                         if (nextAfter <= 0) break
                         val next = withContext(Dispatchers.IO) {
                             c.chat(pane, limit = CHAT_PAGE, after = nextAfter, waitSec = 0)
                         }
+                        if (chatRefreshSeq.get() != mySeq || !currentCoroutineContext().isActive || _chat.value.pane != pane) {
+                            return false
+                        }
                         if (next !is QueueClient.ChatFetch.Fresh) break
                         page = next.page
                         val curNow = _chat.value
                         if (page.reset || (curNow.file.isNotBlank() && page.file.isNotBlank() && page.file != curNow.file)) {
-                            _chat.update { c -> c.withFreshPage(page) }
+                            _chat.update { st -> st.withFreshPage(page) }
                             break
                         }
-                        if (!isChatRevNewer(curNow.rev, page.rev)) break
-                        _chat.update { c -> c.withAfterPage(page) }
+                        // Trang 2+ của catch-up thường có CÙNG rev với trang 1 — chỉ dừng nếu rev thực sự cũ hơn.
+                        if (curNow.rev.isNotBlank() && page.rev.isNotBlank() && isChatRevNewer(page.rev, curNow.rev)) break
+                        _chat.update { st -> st.withAfterPage(page) }
                     }
                 } else {
-                    _chat.update { c -> c.withFreshPage(page) }
+                    _chat.update { st -> st.withFreshPage(page) }
                 }
                 // Trang mới về là cất snapshot ngay — lần mở sau hiện liền, rớt mạng vẫn còn.
                 // Nhánh Failed/Unchanged bên dưới cố tình KHÔNG đụng snapshot.
                 chatSnapshots.store(pane, _chat.value)
-                markChatSeen(pane, page.rev)
+                markChatSeen(pane, _chat.value.rev)
                 false
             }
             QueueClient.ChatFetch.Unchanged -> { _chat.update { it.copy(loading = false, error = null) }; false }
@@ -674,8 +725,13 @@ class QueueViewModel(
         viewModelScope.launch {
             val c = client() ?: run { _chat.update { it.copy(loadingOlder = false) }; return@launch }
             val result = withContext(Dispatchers.IO) { c.chat(pane, limit = CHAT_PAGE, before = before) }
+            persistAuthRecovery(c)
             if (_chat.value.pane != pane) return@launch
+            if (result is QueueClient.ChatFetch.Failed && result.needsAuth) {
+                _ui.update { it.copy(needsSetup = true) }
+            }
             _chat.update { st ->
+                if (st.pane != pane || st.cursor != before) return@update st.copy(loadingOlder = false)
                 when (result) {
                     is QueueClient.ChatFetch.Fresh -> {
                         val page = result.page
@@ -684,7 +740,8 @@ class QueueViewModel(
                         if (st.file.isNotBlank() && page.file.isNotBlank() && page.file != st.file) {
                             st.copy(loadingOlder = false)
                         } else {
-                            val older = page.messages.filter { m -> st.messages.none { it.key == m.key } }
+                            val seen = st.messages.mapTo(HashSet()) { it.key }
+                            val older = page.messages.filter { it.key !in seen }
                             st.copy(
                                 messages = older + st.messages,
                                 file = page.file.ifBlank { st.file },
@@ -709,6 +766,7 @@ class QueueViewModel(
     suspend fun uploadToInbox(name: String, length: Long, open: () -> java.io.InputStream?): String? {
         val portal = settings.webPortalUrl.value.trim().trimEnd('/')
         if (portal.isBlank()) { postFeedback("", "No Web portal URL in Settings", QueueFeedbackTone.Error); return null }
+        val pane = _chat.value.pane
         val home = _chat.value.home.ifBlank { "/home/a" }
         _chat.update { it.copy(uploading = true) }
         try {
@@ -724,7 +782,7 @@ class QueueViewModel(
                 is InboxUploader.Result.Failed -> { postFeedback(result.message, "Upload failed", QueueFeedbackTone.Error); null }
             }
         } finally {
-            _chat.update { it.copy(uploading = false) }
+            if (_chat.value.pane == pane) _chat.update { it.copy(uploading = false) }
         }
     }
 
@@ -752,7 +810,8 @@ class QueueViewModel(
         val agent = _ui.value.state.agents.firstOrNull { it.pane == pane }
         _ui.update { it.copy(busyOps = it.busyOps + key) }
         if (fromChat) _chat.update { it.copy(sending = true) }
-        val known = if (_chat.value.pane == pane) knownUserUuids(_chat.value.messages, text) else emptySet()
+        val baseMsgs = if (_chat.value.pane == pane) _chat.value.messages else chatSnapshots.forPane(pane)?.messages.orEmpty()
+        val known = knownUserUuids(baseMsgs, text)
         val msgId = clientMessageId?.takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString()
         val pend = PendingSend(
             id = pendingSeq.incrementAndGet(),
@@ -765,7 +824,10 @@ class QueueViewModel(
         _pending.update { it + (pane to (it[pane].orEmpty() + pend)) }
         viewModelScope.launch {
             try {
-                val c = client() ?: return@launch
+                val c = client() ?: run {
+                    postFeedback("", "No qsrv URL in Settings", QueueFeedbackTone.Error)
+                    return@launch
+                }
                 val r = withContext(Dispatchers.IO) { c.chatSend(pane, text.trim(), msgId) }
                 persistAuthRecovery(c)
                 val name = agent?.name?.takeIf { it.isNotBlank() } ?: pane
@@ -774,10 +836,9 @@ class QueueViewModel(
                         setPendingState(pane, pend.id, PendingState.Queued)
                         // Tin chờ đã nằm trong chat thì band "Sent" là thừa; chỉ báo khi gửi từ ngoài chat.
                         if (_chat.value.pane != pane) postFeedback("", "Sent to $name", QueueFeedbackTone.Success)
-                        // Đừng đợi long-poll 25s mới thấy tin mình vừa gửi. Đá
-                        // một vòng chat ngay; long-poll cũ tự bỏ vì seq đã nhích.
+                        // Đá 1 vòng chat nhanh sau nhịp nhỏ để qsrv/agent kịp ghi tin vào transcript;
+                        // không huỷ long-poll bằng increment dư trước khi gọi.
                         if (_chat.value.pane == pane) {
-                            chatRefreshSeq.incrementAndGet()
                             launch { chatRefreshOnce(pane, waitSec = 0) }
                         }
                     }
@@ -787,7 +848,7 @@ class QueueViewModel(
                     }
                     is QueueClient.Act.Failed -> {
                         setPendingState(pane, pend.id, PendingState.Failed)
-                        _ui.update { it.copy(needsSetup = r.needsAuth) }
+                        if (r.needsAuth) _ui.update { it.copy(needsSetup = true) }
                         postFeedback(r.message, "Send failed", QueueFeedbackTone.Error)
                     }
                 }
@@ -797,7 +858,7 @@ class QueueViewModel(
                     setPendingState(pane, pend.id, PendingState.Failed)
                 }
                 _ui.update { it.copy(busyOps = it.busyOps - key) }
-                if (fromChat) _chat.update { it.copy(sending = false) }
+                if (fromChat && _chat.value.pane == pane) _chat.update { it.copy(sending = false) }
             }
         }
     }
@@ -808,10 +869,9 @@ class QueueViewModel(
         syncPollingMode()
         syncChatPolling()
         syncBlockedPolling()
-        // Cả poll /machine lẫn ý muốn làm mới quota đều dừng khi app xuống nền:
-        // trang USAGE còn mở trong túi quần không được kéo theo claude 380MB/30s.
+        // machinePoller tự dừng khi setAppActive(false) — không xoá quotaWanted kẻo quay lại
+        // trang USAGE sau khi tắt màn hình bị mất auto-refresh quota.
         machinePoller.setAppActive(active)
-        if (!active) quotaWanted = false
     }
 
     /** Select foreground cadence only while the Queue destination is composed. */
@@ -822,15 +882,21 @@ class QueueViewModel(
         syncBlockedPolling()
     }
 
+    /** Cập nhật cùng lúc active + visible (BubbleShell) để tránh bật/huỷ thừa chế độ Ambient. */
+    fun setActiveAndVisible(active: Boolean, visible: Boolean) {
+        isAppActive = active
+        isQueueVisible = visible
+        syncPollingMode()
+        syncChatPolling()
+        syncBlockedPolling()
+        machinePoller.setAppActive(active)
+    }
+
     private fun syncPollingMode() {
         val targetMode = resolveQueuePollingMode(isAppActive, isQueueVisible)
         if (targetMode == pollingMode && pollJob?.isActive == true) return
 
-        // Đóng stream SSE TRƯỚC khi cancel/khởi job mới: job cũ đang chặn ở readLine
-        // không tự thoát theo cancellation, mà nếu để invokeOnCompletion làm thì callback
-        // chạy sau khi job MỚI đã set eventsConn → disconnect nhầm kết nối mới, còn
-        // kết nối cũ rò lại (test emulator 14/10: 2 kết nối /events).
-        runCatching { eventsConn?.disconnect() }
+        eventsConn.getAndSet(null)?.let { runCatching { it.disconnect() } }
         pollJob?.cancel()
         pollingMode = targetMode
         pollJob = when (targetMode) {
@@ -840,55 +906,71 @@ class QueueViewModel(
         }
     }
 
-    // Cả hai chế độ đều LONG-POLL (pin, 7/9): request nằm ở server tới LONGPOLL_S hoặc
-    // tới khi rev đổi. Lúc rảnh ~2 request/phút thay vì 30 (foreground) / 4–17 (ambient),
-    // thay đổi hiện ngay. MIN_GAP chặn vòng xoáy khi rev đổi liên tục (agent đổi trạng
-    // thái từng giây); hỏng thì giãn theo backoff như cũ.
-    // SSE trước (14/10, "tải nhẹ hơn"): qsrv mới giữ 1 kết nối /events đẩy state khi rev
-    // đổi — lúc rảnh KHÔNG request nào (long-poll cũ: 2-3 request/phút). qsrv cũ 404 →
-    // sseUnsupported → lùi hẳn về long-poll như trước. Đứt mạng giữa stream thì nối lại
-    // theo backoff, không đếm là "unsupported".
-    private enum class SseOutcome { Connected, Unsupported, Failed }
+    private sealed interface SseOutcome {
+        data object Connected : SseOutcome
+        data object Unsupported : SseOutcome
+        data class Failed(val message: String, val needsAuth: Boolean = false) : SseOutcome
+    }
 
     private suspend fun streamEventsOnce(): SseOutcome = withContext(Dispatchers.IO) {
+        val gen = configGen.get()
         val c = client() ?: return@withContext SseOutcome.Unsupported
-        val (open, conn) = c.openEvents()
-        when (open) {
-            QueueClient.EventsOpen.Unsupported -> return@withContext SseOutcome.Unsupported
-            QueueClient.EventsOpen.Failed -> return@withContext SseOutcome.Failed
-            QueueClient.EventsOpen.Ok -> Unit
+        val connection = when (val open = c.openEvents()) {
+            is QueueClient.EventsOpen.Unsupported -> return@withContext SseOutcome.Unsupported
+            is QueueClient.EventsOpen.Failed -> return@withContext SseOutcome.Failed(open.message, open.needsAuth)
+            is QueueClient.EventsOpen.Ok -> open.conn
         }
-        val connection = conn ?: return@withContext SseOutcome.Failed
-        eventsConn = connection
+        if (!isActive || configGen.get() != gen) {
+            runCatching { connection.disconnect() }
+            return@withContext SseOutcome.Failed("Stream cancelled")
+        }
+        eventsConn.getAndSet(connection)?.let { prev ->
+            if (prev !== connection) runCatching { prev.disconnect() }
+        }
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+            runCatching { connection.disconnect() }
+        }
         persistAuthRecovery(c)
+        val startedAt = System.currentTimeMillis()
+        var receivedState = false
         try {
             connection.inputStream.bufferedReader().use { reader ->
                 var event = ""
-                while (true) {
+                while (isActive && configGen.get() == gen) {
                     val line = reader.readLine() ?: break
                     when {
                         line.startsWith("event:") -> event = line.substring(6).trim()
                         line.startsWith("data:") && event == "state" -> {
                             val st = runCatching { QueueState.parse(line.substring(5).trim()) }.getOrNull()
-                            if (st != null && st.rev.isNotBlank()) applyPushedState(st)
+                            if (st != null && st.rev.isNotBlank()) {
+                                receivedState = true
+                                applyPushedState(st, gen)
+                            }
                         }
                         line.isBlank() -> event = ""
                     }
                 }
             }
-        } catch (e: Exception) {
-            // Đứt/timeout giữa stream — vòng ngoài nối lại theo nhịp; vẫn tính Connected
-            // (stream ĐÃ mở) để không tăng strike oan khi mạng chập.
+        } catch (_: Exception) {
+            // Đứt/timeout giữa stream — kiểm tra bên dưới xem có phải đứt tức thì không.
         } finally {
-            eventsConn = null
+            cancelHandle?.dispose()
+            eventsConn.compareAndSet(connection, null)
             runCatching { connection.disconnect() }
         }
-        SseOutcome.Connected
+        val aliveMs = System.currentTimeMillis() - startedAt
+        if (receivedState || aliveMs >= 5_000L) {
+            SseOutcome.Connected
+        } else {
+            SseOutcome.Failed("qsrv stream closed immediately")
+        }
     }
 
     /** Áp state đẩy từ /events — cùng đường với refreshOnce.Fresh. */
-    private suspend fun applyPushedState(state: QueueState) {
-        refreshMutex.withLock { applyStateLocked(state) }
+    private suspend fun applyPushedState(state: QueueState, gen: Long) {
+        refreshMutex.withLock {
+            if (configGen.get() == gen) applyStateLocked(state)
+        }
     }
 
     private fun applyStateLocked(state: QueueState) {
@@ -902,8 +984,12 @@ class QueueViewModel(
         var backoff = 0L
         var firstScan = true
         while (isActive) {
+            if (!_isOnline.value) {
+                delay(FOREGROUND_POLL_MS)
+                continue
+            }
             if (!sseUnsupported) {
-                when (streamEventsOnce()) {
+                when (val outcome = streamEventsOnce()) {
                     SseOutcome.Connected -> {
                         backoff = 0L
                         firstScan = false
@@ -911,7 +997,14 @@ class QueueViewModel(
                         continue
                     }
                     SseOutcome.Unsupported -> sseUnsupported = true   // rơi xuống long-poll
-                    SseOutcome.Failed -> {
+                    is SseOutcome.Failed -> {
+                        _ui.update {
+                            it.copy(
+                                loading = false,
+                                error = outcome.message,
+                                needsSetup = it.needsSetup || outcome.needsAuth,
+                            )
+                        }
                         backoff = minOf(maxOf(backoff * 2, FOREGROUND_POLL_MS), MAX_FOREGROUND_BACKOFF_MS)
                         delay(backoff)
                         continue
@@ -932,11 +1025,15 @@ class QueueViewModel(
     /** Ambient (app mở nhưng không ở tab Queue): cũng long-poll, chỉ khác nhịp lúc hỏng. */
     private fun launchAmbientPolling(): Job = viewModelScope.launch {
         while (isActive) {
+            if (!_isOnline.value) {
+                delay(AMBIENT_IDLE_POLL_MS)
+                continue
+            }
             if (!sseUnsupported) {
                 when (streamEventsOnce()) {
                     SseOutcome.Connected -> { delay(AMBIENT_MIN_GAP_MS); continue }
                     SseOutcome.Unsupported -> sseUnsupported = true   // rơi xuống long-poll
-                    SseOutcome.Failed -> { delay(AMBIENT_IDLE_POLL_MS); continue }
+                    is SseOutcome.Failed -> { delay(AMBIENT_IDLE_POLL_MS); continue }
                 }
             }
             val t0 = System.currentTimeMillis()
@@ -950,42 +1047,58 @@ class QueueViewModel(
      * Trả về true nếu lần đọc này hỏng (để phía gọi giãn nhịp poll ra).
      * Mutex CHỈ bọc phần áp kết quả, KHÔNG bọc cú mạng: long-poll giữ tới 25s, mà
      * refreshNow cũng gọi hàm này — giữ mutex xuyên mạng là bấm SYNC xong phải đợi
-     * long-poll xả mới thấy state đổi. Hai kết quả về gần nhau thì áp
-     * theo thứ tự về (server luôn trả trạng thái tại lúc trả), không cần đánh số.
+     * long-poll xả mới thấy state đổi.
      */
     private suspend fun refreshOnce(forceFull: Boolean = false, waitSec: Int = 0): Boolean {
+        val gen = configGen.get()
         val c = client() ?: run {
             refreshMutex.withLock {
-                _ui.update { it.copy(needsSetup = true, loading = false, error = null) }
+                if (configGen.get() == gen) {
+                    _ui.update { it.copy(needsSetup = true, loading = false, error = null) }
+                }
             }
             return true
         }
         val since = _ui.value.state.rev.takeIf { !forceFull && _ui.value.everLoaded }
         _ui.update { it.copy(loading = forceFull || !it.everLoaded) }
 
-        val result = withContext(Dispatchers.IO) { c.fetch(since, waitSec) }
+        val result = withContext(Dispatchers.IO) {
+            val activeConn = AtomicReference<HttpURLConnection?>(null)
+            val handle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                activeConn.getAndSet(null)?.let { runCatching { it.disconnect() } }
+            }
+            try {
+                c.fetch(since, waitSec, onConnection = if (waitSec > 0) { conn -> activeConn.set(conn) } else null)
+            } finally {
+                handle?.dispose()
+                activeConn.set(null)
+            }
+        }
         persistAuthRecovery(c)
-        return refreshMutex.withLock { when (val r = result) {
-            is QueueClient.Fetch.Fresh -> {
-                applyStateLocked(r.state)
-                false
-            }
-            QueueClient.Fetch.Unchanged -> {
-                _ui.update {
-                    it.copy(
-                        loading = false,
-                        error = null,
-                    )
+        return refreshMutex.withLock {
+            if (configGen.get() != gen) return@withLock false
+            when (val r = result) {
+                is QueueClient.Fetch.Fresh -> {
+                    applyStateLocked(r.state)
+                    false
                 }
-                false
-            }
-            is QueueClient.Fetch.Failed -> {
-                _ui.update {
-                    it.copy(loading = false, error = r.message, needsSetup = r.needsAuth)
+                QueueClient.Fetch.Unchanged -> {
+                    _ui.update {
+                        it.copy(
+                            loading = false,
+                            error = null,
+                        )
+                    }
+                    false
                 }
-                true
+                is QueueClient.Fetch.Failed -> {
+                    _ui.update {
+                        it.copy(loading = false, error = r.message, needsSetup = r.needsAuth)
+                    }
+                    true
+                }
             }
-        } }
+        }
     }
 
     fun refreshNow() {
@@ -1004,18 +1117,21 @@ class QueueViewModel(
     val queueToken: StateFlow<String> = settings.queueToken
 
     fun saveConfig(url: String, token: String) {
+        configGen.incrementAndGet()
         settings.setQueueUrl(url)
         settings.setQueueToken(token)
+        synchronized(this) { cachedClient = null }
         // Server mới: thử lại SSE từ đầu (server cũ 404 thì đã lùi long-poll) + cắt stream
-        // đang mở của server cũ để vòng poll nối lại đúng chỗ mới.
+        // đang mở của server cũ và khởi lại pollJob ngay.
         sseUnsupported = false
-        runCatching { eventsConn?.disconnect() }
-        // Đổi server: transcript + rev đã xem của qsrv CŨ là rác — xoá hết để
-        // khỏi hiện tin server cũ, badge "MỚI" cũng tính lại từ đầu.
+        eventsConn.getAndSet(null)?.let { runCatching { it.disconnect() } }
+        pollJob?.cancel(); pollJob = null
+        // Đổi server: transcript + pending + rev đã xem của qsrv CŨ là rác — xoá hết.
         chatRefreshSeq.incrementAndGet()
         chatJob?.cancel(); chatJob = null
         blockedJob?.cancel(); blockedJob = null
         chatSnapshots.clear()
+        _pending.value = emptyMap()
         _chat.value = ChatUiState()
         _chatSeen.value = emptyMap()
         settings.clearChatSeenRevs()
@@ -1027,6 +1143,7 @@ class QueueViewModel(
                 everLoaded = false,
             )
         }
+        syncPollingMode()
         refreshNow()
     }
 
@@ -1040,7 +1157,7 @@ class QueueViewModel(
     }
 
     override fun onCleared() {
-        runCatching { eventsConn?.disconnect() }   // stream SSE không thoát theo cancel
+        eventsConn.getAndSet(null)?.let { runCatching { it.disconnect() } }   // stream SSE không thoát theo cancel
         pollJob?.cancel()
         pollJob = null
         pollingMode = QueuePollingMode.Stopped

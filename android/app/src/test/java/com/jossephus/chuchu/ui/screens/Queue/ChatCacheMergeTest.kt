@@ -143,6 +143,32 @@ class ChatCacheMergeTest {
         assertNull(out.answered)
     }
 
+    @Test fun `after catch-up nhieu trang cung rev khong bi bo`() {
+        val st = state("1.11", listOf(10, 11), file = "opencode:ses_a").copy(afterCursor = 11)
+        val p1 = st.withAfterPage(
+            page("2.20", listOf(12, 13), file = "opencode:ses_a", afterCursor = 13, hasNewer = true)
+        )
+        // Chưa bắt kịp hết (hasNewer=true) → giữ rev cũ để không bị 304 làm kẹt tin còn thiếu.
+        assertEquals("1.11", p1.rev)
+        assertEquals(listOf(10L, 11L, 12L, 13L), p1.messages.map { it.offset })
+        // Trang 2 có CÙNG rev 2.20, hasNewer=false → chấp nhận và chốt rev mới.
+        val p2 = p1.withAfterPage(
+            page("2.20", listOf(14, 15), file = "opencode:ses_a", afterCursor = 15, hasNewer = false)
+        )
+        assertEquals("2.20", p2.rev)
+        assertEquals(listOf(10L, 11L, 12L, 13L, 14L, 15L), p2.messages.map { it.offset })
+    }
+
+    @Test fun `withFreshPage trang moi khong noi tiep duoi cu thi thay trang tranh hong tin`() {
+        val st = state("100.10", listOf(10, 11), file = "a.jsonl").copy(cursor = 5L, hasMore = true)
+        val out = st.withFreshPage(
+            page("200.50", listOf(40, 41), hasMore = true, cursor = 40L, file = "a.jsonl")
+        )
+        assertEquals(listOf(40L, 41L), out.messages.map { it.offset })
+        assertEquals(40L, out.cursor)
+        assertTrue(out.hasMore)
+    }
+
     @Test fun `clear xoa het snapshot`() {
         val cache = ChatSnapshotCache()
         cache.store("p1", state("1.1", listOf(1)))

@@ -14,8 +14,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Vòng trực agent bằng ALARM (13/10 — thay foreground service theo yêu cầu user:
@@ -43,20 +46,32 @@ object AgentWatch {
     private const val TAG = "AgentWatch"
 
     private val guardScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val guardLock = Any()
     @Volatile private var guardJob: Job? = null
-    private var guardFailures = 0
     /** Tăng khi start/stop: kết quả fetch đang bay của phiên cũ phải bị bỏ. */
-    @Volatile private var generation = 0
+    private val generation = AtomicInteger(0)
 
     /** Khoá một lượt restore→so→save tracker giữa mạch alarm và mạch trong tiến trình. */
     private val evalLock = Any()
 
+    private fun isAppForeground(app: Context): Boolean =
+        (app.applicationContext as? Application)?.let {
+            TerminalSessionRepository.getInstance(it).isForeground()
+        } ?: false
+
     fun start(context: Context) {
         val app = context.applicationContext
-        generation++
-        // Phiên mới: xoá state cũ để nhịp đầu seed im lặng (trạng thái lúc này user vừa nhìn).
-        AgentWatchStore(app).clear()
+        synchronized(evalLock) {
+            generation.incrementAndGet()
+            // Phiên mới: xoá state cũ để nhịp đầu seed im lặng (trạng thái lúc này user vừa nhìn).
+            AgentWatchStore(app).clear()
+        }
         resume(context)
+        // Seed nền ngay 1 nhịp khi dùng FCM (không có guardLoop): tránh 2 phút đầu store trống
+        // làm mất transition Done nếu alarm đầu tiên mới chạy sau WATCH_FIRST_ALARM_MS.
+        if (fcmReady(app)) {
+            guardScope.launch { runCatching { tick(app, waitSec = 0) } }
+        }
     }
 
     /**
@@ -70,18 +85,12 @@ object AgentWatch {
         if (settings.queueUrl.value.isBlank()) return
         if (!settings.agentAlertsEnabled.value) return
         if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return
-        generation++
-        // Dọn channel "agent_watch" cũ (thời FGS) ngay khi vào phiên — khỏi đợi alert đầu.
+        // KHÔNG tăng generation ở resume(): 2 FCM đến sát nhau cùng gọi resume() sẽ làm
+        // tick() đang bay của push 1 bị huỷ oan thành Tick.Failed → rơi vào offline fallback.
         AgentNotifier.ensureChannels(app)
-        // FCM token có thể đổi; đăng ký lại qsrv mỗi lần watch bật.
         runCatching { KohiFcm.ensureRegistered(app) }
             .onFailure { Log.w(TAG, "FCM register failed", it) }
-        // Guard long-poll bắt đầu ngay; alarm đầu chỉ để bắt trường hợp process chết yểu.
         AgentWatchScheduler.schedule(app, WATCH_FIRST_ALARM_MS)
-        // 12/11 (user duyệt, học Paseo: app nền chỉ dựa push): đã có FCM token thì KHÔNG giữ
-        // long-poll 25s/lần trong nền — đó là chỗ tốn pin chính (radio thức mỗi ~25s qua
-        // Tailscale). FCM đánh thức là đủ; alarm 5 phút còn lại làm lưới. Chưa có token
-        // (máy không có Google Play, FCM hỏng) thì giữ guard như cũ.
         if (fcmReady(app)) Log.d(TAG, "guard bỏ: đã có FCM") else startGuard(app)
     }
 
@@ -90,12 +99,15 @@ object AgentWatch {
 
     fun stop(context: Context) {
         val app = context.applicationContext
-        generation++
-        guardJob?.cancel()
-        guardJob = null
-        guardFailures = 0
+        synchronized(evalLock) {
+            generation.incrementAndGet()
+            AgentWatchStore(app).clear()
+        }
+        synchronized(guardLock) {
+            guardJob?.cancel()
+            guardJob = null
+        }
         AgentWatchScheduler.cancel(app)
-        AgentWatchStore(app).clear()
     }
 
     /**
@@ -131,35 +143,37 @@ object AgentWatch {
             return
         }
         resume(app)
+        val store = AgentWatchStore(app)
+        val prevLabel = store.savedSnaps().firstOrNull { it.pane == pane }?.label
         val result = tick(app, waitSec = 0)
-        val posted = result is Tick.Fresh && result.actions > 0
-        if (!posted) {
-            // FCM có thể tới trễ: qsrv đã về idle nhưng payload vẫn nói done.
-            // Chỉ fallback khi state vừa đọc khớp với payload; nếu không thì
-            // đây chính là notification "XONG" lặp lại dù user đã thấy.
-            val store = AgentWatchStore(app)
+        val postedThisPane = result is Tick.Fresh && (pane to kind) in result.posted
+        if (!postedThisPane) {
             val current = store.savedSnaps().firstOrNull { it.pane == pane }
-            val stateKnown = result is Tick.Fresh || result is Tick.Unchanged
-            if (stateKnown && current != null && pushKindMatchesState(kind, current.label)) {
-                AgentNotifier.postAlert(
-                    app, kind, pane, agentName.ifBlank { pane }, text,
-                )
+            val bodyText = text.ifBlank { current?.preview.orEmpty() }
+            if (result is Tick.Fresh && current != null && pushKindMatchesState(kind, current.label)) {
+                // Chỉ fallback khi tick vừa seed lần đầu (prevLabel == null) hoặc trạng thái trước
+                // đó chưa khớp kind (tránh re-post vô hạn trên Tick.Unchanged sau khi user đã vuốt).
+                if (prevLabel == null || !pushKindMatchesState(kind, prevLabel)) {
+                    AgentNotifier.postAlert(app, kind, pane, agentName.ifBlank { pane }, bodyText)
+                } else {
+                    BubbleDiag.report(app, "push-dup", pane, "kind=$kind")
+                }
+            } else if (result is Tick.Unchanged) {
+                if (prevLabel == null && current != null && pushKindMatchesState(kind, current.label)) {
+                    AgentNotifier.postAlert(app, kind, pane, agentName.ifBlank { pane }, bodyText)
+                } else {
+                    BubbleDiag.report(app, "push-unchanged", pane, "kind=$kind")
+                }
             } else if (result is Tick.Failed) {
-                // 7/11: không tới được qsrv (Tailscale tắt theo app, mạng chập) mà FCM vẫn về —
-                // trước đây rơi vào "push-stale" và thông báo MẤT HẲN (log 26–27/10: 16 lần, mất
-                // mạng thì log cũng không gửi về được). qsrv chỉ push lúc vừa chuyển sang
-                // blocked/done, nên payload đáng tin. Ghi nhãn vào tracker để nhịp đọc được sau
-                // không coi là chuyển trạng thái mới rồi báo lần nữa.
-                AgentNotifier.postAlert(app, kind, pane, agentName.ifBlank { pane }, text)
+                if (isAppForeground(app)) return
+                AgentNotifier.postAlert(app, kind, pane, agentName.ifBlank { pane }, bodyText)
                 val label = if (kind == AgentAlertKind.NeedsYou) "blocked" else "done"
                 synchronized(evalLock) {
-                    val rev = store.rev()
-                    if (rev != null) {
-                        val snaps = store.savedSnaps()
-                        val next = if (snaps.any { it.pane == pane }) snaps.map { if (it.pane == pane) it.copy(label = label) else it }
-                        else snaps + AgentSnap(pane = pane, name = agentName.ifBlank { pane }, label = label, preview = text)
-                        store.save(rev, next)
-                    }
+                    val rev = store.rev() ?: ""
+                    val snaps = store.savedSnaps()
+                    val next = if (snaps.any { it.pane == pane }) snaps.map { if (it.pane == pane) it.copy(label = label) else it }
+                    else snaps + AgentSnap(pane = pane, name = agentName.ifBlank { pane }, label = label, preview = bodyText)
+                    store.save(rev, next)
                 }
                 BubbleDiag.report(app, "push-offline", pane, "kind=$kind")
             } else {
@@ -171,17 +185,25 @@ object AgentWatch {
                 )
             }
         }
-        val snaps = AgentWatchStore(app).savedSnaps()
-        if (snaps.isNotEmpty()) scheduleNext(app, snaps)
-        else AgentWatchScheduler.schedule(app, WATCH_FIRST_ALARM_MS)
+        scheduleNext(app, store.savedSnaps())
     }
 
     /** Một nhịp: poll → báo → hẹn nhịp kế. Chạy trên thread nền của receiver. */
     fun poll(context: Context) {
         val app = context.applicationContext
+        if (isAppForeground(app)) {
+            AgentWatchScheduler.cancel(app)
+            return
+        }
+        val settings = SettingsRepository.getInstance(app)
+        if (settings.queueUrl.value.isBlank() || !settings.agentAlertsEnabled.value ||
+            !NotificationManagerCompat.from(app).areNotificationsEnabled()
+        ) {
+            stop(app)
+            return
+        }
         val store = AgentWatchStore(app)
         // Giữ chuỗi alarm kể cả khi tick bị hệ thống cắt giữa đường (mạng chậm).
-        // 5 phút là lưới an toàn tối đa; sau tick sẽ hẹn lại theo trạng thái thật.
         AgentWatchScheduler.schedule(app, WATCH_ALARM_MS)
         when (tick(app, waitSec = 0)) {
             is Tick.Fresh -> {
@@ -204,9 +226,10 @@ object AgentWatch {
     /**
      * Hẹn nhịp kế sau khi đã có snapshot mới. Guard long-poll còn sống thì alarm chỉ
      * là lưới; guard đã chết (process bị dọn) + có agent bận thì rút còn 2 phút để
-     * NEEDS YOU không trễ quá lâu. Không hẹn nếu user vừa tắt alert (tick gọi stop).
+     * NEEDS YOU không trễ quá lâu. Không hẹn nếu user vừa mở app hoặc tắt alert.
      */
     private fun scheduleNext(app: Context, snaps: List<AgentSnap>) {
+        if (isAppForeground(app)) return
         val settings = SettingsRepository.getInstance(app)
         if (settings.queueUrl.value.isBlank() || !settings.agentAlertsEnabled.value) return
         if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return
@@ -215,7 +238,7 @@ object AgentWatch {
 
     private sealed interface Tick {
         /** Có trạng thái mới: đã so + đã lưu vào prefs. */
-        data class Fresh(val actions: Int) : Tick
+        data class Fresh(val actions: Int, val posted: Set<Pair<String, AgentAlertKind>>) : Tick
         data object Unchanged : Tick
         data object Failed : Tick
     }
@@ -225,6 +248,7 @@ object AgentWatch {
      * ([poll]) và mạch trong tiến trình ([guardLoop]) — [evalLock] chống xen.
      */
     private fun tick(context: Context, waitSec: Int): Tick {
+        if (isAppForeground(context)) return Tick.Failed
         val settings = SettingsRepository.getInstance(context)
         if (settings.queueUrl.value.isBlank() || !settings.agentAlertsEnabled.value ||
             !NotificationManagerCompat.from(context).areNotificationsEnabled()
@@ -236,8 +260,8 @@ object AgentWatch {
         val client = QueueClient(settings.queueUrl.value, settings.queueToken.value)
         // Fetch NGOÀI lock: long-poll 25s không được chặn alarm/guard khác.
         val since = store.rev()
-        val myGeneration = generation
-        val fetch = client.fetch(since, waitSec)
+        val myGeneration = generation.get()
+        val fetch = client.fetch(since?.takeIf { it.isNotBlank() }, waitSec)
         if (fetch !is QueueClient.Fetch.Fresh) {
             return if (fetch is QueueClient.Fetch.Failed) Tick.Failed else Tick.Unchanged
         }
@@ -256,12 +280,15 @@ object AgentWatch {
         }
         return synchronized(evalLock) {
             // start/stop/foreground đã đổi phiên trong lúc fetch: bỏ kết quả.
-            if (myGeneration != generation) return@synchronized Tick.Failed
+            if (myGeneration != generation.get() || isAppForeground(context)) return@synchronized Tick.Failed
             // Tick khác đã lưu rev mới hơn; state này tính trên `since` cũ.
             if (store.rev() != since) return@synchronized Tick.Unchanged
             val tracker = AgentTransitionTracker()
-            tracker.restore(store.savedSnaps())
+            // Chỉ restore khi đã từng có snapshot (since != null); store vừa clear thì để
+            // tracker ở trạng thái seeded=false để nhịp đầu seed im lặng, không spam NEEDS YOU.
+            if (since != null) tracker.restore(store.savedSnaps())
             val actions = tracker.onState(snaps)
+            val posted = HashSet<Pair<String, AgentAlertKind>>()
             for (action in actions) {
                 when (action) {
                     is AgentAlertAction.Post -> {
@@ -269,6 +296,7 @@ object AgentWatch {
                         AgentNotifier.postAlert(
                             context, action.kind, action.pane, action.agentName, action.text,
                         )
+                        posted += (action.pane to action.kind)
                     }
                     is AgentAlertAction.Cancel -> {
                         Log.d(TAG, "cancel pane=" + action.pane)
@@ -281,14 +309,16 @@ object AgentWatch {
             // từ trước lúc notification nổ (xem AgentNotifier.primeShortcuts).
             runCatching { AgentNotifier.primeShortcuts(context, snaps.map { it.pane to it.name }) }
                 .onFailure { Log.w(TAG, "prime shortcuts failed", it) }
-            Tick.Fresh(actions.size)
+            Tick.Fresh(actions.size, posted)
         }
     }
 
     /** Bật vòng trực trong tiến trình (mạch hai). Đang chạy thì bỏ qua. */
     private fun startGuard(app: Context) {
-        if (guardJob?.isActive == true) return
-        guardJob = guardScope.launch { guardLoop(app) }
+        synchronized(guardLock) {
+            if (guardJob?.isActive == true) return
+            guardJob = guardScope.launch { guardLoop(app) }
+        }
     }
 
     /**
@@ -298,21 +328,19 @@ object AgentWatch {
      */
     private suspend fun guardLoop(app: Context) {
         Log.d(TAG, "guard bật (mạch trong tiến trình)")
-        while (true) {
+        var guardFailures = 0
+        while (currentCoroutineContext().isActive) {
             when (val t = tick(app, waitSec = 25)) {
                 is Tick.Fresh -> {
                     guardFailures = 0
                     if (t.actions > 0) Log.d(TAG, "guard: " + t.actions + " hành động")
-                    // State mới về liền long-poll tiếp — transition tới đâu báo tới đó.
                 }
                 Tick.Unchanged -> {
                     guardFailures = 0
                     delay(1_500)
                 }
                 Tick.Failed -> {
-                    if (guardJob?.isActive != true) return
-                    // Tailscale tắt / token sai / host ngủ: đừng 30s/lần mãi.
-                    // 30s → 1m → 2m → 4m → 5m (cap), reset khi có state.
+                    if (!currentCoroutineContext().isActive) return
                     guardFailures = (guardFailures + 1).coerceAtMost(5)
                     val backoff = minOf(30_000L * (1L shl (guardFailures - 1)), 300_000L)
                     Log.d(TAG, "guard: lỗi, thử lại sau ${backoff / 1000}s")

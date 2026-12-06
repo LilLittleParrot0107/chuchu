@@ -10,36 +10,49 @@ package com.jossephus.chuchu.service.agents
  */
 internal object BubblePresence {
 
-    private val open = mutableSetOf<String>()
-    private val visible = mutableSetOf<String>()
+    // Ref-count theo pane: khi SystemUI relaunch AgentBubbleActivity cho cùng pane,
+    // Android chạy new.onCreate/onStart TRƯỚC old.onStop/onDestroy — Set thường bị
+    // old.onDestroy xoá mất pane đang sống khiến notification neo bị huỷ và dỡ bubble.
+    private val open = mutableMapOf<String, Int>()
+    private val visible = mutableMapOf<String, Int>()
     private val lock = Any()
 
     fun opened(pane: String) {
         if (pane.isBlank()) return
-        synchronized(lock) { open += pane }
+        synchronized(lock) { open[pane] = (open[pane] ?: 0) + 1 }
     }
 
     fun closed(pane: String) {
         if (pane.isBlank()) return
         synchronized(lock) {
-            open -= pane
-            visible -= pane
+            val nextOpen = (open[pane] ?: 0) - 1
+            if (nextOpen <= 0) {
+                open.remove(pane)
+                visible.remove(pane)
+            } else {
+                open[pane] = nextOpen
+                val curVis = visible[pane] ?: 0
+                if (curVis > nextOpen) visible[pane] = nextOpen
+            }
         }
     }
 
     fun shown(pane: String) {
         if (pane.isBlank()) return
-        synchronized(lock) { visible += pane }
+        synchronized(lock) { visible[pane] = (visible[pane] ?: 0) + 1 }
     }
 
     fun hidden(pane: String) {
         if (pane.isBlank()) return
-        synchronized(lock) { visible -= pane }
+        synchronized(lock) {
+            val nextVis = (visible[pane] ?: 0) - 1
+            if (nextVis <= 0) visible.remove(pane) else visible[pane] = nextVis
+        }
     }
 
-    fun isOpen(pane: String): Boolean = synchronized(lock) { pane in open }
+    fun isOpen(pane: String): Boolean = synchronized(lock) { (open[pane] ?: 0) > 0 }
 
-    fun isVisible(pane: String): Boolean = synchronized(lock) { pane in visible }
+    fun isVisible(pane: String): Boolean = synchronized(lock) { (visible[pane] ?: 0) > 0 }
 
     /** Test-only reset. */
     fun reset() {

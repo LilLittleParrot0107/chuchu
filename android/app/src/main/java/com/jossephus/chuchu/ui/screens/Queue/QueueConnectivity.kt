@@ -25,22 +25,27 @@ internal fun ObserveQueueConnectivity(vm: QueueViewModel) {
             vm.setOnline(true)
             onDispose {}
         } else {
-            fun currentOnline(): Boolean {
-                val net = cm.activeNetwork ?: return false
+            fun currentOnline(excluding: Network? = null): Boolean {
+                val net = cm.activeNetwork?.takeIf { it != excluding } ?: return false
                 val caps = cm.getNetworkCapabilities(net) ?: return false
                 return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             }
             vm.setOnline(currentOnline())
             val cb = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = vm.setOnline(true)
+                override fun onAvailable(network: Network) {
+                    val caps = cm.getNetworkCapabilities(network)
+                    vm.setOnline(caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: currentOnline())
+                }
 
                 override fun onLost(network: Network) {
-                    // Mất một mạng chưa chắc mất hết (wifi rớt còn mobile).
-                    vm.setOnline(currentOnline())
+                    // Mất một mạng chưa chắc mất hết (wifi rớt còn mobile), nhưng bỏ qua chính
+                    // network vừa mất để tránh race cm.activeNetwork vẫn trả lại nó.
+                    vm.setOnline(currentOnline(excluding = network))
                 }
 
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    vm.setOnline(currentOnline())
+                    val hasNet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    vm.setOnline(if (network == cm.activeNetwork) hasNet else (hasNet || currentOnline()))
                 }
             }
             runCatching { cm.registerDefaultNetworkCallback(cb) }

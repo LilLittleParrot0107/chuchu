@@ -248,7 +248,8 @@ internal fun QueueConversationList(
                 item(key = "new-session", span = { GridItemSpan(maxLineSpan) }) { newSession() }
                 if (agents.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { empty() }
                 items(agents, key = QueueAgent::pane) { agent ->
-                    ConversationItem(agent, chatSeen, onClick = { onTap(agent) }, modifier = Modifier.fillMaxHeight())
+                    val hasNew = agent.chatRev != null && agent.chatRev != chatSeen[agent.pane]
+                    ConversationItem(agent, hasNew, onClick = { onTap(agent) }, modifier = Modifier.fillMaxHeight())
                 }
             }
         } else {
@@ -260,7 +261,8 @@ internal fun QueueConversationList(
                 item(key = "new-session") { newSession() }
                 if (agents.isEmpty()) item(key = "empty") { empty() }
                 items(agents, key = QueueAgent::pane) { agent ->
-                    ConversationItem(agent, chatSeen, onClick = { onTap(agent) })
+                    val hasNew = agent.chatRev != null && agent.chatRev != chatSeen[agent.pane]
+                    ConversationItem(agent, hasNew, onClick = { onTap(agent) })
                 }
             }
         }
@@ -271,13 +273,12 @@ internal fun QueueConversationList(
 @Composable
 private fun ConversationItem(
     agent: QueueAgent,
-    chatSeen: Map<String, String>,
+    hasNew: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    val hasNew = agent.chatRev != null && agent.chatRev != chatSeen[agent.pane]
     // ③ Gutter Rail + Tint Strip (chốt 18/9): Cột gutter 22dp căn thẳng glyph;
     // thân phải là TintStrip bo 4dp (10% màu agent) đồng bộ với TintBox của Chat.
     // TUYỆT ĐỐI KHÔNG làm sáng vàng cho session đã truy cập và back ra.

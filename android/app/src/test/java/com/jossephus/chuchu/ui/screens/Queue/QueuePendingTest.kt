@@ -41,6 +41,14 @@ class QueuePendingTest {
     }
 
     @Test
+    fun `gui trung noi dung 2 lan khong bi 1 tin transcript xoa ca hai`() {
+        val p1 = PendingSend(1, "w1:p1", "ok", at = 1_000, state = PendingState.Queued)
+        val p2 = PendingSend(2, "w1:p1", "ok", at = 2_000, state = PendingState.Queued)
+        val out = reconcilePending(listOf(p1, p2), listOf(user("u1", "ok")), now = 3_000)
+        assertEquals(listOf(p2), out)
+    }
+
+    @Test
     fun `moi pending send co clientMessageId rieng va giu nguyen khi copy`() {
         val a = PendingSend(1, "w1:p1", "hi", at = 0)
         val b = PendingSend(2, "w1:p1", "hi", at = 0)

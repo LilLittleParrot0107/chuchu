@@ -59,14 +59,14 @@ internal fun QueueAgentRail(
 ) {
     if (agents.isEmpty()) return
     val listState = rememberLazyListState()
-    // Animation đưa tab đang mở về MÉP TRÁI (dệt theo prototype đã duyệt 29/9):
-    // mượt thay vì giật như scrollToItem cũ. Chạy khi đổi tab HOẶC khi tab đổi vị
-    // trí trong list (reorder) — key gồm cả thứ tự panes. Tab đang mở mà đã hiện
-    // rõ thì animate cũng chỉ trượt nhẹ (hoặc đứng yên nếu đã ở mép).
-    val orderKey = agents.joinToString { it.pane }
-    LaunchedEffect(currentPane, orderKey) {
+    // Chỉ cuộn rail tới tab đang mở khi currentPane đổi (hoặc tab đang mở bị trôi hẳn ra ngoài
+    // viewport khi reorder), KHÔNG giật cuộn khi người dùng đang tự kéo rail.
+    LaunchedEffect(currentPane) {
         val idx = agents.indexOfFirst { it.pane == currentPane }
-        if (idx >= 0) listState.animateScrollToItem(idx)
+        if (idx >= 0 && !listState.isScrollInProgress) {
+            val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == idx }
+            if (!visible) listState.animateScrollToItem(idx)
+        }
     }
     when (orientation) {
         AgentRailOrientation.Horizontal -> LazyRow(

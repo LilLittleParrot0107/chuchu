@@ -46,10 +46,13 @@ import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import com.jossephus.chuchu.ui.components.KohiFeedbackBand
+import com.jossephus.chuchu.ui.screens.Queue.PendingSend
 import com.jossephus.chuchu.ui.screens.Queue.QueueFeedback
 import com.jossephus.chuchu.ui.screens.Queue.QueueFeedbackTone
+import com.jossephus.chuchu.ui.screens.Queue.QueueUiState
 import com.jossephus.chuchu.ui.screens.Queue.ObserveQueueConnectivity
 import com.jossephus.chuchu.ui.screens.Queue.color
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -101,20 +104,20 @@ import kotlin.math.roundToInt
 fun BubbleShell(
     queueVm: QueueViewModel,
     onExpand: () -> Unit,
+    onPaneChanged: (String) -> Unit = {},
+    manageQueueVisible: Boolean = true,
 ) {
     val colors = ChuColors.current
     val ui by queueVm.ui.collectAsStateWithLifecycle()
     val chat by queueVm.chat.collectAsStateWithLifecycle()
     val chatSeen by queueVm.chatSeen.collectAsStateWithLifecycle()
+    val pendingByPane by queueVm.pending.collectAsStateWithLifecycle()
     var segment by rememberSaveable { mutableStateOf(SEG_CHAT) }
     // Draft/scroll thuộc về shell, không thuộc pane: đổi CHAT↔MONEY không được
     // xoá chữ đang gõ hoặc nhảy về tin cũ.
     var prompt by rememberSaveable { mutableStateOf("") }
-    var pendingSend by rememberSaveable { mutableStateOf<String?>(null) }
     // Bubble là cửa sổ riêng: mở browser ở task khác làm Android collapse bubble và
-    // destroy activity; khi đó app không được xoá notification neo (xem
-    // AgentBubbleActivity.onDestroy). Để không kéo theo cả đống task/lifecycle đó,
-    // link trong bubble chỉ copy — user tự mở browser khi muốn. Không WebView.
+    // destroy activity; link trong bubble chỉ copy — user tự mở browser khi muốn.
     val context = LocalContext.current
     val clipboard = remember(context) {
         context.getSystemService(ClipboardManager::class.java)
@@ -141,41 +144,36 @@ fun BubbleShell(
     val chatAgent = ui.state.agents.firstOrNull { it.pane == chat.pane }
     val feedback = ui.feedback
     LaunchedEffect(chat.pane) {
-        val next = chat.pane
-        if (lastChatPane != null && next != null && lastChatPane != next) {
+        val next = chat.pane ?: return@LaunchedEffect
+        if (lastChatPane != null && lastChatPane != next) {
             prompt = ""
-            pendingSend = null
         }
         lastChatPane = next
+        onPaneChanged(next)
     }
-    // Bubble từng nuốt lỗi gửi: prompt bị xoá ngay, không có band lỗi.
-    // Giữ text đang gửi và trả lại ô soạn nếu POST lỗi.
-    // Thành công/Info không cần band: tin nhắn đã nằm trong transcript, band chỉ
-    // làm bubble nhấp nháy. Nuốt luôn để không rò sang Queue đầy đủ sau đó.
+    // Thành công/Info nuốt ngay; Error/Warning tự ẩn sau 3.2s giống QueueScreen.
     LaunchedEffect(feedback?.id) {
         val f = feedback ?: return@LaunchedEffect
-        val pending = pendingSend
-        if (pending != null) {
-            if (f.tone == QueueFeedbackTone.Error && prompt.isBlank()) prompt = pending
-            pendingSend = null
+        if (!bubbleFeedbackBandVisible(f.tone)) {
+            queueVm.consumeFeedback(f.id)
+        } else {
+            delay(3_200L)
+            queueVm.consumeFeedback(f.id)
         }
-        if (!bubbleFeedbackBandVisible(f.tone)) queueVm.consumeFeedback(f.id)
     }
     // Badge trên tab CHAT: số phiên có tin mới (cùng luật chấm "tin mới" của rail/roster).
     val unreadSessions = ui.state.agents.count { it.chatRev != null && it.chatRev != chatSeen[it.pane] }
-    // 1B (duyệt preview 16/10): tên phiên sạch — hết tiền tố "OC |" lặp.
-    // 27/10: tab MONEY không dính tên phiên chat (user duyệt preview bubble-v2,
-    // tab CHAT giữ nguyên).
     val title = if (segment == SEG_MONEY) "Money"
     else chatAgent?.name?.let { cleanSessionName(it) }?.uppercase(Locale.US)
         ?.takeIf { it.isNotBlank() } ?: "KOHI"
     val titleColor = if (segment == SEG_MONEY) colors.textPrimary
     else chatAgent?.let { AgentKind.of(it.agent).sessionColor(it.name) } ?: colors.textPrimary
 
-    // Chat chỉ chạy khi "queue đang hiện" + online — cùng hợp đồng với màn Queue đầy đủ.
-    LifecycleResumeEffect(queueVm) {
-        queueVm.setQueueVisible(true)
-        onPauseOrDispose { queueVm.setQueueVisible(false) }
+    if (manageQueueVisible) {
+        LifecycleResumeEffect(queueVm) {
+            queueVm.setQueueVisible(true)
+            onPauseOrDispose { queueVm.setQueueVisible(false) }
+        }
     }
     ObserveQueueConnectivity(queueVm)
 
@@ -184,11 +182,6 @@ fun BubbleShell(
         Modifier
             .fillMaxSize()
             .background(colors.background)
-            // Bubble thật thường không có system bar (insets = 0); split-screen thì có —
-            // thiếu cái này là band chui dưới status bar / composer dưới thanh gesture.
-            // 18/10: hợp safeDrawing với IME (max mỗi phía) để bàn phím lên/xuống là
-            // layout trượt theo animation ngay trong cửa sổ, không nhường cho
-            // adjustResize (xem manifest AgentBubbleActivity) — hết nhịp nền xám.
             .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime)),
     ) {
         BubbleBand(
@@ -203,7 +196,10 @@ fun BubbleShell(
             SEG_MONEY -> BubbleMoneyPane(Modifier.fillMaxWidth().weight(1f))
             else -> BubbleChatPane(
                 vm = queueVm,
+                ui = ui,
+                chat = chat,
                 chatSeen = chatSeen,
+                chatPending = chat.pane?.let { pendingByPane[it] }.orEmpty(),
                 feedback = feedback,
                 prompt = prompt,
                 onPromptChange = { prompt = it },
@@ -211,7 +207,6 @@ fun BubbleShell(
                 onSend = {
                     val text = prompt.trim()
                     if (text.isNotEmpty()) {
-                        pendingSend = text
                         queueVm.sendChat(text)
                         prompt = ""
                     }
@@ -343,7 +338,10 @@ private fun SegmentCell(label: String, active: Boolean, badge: Int?, onClick: ()
 @Composable
 private fun BubbleChatPane(
     vm: QueueViewModel,
+    ui: QueueUiState,
+    chat: ChatUiState,
     chatSeen: Map<String, String>,
+    chatPending: List<PendingSend>,
     feedback: QueueFeedback?,
     prompt: String,
     onPromptChange: (String) -> Unit,
@@ -351,17 +349,12 @@ private fun BubbleChatPane(
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val ui by vm.ui.collectAsStateWithLifecycle()
-    val chat by vm.chat.collectAsStateWithLifecycle()
     val fontSize by vm.terminalFontSize.collectAsStateWithLifecycle()
     val agents = ui.state.agents
     val chatAgent = agents.firstOrNull { it.pane == chat.pane }
     val chatMessages = remember(chat.messages) { collapseAssistantTurns(chat.messages) }
     val composerFocus = remember { FocusRequester() }
 
-    // Bubble mở vào thẳng một phiên: ưu tiên phiên CÓ tin mới, rồi phiên CÓ
-    // transcript, cuối cùng mới tới phiên đầu (pane không có transcript thì
-    // mở ra cũng chỉ thấy lỗi).
     LaunchedEffect(chat.pane, agents.size) {
         if (chat.pane == null && agents.isNotEmpty()) {
             val withTranscript = agents.filter { it.chatRev != null }
@@ -378,6 +371,7 @@ private fun BubbleChatPane(
         agents = agents,
         chatSeen = chatSeen,
         chatMessages = chatMessages,
+        chatPending = chatPending,
         fontSize = fontSize,
         listState = listState,
         feedback = feedback,
@@ -390,6 +384,8 @@ private fun BubbleChatPane(
         onAnswerBlocked = vm::answerBlocked,
         onSubmitBlocked = vm::answerBlockedMulti,
         onRetryChat = vm::refreshChatNow,
+        onRetryPending = { id -> chat.pane?.let { vm.retryPending(it, id) } },
+        onDismissPending = { id -> chat.pane?.let { vm.dismissPending(it, id) } },
         onRetryState = { vm.refreshNow() },
         onConsumeFeedback = vm::consumeFeedback,
         composerFocus = composerFocus,
@@ -424,6 +420,9 @@ internal fun BubbleChatLayout(
     onConsumeFeedback: (Long) -> Unit,
     composerFocus: FocusRequester,
     modifier: Modifier = Modifier,
+    chatPending: List<PendingSend> = emptyList(),
+    onRetryPending: (Long) -> Unit = {},
+    onDismissPending: (Long) -> Unit = {},
 ) {
     val colors = ChuColors.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -440,18 +439,23 @@ internal fun BubbleChatLayout(
                     onAnswerBlocked = onAnswerBlocked,
                     onSubmitBlocked = onSubmitBlocked,
                     onRetry = onRetryChat,
+                    pending = chatPending,
+                    onRetryPending = onRetryPending,
+                    onDismissPending = onDismissPending,
                     composerFocus = composerFocus,
                     keyboard = keyboard,
                     modifier = Modifier.fillMaxWidth().weight(1f),
                 )
-                QueueAgentRail(
-                    agents = agents,
-                    currentPane = chat.pane,
-                    chatSeen = chatSeen,
-                    onSwitch = onSwitch,
-                    orientation = AgentRailOrientation.Horizontal,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (agents.size > 1) {
+                    QueueAgentRail(
+                        agents = agents,
+                        currentPane = chat.pane,
+                        chatSeen = chatSeen,
+                        onSwitch = onSwitch,
+                        orientation = AgentRailOrientation.Horizontal,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 feedback
                     ?.takeIf { bubbleFeedbackBandVisible(it.tone) }
                     ?.let {
@@ -468,6 +472,7 @@ internal fun BubbleChatLayout(
                     sending = chat.sending,
                     onSend = onSend,
                     placeholder = "Reply to ${chatAgent?.name?.let { cleanSessionName(it) } ?: "agent"}…",
+                    showAgentMention = false,
                     focusRequester = composerFocus,
                 )
             } else {
@@ -564,19 +569,19 @@ internal fun BubbleMoneyLayout(ui: DbtopUiState, modifier: Modifier = Modifier) 
         // số hôm nay, đây là thông tin chứ không phải chú thích.
         val dayLabel = when {
             today != null -> "TODAY"
-            lastDay != null -> "LAST · ${lastDay.date.substring(5)}"
+            lastDay != null -> "LAST · ${lastDay.date.drop(5)}"
             else -> "TODAY"
         }
         MiniRow(
             dayLabel,
             dayPoint?.let { (if (it.yieldUsd >= 0) "+" else "") + formatMoney(it.yieldUsd, ui.moneyDisplay, vnd) } ?: "—",
-            colors.success,
+            if ((dayPoint?.yieldUsd ?: 0.0) >= 0.0) colors.success else colors.error,
         )
         state.mtd?.let { mtd ->
             MiniRow(
                 "MONTH",
                 (if (mtd.usd >= 0) "+" else "") + formatMoney(mtd.usd, ui.moneyDisplay, vnd),
-                colors.success,
+                if (mtd.usd >= 0.0) colors.success else colors.error,
             )
         }
         MiniRow("NET WORTH", formatMoney(state.netWorth, ui.moneyDisplay, vnd), colors.accent)

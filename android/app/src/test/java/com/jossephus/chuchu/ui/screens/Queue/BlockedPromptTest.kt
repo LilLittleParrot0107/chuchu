@@ -114,6 +114,7 @@ class BlockedPromptTest {
     fun `chu ky doi khi prompt doi, khong doi theo chan prompt`() {
         val a = prompt(permission)!!
         assertNotEquals(a.signature, a.copy(question = "Allow this?").signature)
+        assertNotEquals(a.signature, a.copy(detail = listOf("rm -rf /tmp/other")).signature)
         assertNotEquals(a.signature, a.copy(options = a.options.drop(1)).signature)
         assertEquals(a.signature, a.copy(hint = "").signature)
     }

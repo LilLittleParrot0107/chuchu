@@ -29,10 +29,10 @@ fun shouldPollChat(isOnline: Boolean): Boolean = isOnline
  * nhân đôi có sàn base + trần max (tránh nhân từ 0 ra 0 rồi spam); còn lại giữ nguyên.
  * Base/cap lấy từ QueueViewModel — một nguồn duy nhất, khỏi lệch nhịp 2s/30s.
  */
-fun nextChatBackoff(currentBackoffMs: Long, reconnected: Boolean, failed: Boolean): Long {
-    if (reconnected) return QueueViewModel.FOREGROUND_POLL_MS
-    if (failed) return minOf(maxOf(currentBackoffMs * 2, QueueViewModel.FOREGROUND_POLL_MS), QueueViewModel.MAX_FOREGROUND_BACKOFF_MS)
-    return currentBackoffMs
+fun nextChatBackoff(currentBackoffMs: Long, reconnected: Boolean, failed: Boolean): Long = when {
+    !failed -> 0L
+    reconnected -> QueueViewModel.FOREGROUND_POLL_MS
+    else -> minOf(maxOf(currentBackoffMs * 2, QueueViewModel.FOREGROUND_POLL_MS), QueueViewModel.MAX_FOREGROUND_BACKOFF_MS)
 }
 
 /**
@@ -100,7 +100,12 @@ fun ChatUiState.withFreshPage(page: ChatPage): ChatUiState {
     // là mất tin — rev không mới hơn thì giữ nguyên khung đang xem.
     if (!isChatRevNewer(rev, page.rev)) return copy(loading = false, error = null)
     val firstNew = page.messages.firstOrNull()?.offset ?: Long.MAX_VALUE
-    val kept = messages.filter { it.offset < firstNew }
+    val lastOld = messages.lastOrNull()?.offset
+    // Trang non-OpenCode (limit=15) nếu có >15 tin mới lúc chat đóng thì page.messages không
+    // nối tiếp đuôi cũ (lastOld < firstNew và còn trang giữa page.hasMore) → KHÔNG ghép dính
+    // để tránh hổng tin vĩnh viễn không loadOlder được; thay bằng trang mới + cursor mới.
+    val disjointGap = lastOld != null && page.messages.isNotEmpty() && lastOld < firstNew && page.hasMore
+    val kept = if (disjointGap) emptyList() else messages.filter { it.offset < firstNew }
     val merged = kept + page.messages
     val hasMore = if (kept.isEmpty()) page.hasMore else this.hasMore
     val cursor = if (kept.isEmpty()) page.cursor else this.cursor
@@ -132,16 +137,22 @@ fun ChatUiState.withAfterPage(page: ChatPage): ChatUiState {
     val now = System.currentTimeMillis()
     val sourceChanged = file.isNotBlank() && page.file.isNotBlank() && page.file != file
     if (sourceChanged || page.reset) return withFreshPage(page)
-    if (!isChatRevNewer(rev, page.rev)) return copy(loading = false, error = null)
+    // Catch-up nhiều trang (hasNewer=true) có thể trả CÙNG rev (phiên không đổi giữa trang 1 và 2):
+    // chỉ bỏ nếu page.rev THỰC SỰ CŨ HƠN rev đang xem. Nếu vẫn còn hasNewer, giữ rev cũ để lần
+    // poll sau không bị server trả 304 làm kẹt phần tin còn thiếu.
+    if (rev.isNotBlank() && page.rev.isNotBlank() && isChatRevNewer(page.rev, rev)) {
+        return copy(loading = false, error = null)
+    }
     val seen = messages.mapTo(HashSet()) { it.key }
     val add = page.messages.filter { it.key !in seen }
+    val nextRev = if (page.hasNewer && rev.isNotBlank()) rev else page.rev.ifBlank { rev }
     return copy(
         name = page.name.ifBlank { name },
         cwd = page.cwd,
         home = page.home.ifBlank { home },
         size = page.size,
         file = page.file.ifBlank { file },
-        rev = page.rev,
+        rev = nextRev,
         messages = messages + add,
         afterCursor = page.afterCursor ?: add.maxOfOrNull { it.offset } ?: afterCursor,
         context = page.context ?: context,
@@ -185,6 +196,7 @@ class ChatSnapshotCache(private val maxPanes: Int = MAX_CHAT_SNAPSHOTS) {
             // khoá vĩnh viễn). Đều là trạng thái của request đang bay, không phải dữ liệu.
             loadingOlder = false,
             uploading = false,
+            blocked = null,
             answered = null,
             error = null,
         )

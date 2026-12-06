@@ -32,11 +32,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
@@ -60,9 +61,10 @@ import com.jossephus.chuchu.ui.theme.ChuTypography
 import com.jossephus.chuchu.ui.theme.chatTone
 import com.jossephus.chuchu.ui.theme.sessionColor
 import com.jossephus.chuchu.ui.theme.userColor
-import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.TimeZone
 
 /**
  * Màn CHAT của một agent trong tab Queue (16/9, prototype kohi-queue-chat-prototype.html,
@@ -94,7 +96,7 @@ internal fun chatReadMax(fontSize: androidx.compose.ui.unit.TextUnit): androidx.
  * đầu rồi đứng im — đúng lỗi "stream thêm chữ mà không tự xuống". Sau khi item
  * cuối vào viewport, bù phần overshoot để thấy dòng cuối.
  */
-private suspend fun LazyListState.scrollToBottom(index: Int) {
+internal suspend fun LazyListState.scrollToBottom(index: Int) {
     if (index < 0) return
     scrollToItem(index)
     val info = layoutInfo
@@ -136,60 +138,70 @@ internal fun QueueChatView(
     // Như terminal: cỡ chữ Settings, dãn dòng tự nhiên của font, không thêm leading.
     val bodyStyle = type.body.copy(fontSize = textSize, lineHeight = TextUnit.Unspecified)
 
-    // Tự trôi xuống đáy: lần tải đầu, và khi có tin mới mà người dùng đang ở đáy.
-    // canScrollForward=false là định nghĩa chính xác của "đang ở đáy"; trước đây
-    // chỉ so index nên đứng giữa tin cuối vẫn bị coi là pinned và bị kéo xuống
-    // mỗi khi agent stream thêm chữ.
-    var pinnedToBottom by remember { mutableStateOf(true) }
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.canScrollForward }.collect { canScroll ->
-            pinnedToBottom = !canScroll
+    // Tự trôi xuống đáy: chỉ bỏ ghim khi NGƯỜI DÙNG chủ động cuộn lên (không bỏ ghim khi
+    // viewport co vì bàn phím mở hoặc tin cuối dài ra).
+    var pinnedToBottom by remember(chat.pane) { mutableStateOf(true) }
+    LaunchedEffect(listState, chat.pane) {
+        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }.collect { (scrolling, canScroll) ->
+            if (!canScroll) {
+                pinnedToBottom = true
+            } else if (scrolling) {
+                pinnedToBottom = false
+            }
         }
     }
-    // Bản gộp giữ key ĐẦU của lượt để không đổi chỗ, nên phải theo cả ts (đổi mỗi
-    // đoạn mới về) thì tin mới của đúng lượt cuối vẫn kéo được đáy đang ghim.
-    // Thẻ NEEDS YOU nằm sau transcript — hiện ra cũng kéo đáy như tin mới.
-    val lastIndex = messages.size + pending.size + (if (blocked != null) 1 else 0)
-    // Vừa bấm gửi: luôn kéo xuống tin mình vừa gửi, kể cả khi đang đọc tin cũ.
-    var pendingSeen by remember { mutableStateOf(pending.size) }
-    LaunchedEffect(pending.size) {
-        if (pending.size > pendingSeen && lastIndex > 0) listState.scrollToBottom(lastIndex)
-        pendingSeen = pending.size
+    // LazyColumn có item "older" (0) và tuỳ chọn "chat_error" (1) trước messages.
+    val headerCount = 1 + if (chat.error != null) 1 else 0
+    val lastIndex = headerCount - 1 + messages.size + pending.size + (if (blocked != null) 1 else 0)
+    // Vừa bấm gửi: luôn kéo xuống tin mình vừa gửi (theo id của pending cuối, không theo size).
+    val latestPendingId = pending.lastOrNull()?.id
+    var lastScrolledPendingId by remember(chat.pane) { mutableStateOf(latestPendingId) }
+    LaunchedEffect(chat.pane, latestPendingId) {
+        if (latestPendingId != null && latestPendingId != lastScrolledPendingId && lastIndex > 0) {
+            listState.scrollToBottom(lastIndex)
+        }
+        lastScrolledPendingId = latestPendingId
     }
-    // Bàn phím mở làm viewport co lại: nếu trước đó đang ở đáy thì giữ đáy,
-    // đừng để tin mới nhất trượt ra sau bàn phím.
-    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
-    LaunchedEffect(imeBottom) {
-        if (pinnedToBottom && lastIndex > 0) listState.scrollToBottom(lastIndex)
+    // Bàn phím mở làm viewport co lại: đọc WindowInsets.ime trong snapshotFlow (KHÔNG đọc
+    // trực tiếp trong composition để tránh recompose toàn màn mỗi frame animation IME).
+    val density = LocalDensity.current
+    val imeInsets = WindowInsets.ime
+    val lastIndexNow by rememberUpdatedState(lastIndex)
+    val pinnedNow by rememberUpdatedState(pinnedToBottom)
+    LaunchedEffect(listState, density) {
+        var prevIme = 0
+        snapshotFlow { imeInsets.getBottom(density) }.collect { imePx ->
+            if (imePx > prevIme && pinnedNow && lastIndexNow > 0) {
+                listState.scrollToBottom(lastIndexNow)
+            }
+            prevIme = imePx
+        }
     }
-    // Mở chat (25/9 user: "xuống đoạn chat cuối cùng t nhắn"): neo vào tin CỦA ANH gửi
-    // cuối cùng thay vì đáy tuyệt đối — đáy là đuôi agent đang chạy, không phải chỗ cần
-    // đọc. Nhớ pane: mở hội thoại khác thì neo lại từ đầu; đóng mở lại cũng neo lại vì
-    // view rời cây UI. Sau đó tin mới / kéo trang cũ vẫn theo luật pinnedToBottom cũ.
+    // Mở chat (25/9): neo vào tin CỦA ANH gửi cuối cùng (hoặc thẻ NEEDS YOU / đáy).
+    // Tách riêng key đuôi (tail) khỏi tổng số tin để loadOlderChat (chèn đầu) không kéo tụt đáy.
     var anchoredPane by remember { mutableStateOf<String?>(null) }
     val tail = messages.lastOrNull()
-    // Text của đúng bubble cuối lớn lên khi agent stream nhưng key/ts không đổi;
-    // thiếu độ dài ở key thì effect không chạy lại -> mất ghim đáy (Paseo
-    // bottom-anchor). Theo cả paras đã gộp.
+    val tailParasLen = remember(tail?.paras) { tail?.paras?.sumOf { it.length } ?: 0 }
     LaunchedEffect(
+        chat.pane,
         tail?.key,
         tail?.ts,
-        messages.size,
         tail?.text?.length ?: 0,
-        tail?.paras?.sumOf { it.length } ?: 0,
+        tailParasLen,
         blocked?.signature,
     ) {
         if (lastIndex <= 0) return@LaunchedEffect
         if (anchoredPane != chat.pane) {
             anchoredPane = chat.pane
-            if (blocked != null) {
-                // Có câu hỏi đang chờ: mở thẳng tới thẻ, không neo vào tin
-                // cuối của anh rồi để thẻ nằm dưới đáy.
-                listState.scrollToItem(lastIndex)
-            } else {
-                val idx = lastUserMessageIndex(messages)
-                // +1 vì LazyColumn chèn item 0 là nút "load older"; không có tin của anh thì giữ đáy.
-                listState.scrollToItem(if (idx >= 0) idx + 1 else lastIndex)
+            // Nếu listState được giữ từ tab khác (vd BubbleShell CHAT↔MONEY) đã cuộn sẵn, đừng ghi đè.
+            if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                if (blocked != null) {
+                    listState.scrollToBottom(lastIndex)
+                } else {
+                    val idx = lastUserMessageIndex(messages)
+                    if (idx >= 0) listState.scrollToItem(idx + headerCount)
+                    else listState.scrollToBottom(lastIndex)
+                }
             }
             return@LaunchedEffect
         }
@@ -221,7 +233,7 @@ internal fun QueueChatView(
                 // hết ≈98 ký tự/dòng — quá xa khoảng đọc thoải mái 60–80. Đặt trần
                 // 76 ký tự (~547dp ở 7.2dp/ký tự) và CĂN GIỮA khung đó: phần dư chia
                 // đều hai bên, mắt không phải quét ngang.
-                val readMax = chatReadMax(type.body.fontSize)
+                val readMax = chatReadMax(textSize)
                 // Dp trừ Dp không cần density; `coerceAtLeast` một lần là đủ.
                 val readPad = ((maxWidth - readMax).coerceAtLeast(0.dp)) / 2
                 LazyColumn(
@@ -461,14 +473,16 @@ private fun BlockedOptionRow(
     }
 }
 
-/** Viền đứt 1dp bo 4dp (lựa chọn "gõ tiếp") — Compose không có border kiểu dashed sẵn. */
-internal fun Modifier.dashedBorder(color: Color): Modifier = drawBehind {
-    val stroke = 1.dp.toPx()
-    drawRoundRect(
-        color = color,
-        cornerRadius = CornerRadius(4.dp.toPx()),
-        style = Stroke(width = stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))),
+/** Viền đứt 1dp bo 4dp (lựa chọn "gõ tiếp") — cache Stroke/PathEffect bằng drawWithCache. */
+internal fun Modifier.dashedBorder(color: Color): Modifier = drawWithCache {
+    val stroke = Stroke(
+        width = 1.dp.toPx(),
+        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())),
     )
+    val radius = CornerRadius(4.dp.toPx())
+    onDrawBehind {
+        drawRoundRect(color = color, cornerRadius = radius, style = stroke)
+    }
 }
 
 @Composable
@@ -635,11 +649,15 @@ internal fun ParasFold(key: String, paras: List<String>, textSize: TextUnit, ton
     // lượt dài thì nội dung phải hiện, không bắt người dùng đi tìm.
     val autoOpen = paras.size >= AUTO_OPEN_PARAS
     var open by remember(key) { mutableStateOf(autoOpen) }
+    var userToggled by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(key, autoOpen) {
+        if (autoOpen && !userToggled) open = true
+    }
     ChuText(
         text = if (open) "▴ ${paras.size} earlier" else "· ${paras.size} earlier ▾",
         style = type.labelSmall,
         color = if (autoOpen) colors.textSecondary else colors.textMuted,
-        modifier = Modifier.noRippleClickable { open = !open }.padding(vertical = 2.dp),
+        modifier = Modifier.noRippleClickable { userToggled = true; open = !open }.padding(vertical = 2.dp),
     )
     if (open) paras.forEach { MiniMarkdownText(stripStepMarker(it), fontSize = textSize, tone = tone) }
 }
@@ -738,37 +756,36 @@ private fun TimeStamp(ts: String, color: androidx.compose.ui.graphics.Color? = n
 
 private const val CHAT_OLDER_LABEL = "15"
 
+private val CLOCK_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+private val DAY_MONTH_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("d/M", Locale.US)
+
 /** "2026-09-16T05:04:31.123Z" → "12:04" theo giờ máy; chuỗi lạ thì rỗng. */
 internal fun chatClock(ts: String): String {
-    if (ts.length < 19) return ""
-    return try {
-        val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
-        val date = parser.parse(ts.substring(0, 19)) ?: return ""
-        SimpleDateFormat("HH:mm", Locale.US).format(date)
-    } catch (e: Exception) {
-        ""
-    }
+    val millis = chatTsMillis(ts) ?: return ""
+    return runCatching {
+        Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(CLOCK_FMT)
+    }.getOrDefault("")
 }
 
 /**
- * Giờ ngắn cho hàng HỘI THOẠI (UI G1): "vừa xong" · "12′" · "20:59" (hôm nay) · "3d" ·
+ * Giờ ngắn cho hàng HỘI THOẠI (UI G1): "just now" · "12′" · "20:59" (hôm nay) · "3d" ·
  * "16/9". Cùng nguồn ISO UTC với chatClock; chuỗi lạ thì rỗng (không đoán).
  */
 internal fun chatWhen(ts: String, now: Long = System.currentTimeMillis()): String {
-    if (ts.length < 19) return ""
-    return try {
-        val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
-        val date = parser.parse(ts.substring(0, 19)) ?: return ""
-        val age = now - date.time
-        when {
-            age < 60_000L -> "just now"
-            age < 3_600_000L -> "${age / 60_000L}′"
-            age < 86_400_000L -> SimpleDateFormat("HH:mm", Locale.US).format(date)
-            age < 7 * 86_400_000L -> "${age / 86_400_000L}d"
-            else -> SimpleDateFormat("d/M", Locale.US).format(date)
-        }
-    } catch (e: Exception) {
-        ""
+    val rawMillis = chatTsMillis(ts) ?: return ""
+    // Làm tròn xuống giây (khớp hành vi parser cũ) để tuổi không bị hụt 1 phút vì ms lẻ.
+    val millis = (rawMillis / 1_000L) * 1_000L
+    val age = now - millis
+    return when {
+        age < 60_000L -> "just now"
+        age < 3_600_000L -> "${age / 60_000L}′"
+        age < 86_400_000L -> runCatching {
+            Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(CLOCK_FMT)
+        }.getOrDefault("")
+        age < 7 * 86_400_000L -> "${age / 86_400_000L}d"
+        else -> runCatching {
+            Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(DAY_MONTH_FMT)
+        }.getOrDefault("")
     }
 }
 

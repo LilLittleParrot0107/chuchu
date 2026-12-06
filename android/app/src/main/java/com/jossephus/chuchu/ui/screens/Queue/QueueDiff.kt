@@ -8,16 +8,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -117,14 +117,15 @@ internal data class PatchRow(val kind: Char, val old: Int?, val new: Int?, val t
  * Patch unified → các dòng có số dòng (học Paseo diff-document: gutter số dòng). Bỏ header git
  * (diff/index/---/+++); dòng hunk `@@ -a,b +c,d @@ ctx` giữ làm vạch ngăn, kind '@'.
  */
+private val HUNK_RE = Regex("""^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$""")
+
 internal fun parsePatch(patch: String): List<PatchRow> {
     val out = ArrayList<PatchRow>()
     var o = 0
     var n = 0
     var inHunk = false
-    val hunk = Regex("""^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$""")
-    for (line in patch.lineSequence()) {
-        val h = hunk.find(line)
+    for (line in patch.trimEnd('\n').lineSequence()) {
+        val h = HUNK_RE.find(line)
         when {
             h != null -> {
                 o = h.groupValues[1].toInt(); n = h.groupValues[2].toInt(); inHunk = true
@@ -138,7 +139,6 @@ internal fun parsePatch(patch: String): List<PatchRow> {
             else -> out += PatchRow(' ', o++, n++, line.removePrefix(" "))
         }
     }
-    while (out.isNotEmpty() && out.last().kind == ' ' && out.last().text.isEmpty() && out.last().old == null) out.removeAt(out.lastIndex)
     return out
 }
 
@@ -195,6 +195,8 @@ internal fun DiffSheet(
     open: DiffFile?,
     fileDiff: FileDiff?,
     loadingFile: Boolean,
+    fileError: Boolean = false,
+    onRetryFile: () -> Unit = {},
     onOpenFile: (DiffFile?) -> Unit,
     onDismiss: () -> Unit,
     comments: List<ReviewComment> = emptyList(),
@@ -206,6 +208,7 @@ internal fun DiffSheet(
         // Back khi đang xem một file = về danh sách, không đóng cả sheet.
         androidx.activity.compose.BackHandler(enabled = open != null) { onOpenFile(null) }
         DiffSheetBody(diff, open, fileDiff, loadingFile, onOpenFile, onDismiss,
+            fileError = fileError, onRetryFile = onRetryFile,
             comments = comments, onAddComment = onAddComment, onRemoveComment = onRemoveComment, onSendReview = onSendReview)
     }
 }
@@ -220,6 +223,8 @@ internal fun DiffSheetBody(
     onOpenFile: (DiffFile?) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    fileError: Boolean = false,
+    onRetryFile: () -> Unit = {},
     comments: List<ReviewComment> = emptyList(),
     onAddComment: (ReviewComment) -> Unit = {},
     onRemoveComment: (ReviewComment) -> Unit = {},
@@ -229,9 +234,11 @@ internal fun DiffSheetBody(
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
+    val commentsByFile = remember(comments) { comments.groupBy { it.path } }
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .imePadding()
             .heightIn(max = 640.dp)
             .background(colors.surface)
             .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -270,14 +277,28 @@ internal fun DiffSheetBody(
             }
         }
         if (open == null) {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                diff.files.forEach { f -> DiffFileRow(f, comments.count { it.path == f.path }, onClick = { onOpenFile(f) }) }
+            LazyColumn(Modifier.fillMaxWidth()) {
+                items(diff.files, key = { it.path }) { f ->
+                    DiffFileRow(f, commentsByFile[f.path]?.size ?: 0, onClick = { onOpenFile(f) })
+                }
                 if (diff.count > diff.files.size) {
-                    ChuText("+${diff.count - diff.files.size} more", style = type.labelSmall, color = colors.textMuted)
+                    item(key = "more") {
+                        ChuText("+${diff.count - diff.files.size} more", style = type.labelSmall, color = colors.textMuted)
+                    }
                 }
             }
         } else {
-            PatchView(open, fileDiff, loadingFile, comments.filter { it.path == open.path }, onAddComment, onRemoveComment, initialPick)
+            PatchView(
+                open,
+                fileDiff,
+                loadingFile,
+                fileError,
+                onRetryFile,
+                commentsByFile[open.path].orEmpty(),
+                onAddComment,
+                onRemoveComment,
+                initialPick,
+            )
         }
     }
 }
@@ -344,6 +365,8 @@ private fun PatchView(
     open: DiffFile,
     fileDiff: FileDiff?,
     loading: Boolean,
+    fileError: Boolean,
+    onRetry: () -> Unit,
     comments: List<ReviewComment>,
     onAddComment: (ReviewComment) -> Unit,
     onRemoveComment: (ReviewComment) -> Unit,
@@ -355,18 +378,25 @@ private fun PatchView(
     var pick by remember(open.path) { mutableStateOf(initialPick) }
     var draft by remember(open.path) { mutableStateOf("") }
     when {
+        fileError && !loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+            ChuText("Could not load file diff", style = type.labelSmall, color = colors.error)
+            Spacer(Modifier.width(8.dp))
+            KohiCompactAction(label = "RETRY", onClick = onRetry)
+        }
         loading || fileDiff == null || fileDiff.path != open.path ->
             ChuText("loading…", style = type.labelSmall, color = colors.textMuted)
-        fileDiff.binary || fileDiff.patch.isBlank() ->
+        fileDiff.binary ->
             ChuText("binary file", style = type.labelSmall, color = colors.textMuted)
+        fileDiff.patch.isBlank() ->
+            ChuText("no text diff", style = type.labelSmall, color = colors.textMuted)
         else -> {
             val mono = type.labelSmall.copy(fontFamily = FontFamily.Monospace)
             val rows = remember(fileDiff.patch) { parsePatch(fileDiff.patch) }
             val width = remember(rows) { (rows.maxOfOrNull { maxOf(it.old ?: 0, it.new ?: 0) } ?: 0).toString().length }
-            // LazyColumn: patch 200KB là hàng nghìn dòng — dựng hết một lượt là giật. Dòng dài
-            // xuống dòng (điện thoại 360dp, kéo ngang từng dòng khó đọc hơn).
+            val commentMap = remember(comments) { comments.groupBy { Triple(it.line, it.side, it.code) } }
+            // LazyColumn: patch 200KB là hàng nghìn dòng — dựng hết một lượt là giật.
             LazyColumn(Modifier.fillMaxWidth()) {
-                items(rows.size) { i ->
+                items(rows.size, key = { i -> i }) { i ->
                     val r = rows[i]
                     if (r.kind == '@') {
                         ChuText(
@@ -388,7 +418,7 @@ private fun PatchView(
                             else -> colors.surface
                         }
                         val lineNo = if (r.kind == '-') r.old else r.new
-                        val here = comments.filter { it.line == lineNo && it.side == r.kind && it.code == r.text }
+                        val here = commentMap[Triple(lineNo, r.kind, r.text)].orEmpty()
                         // Chạm dòng = mở ô nhận xét ngay dưới nó (chạm lại = đóng).
                         Row(
                             Modifier

@@ -74,6 +74,9 @@ class AgentBubbleActivity : FragmentActivity() {
 
     private companion object {
         const val TAG = "KohiBubble"
+        const val STATE_PANE = "kohi_bubble_pane"
+        const val STATE_UNLOCKED = "kohi_bubble_unlocked"
+        const val STATE_UNLOCK_ASKED = "kohi_bubble_unlock_asked"
     }
 
     private var pane: String? = null
@@ -129,13 +132,15 @@ class AgentBubbleActivity : FragmentActivity() {
             }
         }
 
-        val resolvedPane = intent?.getStringExtra(AgentNotifier.EXTRA_PANE)?.trim()?.ifEmpty { null }
+        val resolvedPane = savedInstanceState?.getString(STATE_PANE)?.trim()?.ifEmpty { null }
+            ?: intent?.getStringExtra(AgentNotifier.EXTRA_PANE)?.trim()?.ifEmpty { null }
         pane = resolvedPane
         // Đăng ký TRƯỚC khi dựng UI: từ giây phút này notification là neo, mọi
         // nhịp poll (Blocked→Working sau khi user trả lời…) phải giữ nó lại.
-        resolvedPane?.let { BubblePresence.opened(it) }
-        Log.d(TAG, "onCreate pane=$resolvedPane")
-        // taskId/isTaskRoot: SystemUI quyết định task; log để phân biệt lỗi ROM.
+        if (savedInstanceState == null) {
+            resolvedPane?.let { BubblePresence.opened(it) }
+        }
+        Log.d(TAG, "onCreate pane=$resolvedPane restored=${savedInstanceState != null}")
         BubbleDiag.report(
             this,
             "bubble-create",
@@ -144,14 +149,21 @@ class AgentBubbleActivity : FragmentActivity() {
         )
 
         val appLock = SettingsRepository.getInstance(this).appLockEnabled.value
-        unlocked = !appLock
+        unlocked = if (savedInstanceState != null) {
+            savedInstanceState.getBoolean(STATE_UNLOCKED, !appLock) || !appLock
+        } else {
+            !appLock
+        }
+        unlockAsked = savedInstanceState?.getBoolean(STATE_UNLOCK_ASKED, false) ?: false
 
-        // 19/10: LUÔN dựng UI trước, kể cả khi đang khoá. Bản cũ xin xác thực ngay
-        // trong onCreate rồi finish() khi thất bại — cửa sổ bubble mở ra rồi tắt
-        // trong cùng một nhịp, user chỉ thấy "bấm vào không ra gì".
-        showBubble()
-        // Prompt xác thực KHÔNG gọi ở đây: BiometricPrompt chỉ hiện khi activity đã
-        // resumed, gọi trong onCreate là có máy không bao giờ thấy prompt. [onResume] lo.
+        showBubble(isRestore = savedInstanceState != null)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_PANE, pane)
+        outState.putBoolean(STATE_UNLOCKED, unlocked)
+        outState.putBoolean(STATE_UNLOCK_ASKED, unlockAsked)
     }
 
     override fun onResume() {
@@ -197,12 +209,24 @@ class AgentBubbleActivity : FragmentActivity() {
         val next = intent.getStringExtra(AgentNotifier.EXTRA_PANE)?.trim()?.ifEmpty { null } ?: return
         val previous = pane
         if (next == previous) return
+        val wasTest = previous == AgentNotifier.TEST_PANE
+        switchPresencePane(next)
+        if (wasTest || next == AgentNotifier.TEST_PANE) {
+            showBubble(isRestore = false)
+        } else {
+            queueVm?.openChat(next)
+        }
+    }
+
+    /** Cập nhật pane + BubblePresence khi đổi phiên từ onNewIntent hoặc rail trong BubbleShell. */
+    private fun switchPresencePane(next: String) {
+        val previous = pane
+        if (next == previous) return
         pane = next
         BubblePresence.opened(next)
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             BubblePresence.shown(next)
         }
-        queueVm?.openChat(next)
         if (previous != null && !isChangingConfigurations) {
             BubblePresence.closed(previous)
             AgentNotifier.onBubbleClosed(applicationContext, previous)
@@ -249,9 +273,7 @@ class AgentBubbleActivity : FragmentActivity() {
         }
     }
 
-    private fun showBubble() {
-        // Pane giả của nút "test bubble": mở hội thoại "kohi:test" không có thật thì
-        // chỉ ra một cửa sổ trống — bấm vào tưởng app hỏng. Vẽ thẳng màn giải thích.
+    private fun showBubble(isRestore: Boolean = false) {
         if (pane == AgentNotifier.TEST_PANE) {
             setContent { BubbleTestScreen(onClose = { finish() }) }
             return
@@ -259,7 +281,9 @@ class AgentBubbleActivity : FragmentActivity() {
         val vm = ViewModelProvider(this, QueueViewModel.factory(application))
             .get(QueueViewModel::class.java)
         queueVm = vm
-        pane?.let(vm::openChat)
+        if (!isRestore || vm.chat.value.pane == null) {
+            pane?.let(vm::openChat)
+        }
         setContent {
             BubbleRoot(
                 queueVm = vm,
@@ -278,6 +302,7 @@ class AgentBubbleActivity : FragmentActivity() {
                     openFullApp(pane)
                     finish()
                 },
+                onPaneChanged = ::switchPresencePane,
             )
         }
     }
@@ -302,6 +327,7 @@ private fun BubbleRoot(
     onRetryUnlock: () -> Unit,
     onOpenApp: () -> Unit,
     onExpand: () -> Unit,
+    onPaneChanged: (String) -> Unit,
 ) {
     val context = LocalContext.current
     // A bubble that never draws a first frame looks identical to an empty
@@ -331,13 +357,18 @@ private fun BubbleRoot(
                 },
         ) {
             if (unlocked) {
-                // Bubble là một "màn hình" độc lập: app-active/queue-visible do CHÍNH
-                // activity này quyết định (MainActivity có thể đang dừng ở dưới).
+                // Gom setAppActive + setQueueVisible vào ĐÚNG MỘT LifecycleResumeEffect để không
+                // bật/huỷ thừa kết nối Ambient mỗi lần resume/pause.
                 LifecycleResumeEffect(queueVm) {
-                    queueVm.setAppActive(true)
-                    onPauseOrDispose { queueVm.setAppActive(false) }
+                    queueVm.setActiveAndVisible(active = true, visible = true)
+                    onPauseOrDispose { queueVm.setActiveAndVisible(active = false, visible = false) }
                 }
-                BubbleShell(queueVm = queueVm, onExpand = onExpand)
+                BubbleShell(
+                    queueVm = queueVm,
+                    onExpand = onExpand,
+                    onPaneChanged = onPaneChanged,
+                    manageQueueVisible = false,
+                )
             } else {
                 BubbleLocked(
                     problem = unlockProblem,

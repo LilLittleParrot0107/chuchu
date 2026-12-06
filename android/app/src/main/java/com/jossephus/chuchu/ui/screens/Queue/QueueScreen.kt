@@ -42,12 +42,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
@@ -66,7 +68,6 @@ import com.jossephus.chuchu.ui.components.KohiCompactAction
 import com.jossephus.chuchu.ui.components.KohiFeedbackBand
 import com.jossephus.chuchu.ui.components.KohiNoticeBand
 import com.jossephus.chuchu.ui.components.ChuText
-import com.jossephus.chuchu.ui.components.rememberTicking
 import com.jossephus.chuchu.ui.screens.Files.MachineUiState
 import com.jossephus.chuchu.ui.theme.AgentKind
 import com.jossephus.chuchu.ui.theme.CHU_HAIRLINE_ALPHA
@@ -142,20 +143,28 @@ fun QueueScreen(
     var diffFile by remember { mutableStateOf<DiffFile?>(null) }
     var fileDiff by remember { mutableStateOf<FileDiff?>(null) }
     var loadingFileDiff by remember { mutableStateOf(false) }
-    LaunchedEffect(diffFile) {
+    var fileDiffError by remember { mutableStateOf(false) }
+    var fileDiffRetrySeq by remember { mutableIntStateOf(0) }
+    LaunchedEffect(diffFile, fileDiffRetrySeq) {
         val f = diffFile ?: return@LaunchedEffect
         loadingFileDiff = true
-        fileDiff = onLoadFileDiff(f.path)
-        loadingFileDiff = false
+        fileDiffError = false
+        try {
+            val loaded = onLoadFileDiff(f.path)
+            fileDiff = loaded
+            fileDiffError = loaded == null
+        } finally {
+            loadingFileDiff = false
+        }
     }
-    LaunchedEffect(chat.pane) { diffOpen = false; diffFile = null; fileDiff = null }
-    // Anh đang xem phiên này (app đầy đủ — bubble có BubblePresence riêng): push của pane này
-    // không kêu (AgentWatch.onPush), và noti cũ của nó trong khay là thừa → dọn.
-    DisposableEffect(chat.pane) {
+    LaunchedEffect(chat.pane) { diffOpen = false; diffFile = null; fileDiff = null; fileDiffError = false }
+    // Anh đang xem phiên này (app đầy đủ — bubble có BubblePresence riêng): dùng LifecycleStartEffect
+    // để khi bấm Home/khoá màn hình thì hidden(pane) ngay, không làm im thông báo push vĩnh viễn.
+    LifecycleStartEffect(chat.pane) {
         val pane = chat.pane
         com.jossephus.chuchu.service.agents.ChatPresence.shown(pane)
         if (pane != null) com.jossephus.chuchu.service.agents.AgentNotifier.cancel(context, pane)
-        onDispose { com.jossephus.chuchu.service.agents.ChatPresence.hidden(pane) }
+        onStopOrDispose { com.jossephus.chuchu.service.agents.ChatPresence.hidden(pane) }
     }
     // Nhận xét trên diff (7/11): giữ qua lúc đóng/mở sheet, mất khi đổi phiên.
     var reviewComments by remember(chat.pane) { mutableStateOf(listOf<ReviewComment>()) }
@@ -165,15 +174,21 @@ fun QueueScreen(
             open = diffFile,
             fileDiff = fileDiff,
             loadingFile = loadingFileDiff,
+            fileError = fileDiffError,
+            onRetryFile = { fileDiffRetrySeq++ },
             onOpenFile = { diffFile = it },
-            onDismiss = { diffOpen = false; diffFile = null; fileDiff = null },
+            onDismiss = { diffOpen = false; diffFile = null; fileDiff = null; fileDiffError = false },
             comments = reviewComments,
             onAddComment = { reviewComments = reviewComments + it },
             onRemoveComment = { c -> reviewComments = reviewComments - c },
             onSendReview = {
-                onSendChat(buildReviewMessage(reviewComments))
-                reviewComments = emptyList()
-                diffOpen = false; diffFile = null; fileDiff = null
+                if (chat.sending) {
+                    onShowFeedback("Still sending previous message — wait a moment", QueueFeedbackTone.Warning)
+                } else {
+                    onSendChat(buildReviewMessage(reviewComments))
+                    reviewComments = emptyList()
+                    diffOpen = false; diffFile = null; fileDiff = null; fileDiffError = false
+                }
             },
         )
     }
@@ -244,12 +259,14 @@ fun QueueScreen(
     // chat (pane → null) KHÔNG xoá draft.
     var lastChatPane by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(chat.pane) {
-        val next = chat.pane
-        if (lastChatPane != null && next != null && lastChatPane != next) {
+        val next = chat.pane ?: return@LaunchedEffect
+        if (lastChatPane != null && lastChatPane != next) {
             prompt = ""
         }
         lastChatPane = next
     }
+    val onUploadNow by rememberUpdatedState(onUploadToInbox)
+    val onShowFeedbackNow by rememberUpdatedState(onShowFeedback)
     // ⊕ trong chat: chọn file → tải lên ~/inbox qua dufs → dán đường dẫn vào ô gõ (user 16/9).
     val attachLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -262,16 +279,15 @@ fun QueueScreen(
             }
         }
         val safeName = name.replace(Regex("[/\\\\\u0000]"), "_")
-        // Pane tại lúc chọn file: upload xong sau khi user đổi phiên thì không
-        // được dán path của phiên A vào ô soạn của phiên B.
-        val targetPane = chat.pane
+        // Đọc qua chatNow (rememberUpdatedState) để so đúng pane HIỆN TẠI sau khi suspend upload.
+        val targetPane = chatNow.pane
         chatScope.launch {
-            val path = onUploadToInbox(safeName, size) { context.contentResolver.openInputStream(uri) }
+            val path = onUploadNow(safeName, size) { context.contentResolver.openInputStream(uri) }
             if (path == null) return@launch
-            if (chat.pane == targetPane) {
+            if (chatNow.pane == targetPane) {
                 prompt = if (prompt.isBlank()) path else prompt.trimEnd() + " " + path
             } else {
-                onShowFeedback("Uploaded for another session — path not inserted", QueueFeedbackTone.Warning)
+                onShowFeedbackNow("Uploaded for another session — path not inserted", QueueFeedbackTone.Warning)
             }
         }
     }
@@ -312,8 +328,8 @@ fun QueueScreen(
     // shrink di -> roster nhun len xuong moi lan send/copy (giat). Gio no dap
     // len vung band AGENTS ngay duoi command band, chi fade vao/ra — layout
     // khong bao gio doi chieu cao. Do cao command band duoc do de neo dung.
-    var commandBandHeightPx by remember { mutableIntStateOf(0) }
     var composerHeightPx by remember { mutableIntStateOf(0) }
+    LaunchedEffect(chatOpen) { if (!chatOpen) composerHeightPx = 0 }
 
     // BoxWithConstraints để biết còn bao nhiêu chỗ SAU KHI bàn phím đã lấy
     // phần của nó (imePadding nằm trên modifier này nên maxHeight đã trừ IME).
@@ -383,25 +399,34 @@ fun QueueScreen(
                 } else {
                     18.sp
                 },
-                modifier = Modifier.onSizeChanged { commandBandHeightPx = it.height },
             ) {
                 if (chatOpen && chatListState.canScrollForward) {
                     // 4B (duyệt preview 16/10): ↓ "nhảy xuống tin mới nhất" chỉ hiện
-                    // khi ĐÃ cuộn lên — đang ở đáy thì nút là affordance chết.
+                    // khi ĐÃ cuộn lên — dùng scrollToBottom để xuống tận đáy tin cuối.
+                    val headerCount = 1 + if (chat.error != null) 1 else 0
+                    val bottomIdx = headerCount - 1 + chatMessages.size + chatPending.size + (if (chat.blocked != null) 1 else 0)
                     KohiCompactAction(label = "↓", onClick = {
-                        chatScope.launch { if (chatMessages.isNotEmpty()) chatListState.scrollToItem(chatMessages.size) }
+                        chatScope.launch { if (bottomIdx >= 0) chatListState.scrollToBottom(bottomIdx) }
                     })
                 }
                 if (!chatOpen) KohiCompactAction(label = "SYNC", onClick = onRefresh)
                 if (!chatOpen) KohiCompactAction(label = "CFG", onClick = { configOpen = true })
             }
 
-            // Chat là surface duy nhất có composer.
+            // Hoist bằng movableContentOf để đổi bố cục wide-rail ↔ narrow (fold/unfold hoặc
+            // agents.size chuyển 1 ↔ 2) KHÔNG phá hủy IME focus, cuộn chat hay media viewer.
+            val movableBottomBar = remember {
+                movableContentOf<@Composable () -> Unit> { content -> content() }
+            }
             val queueBottomBar: @Composable () -> Unit = {
-                Column(Modifier.navigationBarsPadding()) {
+                movableBottomBar {
+                Column(
+                    Modifier
+                        .navigationBarsPadding()
+                        .onSizeChanged { composerHeightPx = it.height },
+                ) {
                 MachineStrip(machine, preview = true, cells = stripCells)
                 QueueComposer(
-                    modifier = Modifier.onSizeChanged { composerHeightPx = it.height },
                     value = prompt,
                     onValueChange = { prompt = it },
                     agent = chatAgent,
@@ -438,69 +463,10 @@ fun QueueScreen(
                     },
                 )
                 }
+                }
             }
-            if (chatOpen) {
-                // ── MÀN CHAT: roster + việc + dải máy nhường chỗ, chat ăn hết (user chốt 16/9 "mở hoàn toàn") ──
-                // Dải chuyển agent NGAY TRONG CHAT (28/9): đang đọc một phiên vẫn nhảy sang
-                // phiên khác không cần back. Cùng đường với chạm hàng HỘI THOẠI: nhớ pane làm
-                // đích khi back ra + mở chat mới (ViewModel reset + poll lại).
-                val onSwitchAgent: (String) -> Unit = { p -> selectedPane = p; onOpenChat(p) }
-                // 2B (duyệt preview 16/10): rail chỉ khi có ≥2 phiên — 1 phiên thì cột
-                // 172dp (mở) / hàng tab (gập) chỉ lặp lại thông tin đã có ở band + meta.
-                val railVisible = agents.size > 1
-                if (wide && railVisible) {
-                    // RỘNG + ≥2 phiên: rail dọc TRÁI chạy THẲNG XUỐNG ĐÁY (vạch hairline
-                    // mép phải), cột phải chứa chat + dải máy + ô gõ — machine/composer
-                    // KHÔNG cắt ngang rail nữa (2B duyệt preview 16/10). 172 → 148dp.
-                    Row(Modifier.fillMaxWidth().weight(1f)) {
-                        Column(Modifier.width(176.dp).fillMaxHeight()) {
-                            QueueAgentRail(
-                                agents = agents,
-                                currentPane = chat.pane,
-                                chatSeen = chatSeen,
-                                onSwitch = onSwitchAgent,
-                                orientation = AgentRailOrientation.Vertical,
-                                modifier = Modifier.fillMaxWidth().weight(1f),
-                            )
-                            RailWorkspace(chatDiff, onOpenDiff = { diffOpen = true })
-                        }
-                        // Vạch phân cách rail|chat là BOX 1dp THẬT nằm NGOÀI rail:
-                        // bản trước vẽ bằng drawBehind trên container rail → bị NỀN
-                        // hàng (background đặc) đè mất, chỉ ló 2 khe 8dp trên/dưới =
-                        // "đường phân cách đứt đoạn" + dải trông méo (user bắt 17/10).
-                        Box(
-                            Modifier
-                                .width(1.dp)
-                                .fillMaxHeight()
-                                .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
-                        )
-                        Column(Modifier.weight(1f).fillMaxHeight()) {
-                            ChatThreadView(
-                                chat = chat,
-                                chatAgent = chatAgent,
-                                chatMessages = chatMessages,
-                                chatFontSizeSp = chatFontSizeSp,
-                                chatListState = chatListState,
-                                onLoadOlder = onLoadOlderChat,
-                                onAnswerBlocked = onAnswerBlocked,
-                                onSubmitBlocked = onSubmitBlocked,
-                                onRetry = onRefreshChat,
-                                pending = chatPending,
-                                onRetryPending = onRetryPending,
-                                onDismissPending = onDismissPending,
-                                // Màn trong đã có khối thay đổi ở chân rail — pill trên dải thư mục là lặp.
-                                diff = null,
-                                onOpenDiff = { diffOpen = true },
-                                composerFocus = composerFocus,
-                                keyboard = keyboard,
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                            )
-                            queueBottomBar()
-                        }
-                    }
-                } else {
-                    // HẸP (hoặc RỘNG nhưng chỉ 1 phiên): chat ăn hết; dải tab ngang
-                    // NGAY TRÊN dải machine chỉ khi ≥2 phiên.
+            val movableThread = remember {
+                movableContentOf<WorkspaceDiff?, Modifier> { diffForHeader, threadMod ->
                     ChatThreadView(
                         chat = chat,
                         chatAgent = chatAgent,
@@ -514,12 +480,43 @@ fun QueueScreen(
                         pending = chatPending,
                         onRetryPending = onRetryPending,
                         onDismissPending = onDismissPending,
-                        diff = chatDiff,
+                        diff = diffForHeader,
                         onOpenDiff = { diffOpen = true },
                         composerFocus = composerFocus,
                         keyboard = keyboard,
-                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        modifier = threadMod,
                     )
+                }
+            }
+            if (chatOpen) {
+                val onSwitchAgent: (String) -> Unit = { p -> selectedPane = p; onOpenChat(p) }
+                val railVisible = agents.size > 1
+                if (wide && railVisible) {
+                    Row(Modifier.fillMaxWidth().weight(1f)) {
+                        Column(Modifier.width(176.dp).fillMaxHeight()) {
+                            QueueAgentRail(
+                                agents = agents,
+                                currentPane = chat.pane,
+                                chatSeen = chatSeen,
+                                onSwitch = onSwitchAgent,
+                                orientation = AgentRailOrientation.Vertical,
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                            )
+                            RailWorkspace(chatDiff, onOpenDiff = { diffOpen = true })
+                        }
+                        Box(
+                            Modifier
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
+                        )
+                        Column(Modifier.weight(1f).fillMaxHeight()) {
+                            movableThread(null, Modifier.weight(1f).fillMaxWidth())
+                            queueBottomBar()
+                        }
+                    }
+                } else {
+                    movableThread(chatDiff, Modifier.fillMaxWidth().weight(1f))
                     if (railVisible) {
                         QueueAgentRail(
                             agents = agents,
@@ -637,6 +634,7 @@ fun QueueScreen(
             ),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
                 .offset { IntOffset(0, -composerHeightPx) },
         ) {
             ui.feedback?.let { feedback ->
@@ -692,9 +690,6 @@ internal fun ChatThreadView(
     keyboard: SoftwareKeyboardController?,
     modifier: Modifier = Modifier,
 ) {
-    val colors = ChuColors.current
-    // Tuổi chat phải nhích theo đồng hồ, không đóng băng ở lúc compose.
-    val now by rememberTicking(30_000L)
     Column(modifier = modifier) {
         ChatMetaRow(chat, diff, onOpenDiff)
         QueueChatView(
@@ -741,7 +736,7 @@ private fun ChatMetaRow(chat: ChatUiState, diff: WorkspaceDiff? = null, onOpenDi
     val cwd = chat.cwd.trim()
     if (cwd.isBlank()) return
     val home = chat.home.trimEnd('/')
-    val shortCwd = if (home.isNotBlank() && cwd.startsWith(home)) {
+    val shortCwd = if (home.isNotBlank() && (cwd == home || cwd.startsWith("$home/"))) {
         "~" + cwd.removePrefix(home)
     } else {
         cwd

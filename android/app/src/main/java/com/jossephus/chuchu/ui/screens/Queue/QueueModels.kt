@@ -162,17 +162,17 @@ data class QueueState(
         )
 
         private fun parseAgent(o: JSONObject) = QueueAgent(
-            pane = o.optString("pane"),
-            name = o.optString("name").ifEmpty { o.optString("pane") },
-            glyph = o.optString("glyph").ifEmpty { "•" },
-            tone = QueueTone.from(o.optString("tone")),
-            label = o.optString("label"),
-            word = o.optString("word"),
+            pane = o.optStringSafe("pane"),
+            name = o.optStringSafe("name").ifEmpty { o.optStringSafe("pane") },
+            glyph = o.optStringSafe("glyph").ifEmpty { "•" },
+            tone = QueueTone.from(o.optStringSafe("tone")),
+            label = o.optStringSafe("label"),
+            word = o.optStringSafe("word"),
             chatRev = o.optStringOrNull("chat_rev"),
             agent = o.optStringOrNull("agent"),
-            preview = o.optString("preview"),
-            previewTs = o.optString("preview_ts"),
-            cwd = o.optString("cwd"),
+            preview = o.optStringSafe("preview"),
+            previewTs = o.optStringSafe("preview_ts"),
+            cwd = o.optStringSafe("cwd"),
         )
 
         /** A malformed row must not hide the rest of a valid state. */
@@ -273,35 +273,35 @@ data class ChatPage(
             var sub = 0
             if (arr != null) for (i in 0 until arr.length()) {
                 val m = arr.optJSONObject(i) ?: continue
-                val role = m.optString("role")
+                val role = m.optStringSafe("role")
                 if (role !in CHAT_ROLES) continue
                 val off = m.optLong("off", -1L)
                 sub = if (off == lastOff) sub + 1 else 0
                 lastOff = off
                 out += ChatMessage(
                     role = role,
-                    uuid = m.optString("uuid"),
-                    ts = m.optString("ts"),
-                    text = m.optString("text"),
-                    toolName = m.optString("name"),
-                    desc = m.optString("desc"),
-                    toolId = m.optString("id"),
+                    uuid = m.optStringSafe("uuid"),
+                    ts = m.optStringSafe("ts"),
+                    text = m.optStringSafe("text"),
+                    toolName = m.optStringSafe("name"),
+                    desc = m.optStringSafe("desc"),
+                    toolId = m.optStringSafe("id"),
                     res = if (m.has("res") && !m.isNull("res")) m.optString("res") else null,
                     resLen = m.optInt("resLen", 0),
                     err = m.optBoolean("err", false),
                     offset = off,
                     sub = sub,
-                    summary = m.optString("summary"),
+                    summary = m.optStringSafe("summary"),
                 )
             }
             return ChatPage(
-                pane = o.optString("pane"),
-                name = o.optString("name"),
-                cwd = o.optString("cwd"),
-                home = o.optString("home"),
-                file = o.optString("file"),
+                pane = o.optStringSafe("pane"),
+                name = o.optStringSafe("name"),
+                cwd = o.optStringSafe("cwd"),
+                home = o.optStringSafe("home"),
+                file = o.optStringSafe("file"),
                 size = o.optLong("size", 0L),
-                rev = o.optString("rev"),
+                rev = o.optStringSafe("rev"),
                 reset = o.optBoolean("reset", false),
                 messages = out,
                 cursor = if (o.has("cursor") && !o.isNull("cursor")) o.optLong("cursor") else null,
@@ -444,17 +444,14 @@ fun collapseAssistantTurns(messages: List<ChatMessage>): List<ChatMessage> {
 }
 
 /** Nhãn ngắn cho tool, giữ đúng các tool phổ biến của Claude/OpenCode/Codex. */
-internal fun toolCategory(name: String): String {
-    val n = name.trim().lowercase()
-    return when {
-        n in setOf("read", "view", "open", "cat") -> "read"
-        n in setOf("edit", "write", "patch", "apply_patch", "multiedit") -> "edit"
-        n in setOf("shell", "bash", "exec", "command", "run", "terminal") -> "shell"
-        n in setOf("grep", "glob", "search", "find", "ls") -> "search"
-        n in setOf("webfetch", "websearch", "fetch", "browser") -> "web"
-        n in setOf("task", "agent", "subagent") -> "agent"
-        else -> n.ifBlank { "tool" }
-    }
+internal fun toolCategory(name: String): String = when (val n = name.trim().lowercase()) {
+    "read", "view", "open", "cat" -> "read"
+    "edit", "write", "patch", "apply_patch", "multiedit" -> "edit"
+    "shell", "bash", "exec", "command", "run", "terminal" -> "shell"
+    "grep", "glob", "search", "find", "ls" -> "search"
+    "webfetch", "websearch", "fetch", "browser" -> "web"
+    "task", "agent", "subagent" -> "agent"
+    else -> n.ifBlank { "tool" }
 }
 
 /** "1 read · 2 edit · 3 shell" theo thứ tự xuất hiện; không đếm think. */
@@ -495,9 +492,10 @@ data class BlockedPrompt(
      */
     val submits: Boolean = true,
 ) {
-    /** Đổi khi prompt đổi — để biết số vừa gửi đã "ăn" (prompt biến mất/đổi) hay chưa. */
+    /** Đổi khi prompt đổi (gồm cả detail/step/review) — tránh 2 lệnh Bash liên tiếp bị giữ khoá. */
     val signature: String
-        get() = "$kind|$title|$question|" + options.joinToString("|") { "${it.n}:${it.label}" }
+        get() = "$kind|$title|$question|$step|$review|${detail.joinToString("\n")}|" +
+            options.joinToString("|") { "${it.n}:${it.label}" }
 
     companion object {
         /** null = pane không có prompt bóc được (hoặc không có lựa chọn nào — không có gì để chạm). */
@@ -510,7 +508,7 @@ data class BlockedPrompt(
                     val n = x.optInt("n", -1)
                     if (n < 1) continue
                     options += BlockedOption(
-                        n, x.optString("label"), x.optString("desc"), x.optBoolean("selected", false),
+                        n, x.optStringSafe("label"), x.optStringSafe("desc"), x.optBoolean("selected", false),
                         checkbox = x.optBoolean("checkbox", false), checked = x.optBoolean("checked", false),
                     )
                 }
@@ -518,18 +516,20 @@ data class BlockedPrompt(
             if (options.isEmpty()) return null
             val detail = ArrayList<String>()
             o.optJSONArray("detail")?.let { arr ->
-                for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let(detail::add)
+                for (i in 0 until arr.length()) {
+                    if (!arr.isNull(i)) arr.optString(i).takeIf { it.isNotBlank() }?.let(detail::add)
+                }
             }
             return BlockedPrompt(
-                kind = o.optString("kind").ifBlank { "generic" },
-                title = o.optString("title"),
-                question = o.optString("question"),
+                kind = o.optStringSafe("kind").ifBlank { "generic" },
+                title = o.optStringSafe("title"),
+                question = o.optStringSafe("question"),
                 detail = detail,
                 options = options,
-                hint = o.optString("hint"),
+                hint = o.optStringSafe("hint"),
                 multi = o.optBoolean("multi", false),
                 tabCount = o.optJSONArray("tabs")?.length() ?: 0,
-                step = o.optString("step"),
+                step = o.optStringSafe("step"),
                 review = o.optBoolean("review", false),
                 submits = o.optBoolean("submits", (o.optJSONArray("tabs")?.length() ?: 0) < 2),
             )
@@ -570,6 +570,10 @@ data class BlockedOption(
  * phiên — app chỉ HIỂN THỊ tên, nên cắt ở lớp hiển thị; màu session vẫn hash từ tên
  * gốc qua [AgentKind.sessionColor] nên không đổi màu khi cắt). 1B duyệt preview 16/10.
  */
+/** Tránh bug Android `JSONObject.optString` trả chuỗi `"null"` khi giá trị JSON là null. */
+private fun JSONObject.optStringSafe(key: String): String =
+    if (isNull(key)) "" else optString(key, "")
+
 internal fun cleanSessionName(name: String): String = when {
     name.startsWith("OC | ") -> name.removePrefix("OC | ")
     name.startsWith("DSH | ") -> name.removePrefix("DSH | ")

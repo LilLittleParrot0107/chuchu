@@ -36,5 +36,6 @@ class ChatMediaTest {
 
     @Test fun `khong co media thi rong`() {
         assertTrue(extractChatMedia("chỉ là chữ https://example.com/page").isEmpty())
+        assertTrue(extractChatMedia("https://example.com/v1.png/details").isEmpty())
     }
 }

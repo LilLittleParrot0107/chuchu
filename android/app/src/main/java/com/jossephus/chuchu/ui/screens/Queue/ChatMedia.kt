@@ -36,28 +36,39 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /** Một link media nhận diện được trong nội dung chat. */
 internal data class ChatMediaLink(val url: String, val video: Boolean)
 
 private val IMAGE_EXT = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "avif")
 private val VIDEO_EXT = setOf("mp4", "webm", "m4v", "mov", "mkv", "m3u8")
+private val MEDIA_URL_RE = Regex("""https?://[^\s<>"'`]+""", RegexOption.IGNORE_CASE)
 private const val MAX_MEDIA_PER_MESSAGE = 6
 private const val MAX_IMAGE_BYTES = 25_000_000
 private const val IMAGE_MAX_DIM = 1600
+private const val IMAGE_CACHE_KB = 24 * 1024
 
 /**
  * Tìm link ảnh/video trong text. Không HEAD request: chỉ nhận link có đuôi rõ
@@ -66,12 +77,12 @@ private const val IMAGE_MAX_DIM = 1600
  */
 internal fun extractChatMedia(text: String): List<ChatMediaLink> {
     val out = LinkedHashMap<String, ChatMediaLink>()
-    val re = Regex("""https?://[^\s<>"'`]+""", RegexOption.IGNORE_CASE)
-    for (m in re.findAll(text)) {
-        var raw = m.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}')
+    for (m in MEDIA_URL_RE.findAll(text)) {
+        val raw = m.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}')
         if (raw.isEmpty()) continue
         val path = runCatching { URL(raw).path }.getOrNull()?.lowercase() ?: continue
-        val ext = path.substringAfterLast('.', "").substringBefore('/')
+        val seg = path.substringAfterLast('/')
+        val ext = if ('.' in seg) seg.substringAfterLast('.') else ""
         val link = when {
             ext in IMAGE_EXT -> ChatMediaLink(raw, video = false)
             ext in VIDEO_EXT -> ChatMediaLink(raw, video = true)
@@ -158,12 +169,12 @@ private fun ChatImageViewer(link: ChatMediaLink, onClose: () -> Unit) {
     val bitmap by produceState<ImageBitmap?>(null, link.url) {
         value = loadChatImage(context, link.url)
     }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    var scale by remember(link.url) { mutableFloatStateOf(1f) }
+    var offset by remember(link.url) { mutableStateOf(Offset.Zero) }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
     )) {
-        Box(Modifier.fillMaxSize().background(Color.Black).clickable(onClick = onClose)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
             val bmp = bitmap
             if (bmp != null) {
                 Image(
@@ -175,8 +186,17 @@ private fun ChatImageViewer(link: ChatMediaLink, onClose: () -> Unit) {
                         .graphicsLayer(scaleX = scale, scaleY = scale,
                             translationX = offset.x, translationY = offset.y)
                         .transformable(rememberTransformableState { zoom, pan, _ ->
-                            scale = (scale * zoom).coerceIn(1f, 5f)
-                            offset += pan
+                            val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                            scale = nextScale
+                            offset = if (nextScale <= 1.01f) {
+                                Offset.Zero
+                            } else {
+                                val limit = (nextScale - 1f) * 600f
+                                Offset(
+                                    (offset.x + pan.x).coerceIn(-limit, limit),
+                                    (offset.y + pan.y).coerceIn(-limit, limit),
+                                )
+                            }
                         }),
                 )
             } else {
@@ -191,21 +211,55 @@ private fun ChatImageViewer(link: ChatMediaLink, onClose: () -> Unit) {
 
 @Composable
 private fun ChatVideoViewer(link: ChatMediaLink, onClose: () -> Unit) {
-    val context = LocalContext.current
-    var view by remember { mutableStateOf<VideoView?>(null) }
-    var failed by remember { mutableStateOf(false) }
+    val uriHandler = LocalUriHandler.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var failed by remember(link.url) { mutableStateOf(false) }
+    val holder = remember(link.url) { object { var view: VideoView? = null; var ctrl: MediaController? = null } }
+    DisposableEffect(lifecycleOwner, link.url) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                holder.ctrl?.hide()
+                holder.view?.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(obs)
+            holder.ctrl?.hide()
+            holder.view?.setMediaController(null)
+            holder.view?.stopPlayback()
+            holder.view = null
+            holder.ctrl = null
+        }
+    }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
     )) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(
                 factory = { ctx ->
+                    val ctrl = MediaController(ctx)
                     VideoView(ctx).apply {
-                        setMediaController(MediaController(ctx).also { it.setAnchorView(this) })
+                        ctrl.setAnchorView(this)
+                        setMediaController(ctrl)
                         setVideoURI(Uri.parse(link.url))
                         setOnPreparedListener { it.isLooping = false; start() }
                         setOnErrorListener { _, _, _ -> failed = true; true }
-                    }.also { view = it }
+                        holder.view = this
+                        holder.ctrl = ctrl
+                    }
+                },
+                update = { v ->
+                    if (v.tag != link.url) {
+                        v.tag = link.url
+                        failed = false
+                        v.setVideoURI(Uri.parse(link.url))
+                    }
+                },
+                onRelease = { v ->
+                    holder.ctrl?.hide()
+                    v.setMediaController(null)
+                    v.stopPlayback()
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -216,23 +270,22 @@ private fun ChatVideoViewer(link: ChatMediaLink, onClose: () -> Unit) {
                     ChuText("OPEN LINK", style = ChuTypography.current.label,
                         color = ChuColors.current.accent,
                         modifier = Modifier.padding(top = 12.dp).clickable {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link.url)))
-                            }
+                            runCatching { uriHandler.openUri(link.url) }
                         })
                 }
             }
             ChuText("✕", style = ChuTypography.current.title, color = Color.White,
                 modifier = Modifier.align(Alignment.TopEnd).padding(20.dp).clickable(onClick = onClose))
         }
-        DisposableEffect(Unit) {
-            onDispose { view?.stopPlayback() }
-        }
     }
 }
 
-// ── ảnh: RAM → đĩa → mạng, decode sample để không nhét ảnh 12MP vào heap ──
-private val chatImageCache = LruCache<String, ImageBitmap>(16)
+// ── ảnh: RAM (tính theo KB, trần 24MB) → cacheDir (ghi atomic) → mạng (dedup + cancel) ──
+private val chatImageCache = object : LruCache<String, ImageBitmap>(IMAGE_CACHE_KB) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int =
+        ((value.width.toLong() * value.height.toLong() * 4L) / 1024L).toInt().coerceAtLeast(1)
+}
+private val inFlightImages = ConcurrentHashMap<String, CompletableDeferred<ImageBitmap?>>()
 
 private fun mediaKey(url: String): String = try {
     MessageDigest.getInstance("SHA-256").digest(url.toByteArray())
@@ -241,28 +294,60 @@ private fun mediaKey(url: String): String = try {
     url.hashCode().toString(16)
 }
 
-private fun mediaFile(context: android.content.Context, url: String) =
-    java.io.File(java.io.File(context.filesDir, "chat_media"), mediaKey(url))
+private fun mediaDir(context: android.content.Context) = java.io.File(context.cacheDir, "chat_media")
+private fun mediaFile(context: android.content.Context, url: String) = java.io.File(mediaDir(context), mediaKey(url))
 
 private suspend fun loadChatImage(context: android.content.Context, url: String): ImageBitmap? =
     withContext(Dispatchers.IO) {
         chatImageCache.get(url)?.let { return@withContext it }
-        val file = mediaFile(context, url)
-        val bytes = if (file.isFile) runCatching { file.readBytes() }.getOrNull()
-        else fetchImageBytes(url)?.also { data ->
-            runCatching { file.parentFile?.mkdirs(); file.writeBytes(data); pruneMedia(context) }
+        val deferred = CompletableDeferred<ImageBitmap?>()
+        val existing = inFlightImages.putIfAbsent(url, deferred)
+        if (existing != null) return@withContext existing.await()
+        try {
+            val file = mediaFile(context, url)
+            val fromDisk = if (file.isFile) {
+                runCatching { file.readBytes() }.getOrNull()?.let { bytes ->
+                    decodeSampled(bytes)?.asImageBitmap() ?: run { file.delete(); null }
+                }
+            } else null
+            val bmp = fromDisk ?: fetchImageBytes(url)?.let { data ->
+                val decoded = decodeSampled(data)?.asImageBitmap()
+                if (decoded != null) {
+                    runCatching {
+                        val dir = file.parentFile
+                        dir?.mkdirs()
+                        val tmp = java.io.File(dir, "${file.name}.${Thread.currentThread().id}.tmp")
+                        tmp.writeBytes(data)
+                        if (!tmp.renameTo(file)) tmp.delete()
+                        pruneMedia(context)
+                    }
+                }
+                decoded
+            }
+            if (bmp != null) chatImageCache.put(url, bmp)
+            deferred.complete(bmp)
+            bmp
+        } catch (e: Throwable) {
+            deferred.complete(null)
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            null
+        } finally {
+            inFlightImages.remove(url, deferred)
         }
-        bytes?.let { decodeSampled(it)?.asImageBitmap() }?.also { chatImageCache.put(url, it) }
     }
 
-private fun fetchImageBytes(url: String): ByteArray? = runCatching {
+private suspend fun fetchImageBytes(url: String): ByteArray? = runCatching {
     val conn = (URL(url).openConnection() as HttpURLConnection).apply {
         connectTimeout = 8_000
         readTimeout = 12_000
         instanceFollowRedirects = true
         setRequestProperty("User-Agent", "kohi-android")
     }
+    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+        runCatching { conn.disconnect() }
+    }
     try {
+        currentCoroutineContext().ensureActive()
         if (conn.responseCode !in 200..299) return null
         if (conn.contentLengthLong > MAX_IMAGE_BYTES) return null
         val out = ByteArrayOutputStream()
@@ -270,6 +355,7 @@ private fun fetchImageBytes(url: String): ByteArray? = runCatching {
             val buf = ByteArray(16 * 1024)
             var total = 0
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val n = input.read(buf)
                 if (n <= 0) break
                 total += n
@@ -279,6 +365,7 @@ private fun fetchImageBytes(url: String): ByteArray? = runCatching {
         }
         out.toByteArray()
     } finally {
+        cancelHandle?.dispose()
         conn.disconnect()
     }
 }.getOrNull()
@@ -295,8 +382,8 @@ private fun decodeSampled(bytes: ByteArray): android.graphics.Bitmap? {
 
 private fun pruneMedia(context: android.content.Context) {
     runCatching {
-        val dir = java.io.File(context.filesDir, "chat_media")
-        val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: return
+        val dir = mediaDir(context)
+        val files = dir.listFiles()?.filter { !it.name.endsWith(".tmp") }?.sortedBy { it.lastModified() } ?: return
         if (files.size <= 60) return
         files.take(files.size - 60).forEach { it.delete() }
     }

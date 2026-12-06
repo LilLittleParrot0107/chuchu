@@ -48,55 +48,80 @@ class QueueClient(
     }
 
     /** Kết quả mở stream SSE: phân biệt "qsrv cũ không có /events" (lùi hẳn về long-poll)
-     *  với "đứt mạng" (vòng ngoài cứ thử lại). */
-    enum class EventsOpen { Ok, Unsupported, Failed }
+     *  với "đứt mạng/lỗi auth" kèm thông báo thật để UI không bị màn hình trắng. */
+    sealed interface EventsOpen {
+        data class Ok(val conn: HttpURLConnection) : EventsOpen
+        data object Unsupported : EventsOpen
+        data class Failed(val message: String, val needsAuth: Boolean = false) : EventsOpen
+    }
 
     /**
-     * Mở `/events` (SSE, 14/10 — user chốt "tải nhẹ hơn"): giữ kết nối, server đẩy
-     * `event: state` mỗi khi rev đổi; lúc rảnh KHÔNG có request nào (long-poll cũ:
-     * 2-3 request/phút). Caller đọc `inputStream` từng dòng rồi disconnect khi cần.
-     * 404 → Unsupported (qsrv cũ). 401 + có token → đánh dấu recover (lần sau bỏ token)
-     * rồi trả Failed để vòng ngoài thử lại.
+     * Mở `/events` (SSE): giữ kết nối, server đẩy `event: state` mỗi khi rev đổi.
+     * 404 → Unsupported (qsrv cũ). 401 + có token → thử lại KHÔNG token trước; CHỈ khi
+     * thử lại thành công (200/404) mới đánh dấu recoveredWithoutToken (tránh xoá oan token).
      */
-    fun openEvents(): Pair<EventsOpen, HttpURLConnection?> {
-        val endpoint = normalizeQueueBaseUrl(baseUrl)
+    fun openEvents(): EventsOpen {
         val configuredToken = token.takeUnless { omitConfiguredToken || it.isBlank() }
+        val first = openEventsOnce(configuredToken)
+        if (first !is EventsOpen.Failed || !first.needsAuth || configuredToken == null) return first
+        val withoutToken = openEventsOnce(null)
+        if (withoutToken is EventsOpen.Ok || withoutToken is EventsOpen.Unsupported) {
+            omitConfiguredToken = true
+            recoveredWithoutToken = true
+        }
+        return withoutToken
+    }
+
+    private fun openEventsOnce(bearerToken: String?): EventsOpen {
+        val endpoint = normalizeQueueBaseUrl(baseUrl)
         val conn = try {
             (URL(endpoint + "/events").openConnection() as HttpURLConnection).apply {
                 connectTimeout = connectTimeoutMs
                 // > heartbeat 15s của qsrv: im quá 90s = đứt, đọc sẽ ném timeout để nối lại.
                 readTimeout = 90_000
-                if (!configuredToken.isNullOrBlank()) {
-                    setRequestProperty("Authorization", "Bearer $configuredToken")
+                if (!bearerToken.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $bearerToken")
                 }
                 setRequestProperty("Accept", "text/event-stream")
             }
         } catch (e: Exception) {
-            return EventsOpen.Failed to null
+            return EventsOpen.Failed("Could not open qsrv stream (${e.javaClass.simpleName})")
         }
         return try {
-            when (conn.responseCode) {
-                HttpURLConnection.HTTP_OK -> EventsOpen.Ok to conn
+            when (val code = conn.responseCode) {
+                HttpURLConnection.HTTP_OK -> EventsOpen.Ok(conn)
                 HttpURLConnection.HTTP_NOT_FOUND -> {
                     runCatching { conn.disconnect() }
-                    EventsOpen.Unsupported to null
+                    EventsOpen.Unsupported
                 }
                 HttpURLConnection.HTTP_UNAUTHORIZED -> {
-                    if (configuredToken != null) {
-                        omitConfiguredToken = true
-                        recoveredWithoutToken = true
-                    }
                     runCatching { conn.disconnect() }
-                    EventsOpen.Failed to null
+                    EventsOpen.Failed("The token is invalid or has changed", needsAuth = true)
+                }
+                HttpURLConnection.HTTP_FORBIDDEN -> {
+                    runCatching { conn.disconnect() }
+                    EventsOpen.Failed("qsrv access denied (403) — open Tailscale and verify the account", needsAuth = true)
                 }
                 else -> {
                     runCatching { conn.disconnect() }
-                    EventsOpen.Failed to null
+                    EventsOpen.Failed("qsrv server error ($code)")
                 }
             }
+        } catch (e: SocketTimeoutException) {
+            runCatching { conn.disconnect() }
+            EventsOpen.Failed("qsrv timed out — check Tailscale")
+        } catch (e: UnknownHostException) {
+            runCatching { conn.disconnect() }
+            EventsOpen.Failed("qsrv host not found — check Tailscale VPN/DNS")
+        } catch (e: SSLException) {
+            runCatching { conn.disconnect() }
+            EventsOpen.Failed("Could not establish HTTPS to qsrv (${e.javaClass.simpleName})")
+        } catch (e: IOException) {
+            runCatching { conn.disconnect() }
+            EventsOpen.Failed(offlineMessage(e))
         } catch (e: Exception) {
             runCatching { conn.disconnect() }
-            EventsOpen.Failed to null
+            EventsOpen.Failed("Could not read qsrv stream (${e.javaClass.simpleName})")
         }
     }
 
@@ -135,7 +160,16 @@ class QueueClient(
      * trang trước để lấy tin cũ hơn; [sinceRev] + [waitSec] = long-poll như /state, server
      * giữ tới khi file đổi rồi trả 200, hết giờ trả 304.
      */
-    fun chat(pane: String, limit: Int = 50, before: Long? = null, sinceRev: String? = null, waitSec: Int = 0, tools: Boolean = false, after: Long? = null): ChatFetch {
+    fun chat(
+        pane: String,
+        limit: Int = 50,
+        before: Long? = null,
+        sinceRev: String? = null,
+        waitSec: Int = 0,
+        tools: Boolean = false,
+        after: Long? = null,
+        onConnection: ((HttpURLConnection?) -> Unit)? = null,
+    ): ChatFetch {
         val wait = if (sinceRev.isNullOrEmpty() || before != null) 0 else waitSec.coerceIn(0, 25)
         // tools=1 mới lấy dòng tool/suy nghĩ; mặc định bỏ (user 16/9) — trang nhẹ hơn nhiều.
         val q = StringBuilder("/chat?pane=").append(URLEncoder.encode(pane, "UTF-8")).append("&limit=").append(limit)
@@ -147,7 +181,7 @@ class QueueClient(
             if (wait > 0) q.append("&wait=").append(wait)
         }
         return try {
-            val (code, body) = request(q.toString(), null, readTimeoutMs + wait * 1000)
+            val (code, body) = request(q.toString(), null, readTimeoutMs + wait * 1000, onConnection)
             when (code) {
                 HttpURLConnection.HTTP_NOT_MODIFIED -> ChatFetch.Unchanged
                 HttpURLConnection.HTTP_OK -> ChatFetch.Fresh(ChatPage.parse(body))
@@ -305,12 +339,16 @@ class QueueClient(
      * mỗi phút dù 304 — radio thức liên tục (pin, 7/9); giờ lúc rảnh ~2 request/phút mà
      * thay đổi hiện NGAY. Read-timeout nới theo wait để không tự cắt ngang.
      */
-    fun fetch(sinceRev: String?, waitSec: Int = 0): Fetch {
+    fun fetch(
+        sinceRev: String?,
+        waitSec: Int = 0,
+        onConnection: ((HttpURLConnection?) -> Unit)? = null,
+    ): Fetch {
         val wait = if (sinceRev.isNullOrEmpty()) 0 else waitSec.coerceIn(0, 25)
         val q = if (sinceRev.isNullOrEmpty()) "" else
             "&since=" + URLEncoder.encode(sinceRev, "UTF-8") + (if (wait > 0) "&wait=$wait" else "")
         return try {
-            val (code, body) = request("/state?view=app$q", null, readTimeoutMs + wait * 1000)
+            val (code, body) = request("/state?view=app$q", null, readTimeoutMs + wait * 1000, onConnection)
             when {
                 code == HttpURLConnection.HTTP_NOT_MODIFIED -> Fetch.Unchanged
                 code == HttpURLConnection.HTTP_OK -> {
@@ -471,9 +509,14 @@ class QueueClient(
         Act.Failed("Could not send the command")
     }
 
-    private fun request(path: String, body: ByteArray?, readTimeout: Int = readTimeoutMs): Pair<Int, String> {
+    private fun request(
+        path: String,
+        body: ByteArray?,
+        readTimeout: Int = readTimeoutMs,
+        onConnection: ((HttpURLConnection?) -> Unit)? = null,
+    ): Pair<Int, String> {
         val configuredToken = token.takeUnless { omitConfiguredToken || it.isBlank() }
-        val first = requestOnce(path, body, configuredToken, readTimeout)
+        val first = requestOnce(path, body, configuredToken, readTimeout, onConnection)
         if (first.first != HttpURLConnection.HTTP_UNAUTHORIZED || configuredToken == null) {
             return first
         }
@@ -481,7 +524,7 @@ class QueueClient(
         // A 401 is produced before qsrv mutates state, so retrying POST here
         // cannot duplicate an add/action. Custom servers that require a token
         // simply return 401 again and retain the original auth failure.
-        val withoutToken = requestOnce(path, body, null, readTimeout)
+        val withoutToken = requestOnce(path, body, null, readTimeout, onConnection)
         if (withoutToken.first in 200..299 ||
             withoutToken.first == HttpURLConnection.HTTP_NOT_MODIFIED
         ) {
@@ -496,6 +539,7 @@ class QueueClient(
         body: ByteArray?,
         bearerToken: String?,
         readTimeout: Int = readTimeoutMs,
+        onConnection: ((HttpURLConnection?) -> Unit)? = null,
     ): Pair<Int, String> {
         val endpoint = normalizeQueueBaseUrl(baseUrl)
         val conn = (URL(endpoint + path).openConnection() as HttpURLConnection).apply {
@@ -513,6 +557,7 @@ class QueueClient(
                 setFixedLengthStreamingMode(body.size)
             }
         }
+        onConnection?.invoke(conn)
         return try {
             if (body != null) conn.outputStream.use { it.write(body) }
             val code = conn.responseCode
@@ -521,6 +566,7 @@ class QueueClient(
             val text = stream?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
             code to text
         } finally {
+            onConnection?.invoke(null)
             // KHONG conn.disconnect(): no dong han socket, giet keep-alive pool
             // → moi lan poll 2s la mot cu bat tay TCP/TLS moi, ton pin radio.
             // Doc het + dong stream (use{} o tren) la du de tra connection ve pool.

@@ -1,7 +1,9 @@
 package com.jossephus.chuchu.ui.screens.Queue
 
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -13,7 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -40,9 +42,9 @@ internal fun QueueConfigDialog(
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    var url by remember { mutableStateOf(currentUrl) }
-    var token by remember { mutableStateOf(currentToken) }
-    var urlError by remember { mutableStateOf(false) }
+    var url by rememberSaveable(currentUrl) { mutableStateOf(currentUrl) }
+    var token by rememberSaveable(currentToken) { mutableStateOf(currentToken) }
+    var urlError by rememberSaveable { mutableStateOf(false) }
 
     ChuDialog(
         title = "CHAT SETTINGS",
@@ -67,7 +69,10 @@ internal fun QueueConfigDialog(
         onConfirm = { onSave(url.trim(), token.trim()) },
         onDismiss = onDismiss,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             ChuTextField(
                 value = url,
                 onValueChange = {
@@ -90,7 +95,9 @@ internal fun QueueConfigDialog(
                 autoFocus = false,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { onSave(url.trim(), token.trim()) }),
+                keyboardActions = KeyboardActions(onDone = {
+                    if (url.isBlank()) urlError = true else onSave(url.trim(), token.trim())
+                }),
             )
             ChuText(
                 "STRIP — CELLS ON THE MACHINE STRIP",

@@ -66,4 +66,17 @@ class BubblePresenceTest {
         BubblePresence.closed("w1:p1")
         assertFalse(BubblePresence.isVisible("w1:p1"))
     }
+
+    @Test
+    fun `relaunch instance moi truoc khi instance cu destroy khong lam mat presence`() {
+        BubblePresence.opened("w1:p1")
+        BubblePresence.shown("w1:p1")
+        // SystemUI tạo instance mới trước khi destroy instance cũ
+        BubblePresence.opened("w1:p1")
+        BubblePresence.shown("w1:p1")
+        BubblePresence.hidden("w1:p1")
+        BubblePresence.closed("w1:p1")
+        assertTrue(BubblePresence.isOpen("w1:p1"))
+        assertTrue(BubblePresence.isVisible("w1:p1"))
+    }
 }
