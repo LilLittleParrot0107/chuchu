@@ -141,6 +141,14 @@ data class ProjectEntry(
     @SerialName("age_days") val ageDays: Double? = null,
     @SerialName("handle_x") val handleX: String? = null,
     val website: String? = null,
+    /** Mô tả ngắn từ DefiLlama / X bio để hiện ngay cả khi chưa có dossier AI. */
+    val description: String = "",
+    @Serializable(with = LenientIntSerializer::class)
+    val audits: Int? = null,
+    /** "none" (chưa có token trên DefiLlama) hoặc ticker (vd "HYPE"). */
+    @SerialName("token_status") val tokenStatus: String? = null,
+    /** Dự án nằm trên ít nhất một chain user đang chơi/hold. */
+    @SerialName("my_chain") val myChain: Boolean = false,
     /** Nguồn đã xác nhận dự án: defillama · x · dexscreener · known. */
     val sources: List<String> = emptyList(),
     /** Vì sao nó ở đây: "list 10d", "TVL +196%/7d", "6 endorsers". */
@@ -149,6 +157,25 @@ data class ProjectEntry(
     val risky: Boolean = false,
     /** Điểm xếp hạng do pipeline tính (nguồn + độ mới + đà tăng). */
     val score: Double = 0.0,
+    /** Giao thức mẹ nếu là sản phẩm con (vd "lido", "aerodrome"). */
+    val parent: String? = null,
+    @SerialName("parent_age_days") val parentAgeDays: Double? = null,
+    /** Bằng chứng dùng thật: phí & volume DEX 7 ngày (USD). */
+    val fees7d: Double? = null,
+    val volume7d: Double? = null,
+    /** Lợi suất / chiến dịch Merkl live trên dự án này. */
+    @SerialName("best_apy") val bestApy: Double? = null,
+    @Serializable(with = LenientIntSerializer::class)
+    @SerialName("merkl_count") val merklCount: Int? = null,
+    val pools: List<ExplorerDetailPool> = emptyList(),
+    /** Tín hiệu X 7 ngày từ tg_msg. */
+    @Serializable(with = LenientIntSerializer::class)
+    @SerialName("x_mentions_7d") val xMentions7d: Int? = null,
+    @SerialName("x_endorsers") val xEndorsers: List<String> = emptyList(),
+    @SerialName("points_hint") val pointsHint: String = "",
+    @SerialName("tge_hint") val tgeHint: String = "",
+    @SerialName("x_snippet") val xSnippet: String = "",
+    @SerialName("x_url") val xUrl: String? = null,
     /** Các phiên bản đã gộp vào dòng này ("Aero Basic", "Aero Lite"...). */
     val versions: List<String> = emptyList(),
     /** Slug của mọi phiên bản — để tra dossier của bản đã gộp. */
@@ -293,6 +320,9 @@ data class ExplorerDetailFacts(
     val token: String? = null,
     val description: String = "",
     val pools: List<ExplorerDetailPool> = emptyList(),
+    val fees7d: Double? = null,
+    val volume7d: Double? = null,
+    val parent: String? = null,
 )
 
 @Serializable
@@ -303,6 +333,8 @@ data class ExplorerDetailPool(
     val base: Double? = null,
     val reward: Double? = null,
     val tvl: Double? = null,
+    val url: String? = null,
+    val src: String? = null,
 )
 
 /**

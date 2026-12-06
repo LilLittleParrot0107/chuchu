@@ -102,7 +102,10 @@ internal fun ProjectsPane(
         DashboardEmpty("NO PROJECT DATA (SCAN PENDING)")
         return
     }
-    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    fun openSafe(target: String) {
+        runCatching { uriHandler.openUri(httpUrl(target)) }
+    }
     var openEntry by remember { mutableStateOf<ProjectEntry?>(null) }
     val rows = remember(payload, filter) { payload.projects.filter { filter.accepts(it) } }
 
@@ -137,7 +140,7 @@ internal fun ProjectsPane(
     Column(Modifier.fillMaxSize()) {
         ProjectFilterBar(payload, filter, onFilter, radarCount = radar.size)
         if (filter == ProjectFilter.REWARDS) {
-            RadarList(radar, onOpen = { openUrl(context, httpUrl(it)) })
+            RadarList(radar, onOpen = { openSafe(it) })
             return@Column
         }
         Row(Modifier.fillMaxSize()) {
@@ -169,7 +172,7 @@ internal fun ProjectsPane(
             Box(Modifier.weight(1.05f).fillMaxHeight().padding(top = 10.dp, end = 10.dp, bottom = 10.dp)) {
                 shown?.let { entry ->
                     CompositionLocalProvider(LocalInlineSheet provides true) {
-                        ProjectDossier(entry, detailOf(entry), onOpen = { openUrl(context, httpUrl(it)) }, onDismiss = {})
+                        ProjectDossier(entry, detailOf(entry), onOpen = { openSafe(it) }, onDismiss = {})
                     }
                 }
             }
@@ -182,7 +185,7 @@ internal fun ProjectsPane(
             entry = entry,
             detail = detailOf(entry),
             onOpen = { target ->
-                openUrl(context, httpUrl(target))
+                openSafe(target)
                 openEntry = null
             },
             onDismiss = { openEntry = null },
@@ -202,116 +205,36 @@ private fun ProjectDossier(
     onOpen: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    if (detail != null) {
-        ProjectDetailSheet(
-            title = entry.name,
-            subtitle = listOfNotNull(
-                entry.category,
-                entry.ageDays?.let { "list ${it.toInt()}d" },
-            ).joinToString(" · "),
-            detail = detail,
-            url = entry.website,
-            onDismiss = onDismiss,
-        )
-    } else {
-        // 23/10 (user: "ấn vào thì lại không ra được tóm tắt"): đo trên payload
-        // thật, chỉ 28/201 dự án có dossier — 173 cái còn lại bấm vào là nhảy
-        // web hoặc không làm gì, người dùng tưởng app hỏng. Giờ mở MỘT tấm nói
-        // rõ chưa có dossier và cho chọn: mở trang dự án, hoặc mở X.
-        PendingDossierSheet(entry = entry, onOpen = onOpen, onDismiss = onDismiss)
+    // Empty `fallback` dossiers have no AI prose and used to render broken `UNKNOWN · 20%` sheets.
+    // Treat them as null so ProjectDetailSheet shows live facts, DefiLlama description, pools & X buzz cleanly.
+    val usableDetail = detail?.takeUnless {
+        it.status == "fallback" && it.summary.isBlank() && it.why.isBlank()
     }
-}
-
-/**
- * Dự án CHƯA có dossier. Thay vì im lặng hoặc tự nhảy sang browser (làm người dùng
- * tưởng bấm hụt), sheet nói rõ tình trạng và đưa các đường đi có thật.
- */
-@Composable
-private fun PendingDossierSheet(
-    entry: ProjectEntry,
-    onOpen: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = ChuColors.current
-    val type = ChuTypography.current
-    val site = entry.website
-    val x = entry.handleX
-    val inline = LocalInlineSheet.current
-    val card: @Composable () -> Unit = {
-        ChuCard(
-            modifier = Modifier
-                .fillMaxWidth(if (inline) 1f else 0.9f)
-                .clickable(enabled = false) {},
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                ChuText(
-                    entry.name,
-                    style = type.title.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                ChuText(
-                    "Chưa có dossier cho dự án này. Dossier do agent viết, mỗi lượt "
-                        + "làm được vài dự án nên phần lớn bảng còn chờ.",
-                    style = type.labelSmall,
-                    color = colors.textSecondary,
-                )
-                val why = entry.signals.joinToString(" · ")
-                if (why.isNotBlank()) {
-                    ChuText("Tín hiệu: $why", style = type.labelSmall, color = colors.textMuted)
-                }
-                if (!site.isNullOrBlank()) {
-                    ChuText(
-                        "↗ ${site}",
-                        style = type.label.copy(fontWeight = FontWeight.Bold),
-                        color = colors.accent,
-                        modifier = Modifier.noRippleClickable { onOpen(site) },
-                    )
-                }
-                if (!x.isNullOrBlank()) {
-                    ChuText(
-                        "↗ x.com/$x",
-                        style = type.label.copy(fontWeight = FontWeight.Bold),
-                        color = colors.accent,
-                        modifier = Modifier.noRippleClickable { onOpen("https://x.com/$x") },
-                    )
-                }
-                if (!inline) {
-                    ChuText(
-                        "đóng",
-                        style = type.labelSmall,
-                        color = colors.textMuted,
-                        modifier = Modifier
-                            .noRippleClickable(onClick = onDismiss)
-                            .padding(top = 4.dp),
-                    )
-                }
+    ProjectDetailSheet(
+        title = entry.name,
+        subtitle = buildList {
+            entry.chains.firstOrNull()?.let { add(it) }
+            entry.category?.takeIf { it.isNotBlank() }?.let { add(it) }
+            entry.ageDays?.let { add(if (it < 1.0) "NEW" else "${it.toInt()}D") }
+            if (entry.parent != null && (entry.parentAgeDays ?: 0.0) > 60.0) {
+                add("sub of ${entry.parent}")
             }
-        }
-    }
-    if (inline) {
-        card()
-    } else {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.55f))
-                .clickable(onClick = onDismiss),
-            contentAlignment = Alignment.Center,
-        ) { card() }
-    }
+        }.joinToString(" · "),
+        detail = usableDetail,
+        url = entry.website,
+        entry = entry,
+        onDismiss = onDismiss,
+    )
 }
 
-/** Bộ lọc của tab — ánh xạ vào `ageDays`/`growth7d`/`sources` thật của bảng. */
+/** Bộ lọc của tab — ánh xạ vào trường thật của bảng dự án. */
 enum class ProjectFilter(val label: String) {
     // 27/10: nhãn tiếng Anh như mọi chrome khác của app (dossier mới là tiếng Việt).
     ALL("All"),
+    MY_CHAINS("My Chains"),
     FRESH("New"),
     GROWING("Rising"),
+    NO_TOKEN("No Token"),
     UNLISTED("Unlisted"),
     /** 25/11: không lọc dự án — hiện radar chiến dịch thưởng mới (ExplorerState.radar). */
     REWARDS("Rewards"),
@@ -319,10 +242,13 @@ enum class ProjectFilter(val label: String) {
 
     fun accepts(e: ProjectEntry): Boolean = when (this) {
         ALL -> true
+        MY_CHAINS -> e.myChain
         FRESH -> (e.ageDays ?: Double.MAX_VALUE) <= 30.0
         GROWING -> (e.growth7d ?: 0.0) >= 25.0
-        // "Chưa list" = DefiLlama không phải nguồn của nó, tức chưa có protocol.
-        UNLISTED -> "defillama" !in e.sources
+        NO_TOKEN -> e.tokenStatus.equals("none", ignoreCase = true)
+        // "Chưa list" = chưa có protocol DefiLlama (`x:`/`dex:` hoặc không thuộc defillama/known).
+        UNLISTED -> e.key.startsWith("x:") || e.key.startsWith("dex:") ||
+            ("defillama" !in e.sources && "known" !in e.sources)
         REWARDS -> false
     }
 }
@@ -472,22 +398,17 @@ private fun ProjectCard(
                 }
             }
 
-            // 2 · tag hành động. `verdict` của dossier là nguồn: WATCH / ENTRY /
-            // AVOID. Dự án chưa có dossier thì dùng `risky` để cảnh báo.
+            // 2 · tag hành động + context pills (SUB · NO TOKEN · chain · category)
+            val goodDossier = detail?.takeIf { it.status != "fallback" }
             val tag = when {
                 entry.risky -> "AVOID" to colors.error
-                detail?.verdict?.equals("ENTRY", true) == true -> "ENTRY" to colors.success
-                detail?.verdict?.equals("WATCH", true) == true -> "WATCH" to colors.warning
-                detail?.verdict?.equals("AVOID", true) == true -> "AVOID" to colors.error
+                goodDossier?.verdict?.equals("ENTRY", true) == true -> "ENTRY" to colors.success
+                goodDossier?.verdict?.equals("WATCH", true) == true -> "WATCH" to colors.warning
+                goodDossier?.verdict?.equals("AVOID", true) == true -> "AVOID" to colors.error
                 else -> null
             }
-            // 26/10: tag nằm CÙNG HÀNG với dòng meta, không chiếm dòng riêng.
-            //
-            // Ba lần trước đều sai: (a) chừa 15dp rỗng cho mọi thẻ → khe trống trông
-            // như lỗi render; (b) bỏ chừa → thẻ có dossier cao hơn, hàng so le;
-            // (c) cố định 16dp → vẫn là khe rỗng, chỉ đổi kích thước. Gốc của vấn đề
-            // là tag KHÔNG xứng đáng một dòng riêng: nó là nhãn ngắn, đặt cạnh
-            // `chain · category` thì cả hai cùng một dòng, không thẻ nào hở.
+            val isMatureSub = entry.parent != null && (entry.parentAgeDays ?: 0.0) > 60.0
+            val noToken = entry.tokenStatus.equals("none", ignoreCase = true)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (tag != null) {
                     Box(
@@ -503,24 +424,53 @@ private fun ProjectCard(
                             maxLines = 1,
                         )
                     }
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(5.dp))
+                }
+                if (isMatureSub) {
+                    Box(
+                        Modifier
+                            .background(colors.textMuted.copy(alpha = 0.12f), RoundedCornerShape(2.dp))
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    ) {
+                        ChuText(
+                            "SUB",
+                            style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textMuted,
+                            maxLines = 1,
+                        )
+                    }
+                    Spacer(Modifier.width(5.dp))
+                } else if (noToken) {
+                    Box(
+                        Modifier
+                            .background(colors.accent.copy(alpha = 0.12f), RoundedCornerShape(2.dp))
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    ) {
+                        ChuText(
+                            "NO TKN",
+                            style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.accent,
+                            maxLines = 1,
+                        )
+                    }
+                    Spacer(Modifier.width(5.dp))
                 }
                 val meta = buildList {
-                    entry.chains.firstOrNull()?.let { add(it) }
+                    entry.chains.firstOrNull()?.let { add(if (entry.myChain) "★ $it" else it) }
                     entry.category?.takeIf { it.isNotBlank() }?.let { add(it) }
                 }.joinToString(" · ")
                 if (meta.isNotBlank()) {
                     ChuText(
                         meta,
                         style = type.labelSmall,
-                        color = colors.textMuted,
+                        color = if (entry.myChain) colors.textSecondary else colors.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
 
-            // 3 · bốn số, có đường kẻ trên/dưới như design duyệt
+            // 3 · hàng số: TVL · 7D · AGE + (APY hoặc FEES/VOL nếu có)
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -538,6 +488,26 @@ private fun ProjectCard(
                     entry.ageDays < 1.0 -> "NEW"
                     else -> "${entry.ageDays.toInt()}D"
                 }, colors.textPrimary, type)
+                when {
+                    entry.bestApy != null && entry.bestApy > 0 -> StatCell(
+                        "APY",
+                        String.format(Locale.US, "%.0f%%", entry.bestApy),
+                        colors.success,
+                        type,
+                    )
+                    entry.fees7d != null && entry.fees7d > 0 -> StatCell(
+                        "FEES 7D",
+                        DeFiFormatter.formatUsdCompact(entry.fees7d),
+                        colors.accent,
+                        type,
+                    )
+                    entry.volume7d != null && entry.volume7d > 0 -> StatCell(
+                        "VOL 7D",
+                        DeFiFormatter.formatUsdCompact(entry.volume7d),
+                        colors.textSecondary,
+                        type,
+                    )
+                }
             }
             Box(
                 Modifier
@@ -546,36 +516,32 @@ private fun ProjectCard(
                     .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
             )
 
-            // 4 · summary 2 dòng — thứ design duyệt có mà app bỏ mất. Lấy `summary`
-            // của dossier (51/51 có, dài 80–140 ký tự), không có thì dùng `signals`.
-            // 27/10: dossier `fallback` (agent hỏng) có summary là câu đệm "đang được pipeline
-            // theo dõi…" — hiện như tóm tắt thật là nói dối. Chỉ dùng summary của dossier `ok`.
-            // Signals bỏ "list Nd" / "TVL +x%/7d": hai số đó đã nằm ngay trên (AGE, 7D).
-            val goodDossier = detail?.takeIf { it.status != "fallback" }
+            // 4 · summary 2 dòng: ưu tiên dossier AI -> DefiLlama/X description -> X snippet -> signals.
             val prose = goodDossier?.summary?.takeIf { it.isNotBlank() && it.length > 12 }
+                ?: entry.description.takeIf { it.isNotBlank() }
+                ?: entry.xSnippet.takeIf { it.isNotBlank() }
                 ?: entry.signals.filterNot { it == "đã biết" || it.isStatEcho() }.joinToString(" · ")
-            // Cao cố định 2 dòng (2 × 14sp lineHeight = 28dp): thẻ không có summary
-            // vẫn giữ chỗ, để mọi thẻ trong hàng cao bằng nhau.
-            // Không có tóm tắt lẫn signal riêng: nói thẳng là chưa có, đừng để một "—"
-            // trơ trọi trong khối hai dòng trông như thẻ hỏng.
             ChuText(
-                prose.ifBlank { "no AI summary yet" },
+                prose.ifBlank { "no description yet" },
                 style = type.labelSmall.copy(lineHeight = 15.sp),
                 color = if (prose.isBlank()) colors.textMuted else colors.textSecondary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                // Luôn 2 dòng: thẻ có summary 1 dòng và thẻ có 2 dòng phải cao bằng
-                // nhau, nếu không hàng so le (LazyVerticalGrid KHÔNG cân chiều cao ô).
                 modifier = Modifier.height(30.dp),
             )
 
-            // 5 · lý do của agent (action_why) — chỉ khi có, để không chiếm chỗ vô ích.
-            // Dòng cuối LUÔN có nội dung thật, không bỏ trống: dự án chưa có dossier
-            // thì nói nguồn đã xác nhận nó (`sources`), thay vì để một khe rỗng làm
-            // thẻ thấp hơn các thẻ khác cùng hàng.
+            // 5 · dòng ngữ cảnh nhanh: WHY AI -> tín hiệu thực (X buzz / points / Merkl / fees) -> nguồn.
             val why = goodDossier?.why?.takeIf { it.isNotBlank() }
+            val liveCues = buildList {
+                if ((entry.xMentions7d ?: 0) >= 2) add("${entry.xMentions7d} X ch/7d")
+                if (entry.pointsHint.isNotBlank()) add("POINTS")
+                if (entry.tgeHint.isNotBlank()) add("TGE")
+                if ((entry.merklCount ?: 0) > 0) add("${entry.merklCount} Merkl")
+                if (entry.versions.size > 1) add("+${entry.versions.size - 1} ver")
+            }
             val footer = when {
                 why != null -> "WHY · $why"
+                liveCues.isNotEmpty() -> liveCues.joinToString(" · ")
                 entry.sources.isNotEmpty() -> "SOURCE · " + entry.sources.joinToString(" + ") { src ->
                     when (src) {
                         "defillama" -> "DefiLlama"
@@ -590,7 +556,7 @@ private fun ProjectCard(
             ChuText(
                 footer,
                 style = type.labelSmall,
-                color = colors.textMuted,
+                color = if (why != null || liveCues.isNotEmpty()) colors.accent.copy(alpha = 0.9f) else colors.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.height(16.dp),
@@ -845,25 +811,64 @@ internal fun ProjectDetailSheet(
     subtitle: String,
     detail: ExplorerProjectDetail?,
     url: String? = null,
+    entry: ProjectEntry? = null,
     onDismiss: () -> Unit,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     val f = detail?.facts
-    val tvl = f?.tvl
-    val g7 = f?.g7
-    val g30 = f?.g30
-    val age = f?.age
-    val audits = f?.audits
-    val up14 = f?.up14
-    val verdict = detail?.verdict?.takeIf { it != "UNKNOWN" }
+    // Always prefer live `entry` metrics over potentially stale `detail.facts` snapshots!
+    val tvl = entry?.tvl ?: f?.tvl
+    val g7 = entry?.growth7d ?: f?.g7
+    val age = entry?.ageDays ?: f?.age
+    val fees7d = entry?.fees7d ?: f?.fees7d
+    val volume7d = entry?.volume7d ?: f?.volume7d
+    val bestApy = entry?.bestApy
+    val audits = entry?.audits ?: f?.audits
+    val feeYieldPct = if (fees7d != null && fees7d > 0 && tvl != null && tvl > 0) {
+        (fees7d * 52.0 / tvl) * 100.0
+    } else null
+
+    val verdict = when {
+        entry?.risky == true -> "AVOID"
+        else -> detail?.verdict?.takeIf { it != "UNKNOWN" }
+    }
     val checked = detail?.checkedAt?.let {
         SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date(it * 1000L))
     }
-    val statusNote = when (detail?.status) {
-        "fallback" -> "FACTS ONLY · AGENT REFRESH PENDING"
-        "stale" -> "STALE · LAST GOOD DOSSIER KEPT"
+    val statusNote = when {
+        entry?.risky == true -> "FLAGGED · EXPLOIT HISTORY ON DEFILLAMA"
+        detail?.status == "fallback" -> "FACTS ONLY · AGENT REFRESH PENDING"
+        detail?.status == "stale" -> "STALE · LAST GOOD DOSSIER KEPT"
         else -> null
+    }
+
+    val gridCells = buildList {
+        add("TVL" to DeFiFormatter.formatUsdCompact(tvl))
+        add("7D" to DeFiFormatter.formatPercent(g7, decimals = 1))
+        add("AGE" to (age?.let { if (it < 1.0) "NEW" else "${kotlin.math.round(it).toInt()}D" } ?: "—"))
+        // Row 2: high-signal live metrics instead of 80%-blank 30D/UP14/AUDITS
+        if (fees7d != null && fees7d > 0) {
+            add("FEES 7D" to DeFiFormatter.formatUsdCompact(fees7d))
+        } else if (volume7d != null && volume7d > 0) {
+            add("VOL 7D" to DeFiFormatter.formatUsdCompact(volume7d))
+        } else if (f?.g30 != null) {
+            add("30D" to DeFiFormatter.formatPercent(f.g30, decimals = 1))
+        } else {
+            add("FEES 7D" to "—")
+        }
+        when {
+            bestApy != null && bestApy > 0 -> add("BEST APY" to String.format(Locale.US, "%.1f%%", bestApy))
+            feeYieldPct != null -> add("FEE YIELD" to String.format(Locale.US, "%.1f%%", feeYieldPct))
+            else -> add("BEST APY" to "—")
+        }
+        val tokenCell = when {
+            entry?.tokenStatus.equals("none", ignoreCase = true) -> "NO TOKEN"
+            !entry?.tokenStatus.isNullOrBlank() -> "$${entry!!.tokenStatus}"
+            audits != null -> "$audits AUD"
+            else -> "—"
+        }
+        add("TOKEN" to tokenCell)
     }
 
     SheetFrame(
@@ -873,47 +878,66 @@ internal fun ProjectDetailSheet(
         badgeColor = verdictColor(verdict, colors),
         onDismiss = onDismiss,
     ) {
-        SheetGrid(
-            listOfNotNull(
-                "TVL" to DeFiFormatter.formatUsdCompact(tvl),
-                "7D" to DeFiFormatter.formatPercent(g7, decimals = 1),
-                "30D" to DeFiFormatter.formatPercent(g30, decimals = 1),
-                "AGE" to (age?.let { "${kotlin.math.round(it).toInt()}D" } ?: "—"),
-                "UP DAYS/14" to (up14?.let { "${kotlin.math.round(it * 14).toInt()}" } ?: "—"),
-                "AUDITS" to (audits?.toString() ?: "—"),
-            ),
-        )
+        SheetGrid(gridCells)
         if (statusNote != null) {
-            ChuText(statusNote, style = type.labelSmall, color = colors.warning)
+            ChuText(statusNote, style = type.labelSmall, color = if (entry?.risky == true) colors.error else colors.warning)
         }
+        // Context strip: chains, parent, merged versions, audits
+        val metaLines = buildList {
+            if (entry != null && entry.chains.size > 1) {
+                add("Chains: ${entry.chains.take(6).joinToString(", ")}")
+            }
+            if (entry?.parent != null) {
+                val pAge = entry.parentAgeDays?.let { if (it >= 999.0) "OG protocol" else "${it.toInt()}d old" }
+                add("Parent: ${entry.parent}" + (pAge?.let { " ($it)" } ?: ""))
+            }
+            if (entry != null && entry.versions.size > 1) {
+                add("Merged versions: ${entry.versions.joinToString(" · ")}")
+            }
+            if (audits != null && audits > 0) {
+                add("Audits reported: $audits")
+            }
+        }
+        if (metaLines.isNotEmpty()) {
+            ChuText(metaLines.joinToString("\n"), style = type.labelSmall, color = colors.textMuted)
+        }
+
         if (detail == null) {
-            SheetSection("DAILY DOSSIER")
+            if (!entry?.description.isNullOrBlank()) {
+                DetailText("OVERVIEW", entry!!.description)
+            }
+            val sigs = entry?.signals?.filterNot { it == "đã biết" || it.isStatEcho() }.orEmpty()
+            if (sigs.isNotEmpty()) {
+                DetailText("SIGNALS", sigs.joinToString(" · "))
+            }
             ChuText(
-                "Facts are live; the researcher dossier is refreshing. This project will never fall back to the generic market sheet.",
-                style = type.bodySmall,
-                color = colors.textSecondary,
+                "AI dossier pending — live facts, pools & X buzz shown above.",
+                style = type.labelSmall,
+                color = colors.textMuted,
             )
         } else {
             SheetSection("VERDICT")
             ChuText(
                 buildString {
-                    append(detail.verdict)
+                    append(verdict ?: detail.verdict)
                     append(" · confidence ").append((detail.confidence * 100).toInt()).append("%")
                     if (checked != null) append(" · checked ").append(checked)
                 },
                 style = type.label.copy(fontWeight = FontWeight.Bold),
-                color = verdictColor(detail.verdict, colors) ?: colors.textPrimary,
+                color = verdictColor(verdict ?: detail.verdict, colors) ?: colors.textPrimary,
             )
-            // 4/11: dossier viết lại — hành động (PLAY/EXIT) lên ngay dưới tóm tắt, rồi mới tới
-            // luận điểm và rủi ro; WHAT IT DOES/TOKEN/YIELD là tham khảo nên xuống dưới.
-            DetailText("SUMMARY", detail.summary)
+            DetailText("SUMMARY", detail.summary.ifBlank { entry?.description ?: "" })
             PlayBox(detail.play, detail.exit)
             DetailText("WHY NOW", detail.why)
             DetailBullets("BULL CASE", detail.bull)
             DetailBullets("RISKS", detail.risks)
             DetailText("WHAT IT DOES", detail.what)
-            DetailText("TRACTION", detail.traction)
-            DetailText("TOKEN / POINTS", detail.token)
+            DetailText("TOKEN / POINTS", detail.token.ifBlank {
+                listOfNotNull(
+                    entry?.pointsHint?.takeIf { it.isNotBlank() }?.let { "Points: $it" },
+                    entry?.tgeHint?.takeIf { it.isNotBlank() }?.let { "TGE: $it" },
+                ).joinToString("\n")
+            })
             DetailText("YIELD", detail.yieldText)
             DetailText("COMPETITORS", detail.competitors)
             DetailBullets("CATALYSTS", detail.catalysts)
@@ -928,14 +952,71 @@ internal fun ProjectDetailSheet(
                     color = colors.textSecondary,
                 )
             }
-            if (detail.sources.isNotEmpty()) {
-                SheetSection("SOURCES")
-                detail.sources.forEach { source -> LinkLine(source.label, source.url) }
+        }
+
+        // Live pools / Merkl opportunities directly on this project
+        val livePools = entry?.pools?.takeIf { it.isNotEmpty() } ?: f?.pools.orEmpty()
+        if (livePools.isNotEmpty()) {
+            SheetSection("LIVE POOLS / REWARDS")
+            livePools.take(3).forEach { pool ->
+                val label = buildString {
+                    if (pool.src == "merkl") append("[MERKL] ")
+                    append(pool.symbol ?: "pool")
+                    pool.chain?.takeIf { it.isNotBlank() }?.let { append(" · ").append(it) }
+                    pool.apy?.let { append(String.format(Locale.US, " · %.1f%% APY", it)) }
+                    pool.tvl?.let { append(" · ").append(DeFiFormatter.formatUsdCompact(it)) }
+                }
+                val pUrl = pool.url
+                if (!pUrl.isNullOrBlank()) {
+                    LinkLine(label, httpUrl(pUrl))
+                } else {
+                    ChuText("• $label", style = type.bodySmall, color = colors.textSecondary)
+                }
             }
         }
-        url?.takeIf { it.isNotBlank() }?.let {
+
+        // Live 7d X buzz from tg_msg
+        if (entry != null && ((entry.xMentions7d ?: 0) > 0 || entry.xSnippet.isNotBlank())) {
+            SheetSection("X BUZZ (7D)")
+            if (entry.xEndorsers.isNotEmpty()) {
+                ChuText(
+                    "${entry.xMentions7d ?: entry.xEndorsers.size} channels: " +
+                        entry.xEndorsers.joinToString(", ") { "@$it" },
+                    style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary,
+                )
+            }
+            if (entry.xSnippet.isNotBlank()) {
+                ChuText(entry.xSnippet, style = type.bodySmall, color = colors.textSecondary)
+            }
+            entry.xUrl?.takeIf { it.startsWith("http") }?.let { xLink ->
+                LinkLine("Open X post", xLink)
+            }
+        }
+
+        // Sources & direct links
+        val shownUrls = mutableSetOf<String>()
+        if (detail != null && detail.sources.isNotEmpty()) {
+            SheetSection("SOURCES")
+            detail.sources.forEach { source ->
+                if (shownUrls.add(source.url)) {
+                    LinkLine(source.label, source.url)
+                }
+            }
+        }
+        val extraLinks = buildList {
+            val site = url?.takeIf { it.isNotBlank() } ?: entry?.website?.takeIf { it.isNotBlank() }
+            if (site != null) add("Website · $site" to httpUrl(site))
+            entry?.handleX?.takeIf { it.isNotBlank() }?.let { h ->
+                add("X · @$h" to "https://x.com/$h")
+            }
+            if (entry != null && entry.key.isNotBlank() && !entry.key.startsWith("x:") && !entry.key.startsWith("dex:")) {
+                add("DefiLlama · ${entry.key}" to "https://defillama.com/protocol/${entry.key}")
+            }
+        }.filter { (_, link) -> shownUrls.add(link) }
+        if (extraLinks.isNotEmpty()) {
             SheetSection("LINKS")
-            LinkLine(it, httpUrl(it))
+            extraLinks.forEach { (label, link) -> LinkLine(label, link) }
         }
     }
 }
@@ -1283,16 +1364,16 @@ private fun SheetGrid(cells: List<Pair<String, String>>) {
     }
 }
 
-/** Dòng link bấm được trong tấm chi tiết (user 27/9: "link phải bấm đc"). */
+/** Dòng link bấm được trong tấm chi tiết — dùng LocalUriHandler để an toàn trong Bubble. */
 @Composable
 private fun LinkLine(label: String, url: String) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { openUrl(context, url) }
+            .clickable { runCatching { uriHandler.openUri(url) } }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),

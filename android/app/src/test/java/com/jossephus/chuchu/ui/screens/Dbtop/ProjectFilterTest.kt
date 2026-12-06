@@ -13,15 +13,34 @@ import org.junit.Test
 class ProjectFilterTest {
 
     private fun entry(
+        key: String = "k",
         age: Double? = null,
         growth: Double? = null,
         sources: List<String> = listOf("defillama"),
-    ) = ProjectEntry(key = "k", name = "K", ageDays = age, growth7d = growth, sources = sources)
+        myChain: Boolean = false,
+        tokenStatus: String? = null,
+    ) = ProjectEntry(
+        key = key, name = "K", ageDays = age, growth7d = growth,
+        sources = sources, myChain = myChain, tokenStatus = tokenStatus,
+    )
 
     @Test
     fun allAcceptsEverything() {
         assertTrue(ProjectFilter.ALL.accepts(entry()))
         assertTrue(ProjectFilter.ALL.accepts(entry(age = 900.0)))
+    }
+
+    @Test
+    fun myChainsFiltersByUserChainAffinity() {
+        assertTrue(ProjectFilter.MY_CHAINS.accepts(entry(myChain = true)))
+        assertFalse(ProjectFilter.MY_CHAINS.accepts(entry(myChain = false)))
+    }
+
+    @Test
+    fun noTokenMatchesPreTokenProtocolsOnly() {
+        assertTrue(ProjectFilter.NO_TOKEN.accepts(entry(tokenStatus = "none")))
+        assertFalse(ProjectFilter.NO_TOKEN.accepts(entry(tokenStatus = "HYPE")))
+        assertFalse(ProjectFilter.NO_TOKEN.accepts(entry(tokenStatus = null)))
     }
 
     @Test
@@ -44,6 +63,9 @@ class ProjectFilterTest {
     @Test
     fun unlistedMeansDefillamaIsNotASource() {
         assertFalse(ProjectFilter.UNLISTED.accepts(entry(sources = listOf("defillama"))))
+        assertFalse("known-only DefiLlama protocol must not appear as Unlisted",
+            ProjectFilter.UNLISTED.accepts(entry(key = "pancakeswap-amm-v3", sources = listOf("known"))))
+        assertTrue(ProjectFilter.UNLISTED.accepts(entry(key = "x:foo", sources = listOf("x"))))
         assertTrue(ProjectFilter.UNLISTED.accepts(entry(sources = listOf("x"))))
         assertTrue(ProjectFilter.UNLISTED.accepts(entry(sources = listOf("x", "dexscreener"))))
     }
