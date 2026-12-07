@@ -10,17 +10,23 @@ import com.jossephus.chuchu.ui.components.KohiBackHandler
 import com.jossephus.chuchu.ui.components.noRippleClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
@@ -57,8 +63,10 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.text.Normalizer
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private data class PortalEntry(
@@ -72,6 +80,32 @@ private data class PortalEntry(
 private val VIDEO_EXT = setOf("mp4", "mkv", "webm", "mov", "avi", "m4v", "ts")
 private val AUDIO_EXT = setOf("mp3", "m4a", "flac", "ogg", "wav", "opus")
 private val IMAGE_EXT = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+private val DOC_EXT = setOf("md", "txt", "pdf", "doc", "docx", "xls", "xlsx", "csv", "json", "html")
+private val DAY_MONTH_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM", Locale.US)
+
+private enum class FileSearchKind(val label: String) {
+    ALL("All"),
+    APK("APK"),
+    VIDEO("Video"),
+    DOCS("Docs"),
+    DIR("Folder"),
+    ;
+
+    fun matches(hit: FileHit): Boolean = when (this) {
+        ALL -> true
+        DIR -> hit.isDir
+        APK -> !hit.isDir && hit.name.substringAfterLast('.', "").equals("apk", ignoreCase = true)
+        VIDEO -> !hit.isDir && hit.name.substringAfterLast('.', "").lowercase() in VIDEO_EXT
+        DOCS -> !hit.isDir && hit.name.substringAfterLast('.', "").lowercase() in DOC_EXT
+    }
+}
+
+private fun formatFileDayMonth(mtimeMs: Long): String {
+    if (mtimeMs <= 0L) return ""
+    return runCatching {
+        Instant.ofEpochMilli(mtimeMs).atZone(ZoneId.systemDefault()).format(DAY_MONTH_FMT)
+    }.getOrDefault("")
+}
 
 private object WebPortalCache {
     private val cache = android.util.LruCache<String, List<PortalEntry>>(50)
@@ -96,9 +130,9 @@ fun WebPortalScreen(
     embedded: Boolean = false,
     /**
      * qsrv /files/search (25/9, prototype duyệt). null = không có ô search.
-     * UI tự debounce 300ms rồi gọi trên Dispatchers.IO.
+     * Tham số: (query, scope) — scope rỗng = tìm toàn portal, khác rỗng = trong thư mục hiện tại.
      */
-    onSearch: (suspend (String) -> FileSearchResult)? = null,
+    onSearch: (suspend (String, String) -> FileSearchResult)? = null,
 ) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
@@ -115,30 +149,34 @@ fun WebPortalScreen(
     }
     var reloadTick by remember { mutableIntStateOf(0) }
 
-    // Ô search (25/9): searchHits = null nghĩa là đang xem portal thường,
-    // != null thì thân màn là danh sách kết quả (thay listing).
+    // Ô search: hỗ trợ scope (thư mục hiện tại vs toàn bộ), lọc nhanh theo loại file,
+    // giữ nguyên thứ tự thông minh từ qsrv (khớp tên chính xác > tên > đường dẫn, mới nhất trước).
     var query by remember { mutableStateOf("") }
+    var scopeToCurrent by remember { mutableStateOf(false) }
+    var kindFilter by remember { mutableStateOf(FileSearchKind.ALL) }
     var searchHits by remember { mutableStateOf<List<FileHit>?>(null) }
     var searchStat by remember { mutableStateOf("") }
     var searchError by remember { mutableStateOf<String?>(null) }
+    val activeScope = if (scopeToCurrent && path.isNotEmpty()) path else ""
     val searchFn = rememberUpdatedState(onSearch)
-    LaunchedEffect(query) {
+    LaunchedEffect(query, activeScope) {
         val q = query.trim()
         if (q.isEmpty()) {
             searchHits = null
             searchStat = ""
             searchError = null
+            kindFilter = FileSearchKind.ALL
             return@LaunchedEffect
         }
-        delay(300) // gõ nhanh chỉ tìm một lần cho cụm chữ cuối
+        delay(180) // gõ nhanh chỉ tìm một lần cho cụm chữ cuối
         val fn = searchFn.value ?: return@LaunchedEffect
         searchStat = "searching…"
-        val r = fn(q)
-        if (query.trim() != q) return@LaunchedEffect // người dùng đã gõ tiếp — vứt kết quả cũ
+        val r = fn(q, activeScope)
+        if (query.trim() != q) return@LaunchedEffect
         searchError = r.error
-        // 30/9 (user chốt B): kết quả search xếp mới đổi nhất trước (mtimeMs có sẵn).
-        searchHits = r.hits?.sortedByDescending { it.mtimeMs }
-        searchStat = if (r.error != null) "" else "${r.total} kết quả · ${"%.0f".format(Locale.US, r.tookMs)}ms"
+        searchHits = r.hits
+        val scopeSuffix = if (activeScope.isNotEmpty()) " · in /$activeScope" else ""
+        searchStat = if (r.error != null) "" else "${r.total} kết quả · ${"%.0f".format(Locale.US, r.tookMs)}ms$scopeSuffix"
     }
 
     fun encodedPath(p: String): String =
@@ -211,7 +249,11 @@ fun WebPortalScreen(
     }
 
     KohiBackHandler {
-        if (path.isEmpty()) onClose() else goUp()
+        when {
+            query.isNotEmpty() -> query = ""
+            path.isNotEmpty() -> goUp()
+            else -> onClose()
+        }
     }
 
     /** Mở FILE theo đường dẫn tương đối trong vùng portal — dùng chung listing và kết quả search. */
@@ -291,14 +333,28 @@ fun WebPortalScreen(
                 }
                 ReloadButton(onReload = { reloadTick += 1 })
             }
-            ChuText(
-                if (path.isEmpty()) "/" else "/$path",
-                style = typography.labelSmall,
-                color = colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ChuText(
+                    if (path.isEmpty()) "/" else "/$path",
+                    style = typography.labelSmall,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (path.isNotEmpty()) {
+                    ChuText(
+                        if (scopeToCurrent) "[in folder]" else "[all /]",
+                        style = typography.labelSmall.copy(fontWeight = if (scopeToCurrent) FontWeight.Bold else FontWeight.Normal),
+                        color = if (scopeToCurrent) colors.accent else colors.textMuted,
+                        modifier = Modifier.noRippleClickable { scopeToCurrent = !scopeToCurrent },
+                    )
+                }
+            }
         } else {
             Row(
                 modifier = Modifier
@@ -322,8 +378,11 @@ fun WebPortalScreen(
 
         val hits = searchHits
         when {
-            // Kết quả search: cùng khuôn hàng portal + thêm cột thư mục (25/9).
+            // Kết quả search: cùng khuôn hàng portal + chip lọc loại + bấm parentDir nhảy thẳng vào thư mục.
             hits != null -> {
+                val filteredHits = remember(hits, kindFilter) {
+                    if (kindFilter == FileSearchKind.ALL) hits else hits.filter { kindFilter.matches(it) }
+                }
                 if (searchStat.isNotBlank()) {
                     ChuText(
                         searchStat,
@@ -331,6 +390,35 @@ fun WebPortalScreen(
                         color = colors.textMuted,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
                     )
+                }
+                if (hits.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FileSearchKind.entries.forEach { k ->
+                            val cnt = if (k == FileSearchKind.ALL) hits.size else hits.count { k.matches(it) }
+                            if (k != FileSearchKind.ALL && cnt == 0) return@forEach
+                            val active = k == kindFilter
+                            ChuText(
+                                "${k.label} $cnt",
+                                style = typography.labelSmall.copy(
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                ),
+                                color = if (active) colors.accent else colors.textMuted,
+                                modifier = Modifier
+                                    .background(
+                                        if (active) colors.accent.copy(alpha = 0.14f) else Color.Transparent,
+                                        RoundedCornerShape(3.dp),
+                                    )
+                                    .noRippleClickable { kindFilter = k }
+                                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                 }
                 searchError?.let { msg ->
                     ChuText(
@@ -340,21 +428,33 @@ fun WebPortalScreen(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
                     )
                 }
+                if (filteredHits.isEmpty() && searchError == null && searchStat != "searching…") {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        ChuText("no matching files", style = typography.label, color = colors.textMuted)
+                        if (activeScope.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            ChuText(
+                                "search all /",
+                                style = typography.label.copy(fontWeight = FontWeight.Bold),
+                                color = colors.accent,
+                                modifier = Modifier.noRippleClickable { scopeToCurrent = false }.padding(6.dp),
+                            )
+                        }
+                    }
+                } else {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(hits, key = { it.path }) { hit ->
-                        // 30/9 (user chốt B): hàng phẳng, BỎ vạch hairline (27/9 đã thêm).
+                    items(filteredHits, key = { it.path }) { hit ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    // 27/9 (user: "bấm vào file đó thì t ko bấm được, chỉ được
-                                    // đưa đến folder chứa nó"): file = MỞ THẲNG file như listing
-                                    // (apk tải, media mở app xem, còn lại ACTION_VIEW); thư mục
-                                    // = vào chính nó. Bỏ hành vi cũ "nhảy vào thư mục chứa".
                                     if (hit.isDir) {
                                         path = hit.path
-                                        searchHits = null
-                                        searchStat = ""
+                                        query = ""
                                     } else {
                                         openFileAt(hit.path, hit.name)
                                     }
@@ -375,13 +475,19 @@ fun WebPortalScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
+                                // Chạm thư mục cha = nhảy thẳng vào thư mục chứa file đó (giữ nguyên chạm tên = mở file).
                                 ChuText(
                                     if (hit.parentDir.isEmpty()) "/" else "${hit.parentDir}/",
                                     style = typography.labelSmall,
                                     color = colors.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 110.dp),
+                                    modifier = Modifier
+                                        .widthIn(max = 115.dp)
+                                        .noRippleClickable {
+                                            path = hit.parentDir
+                                            query = ""
+                                        },
                                 )
                                 ChuText(
                                     if (hit.isDir) "" else formatFileSize(hit.size),
@@ -389,15 +495,14 @@ fun WebPortalScreen(
                                     color = colors.textMuted,
                                 )
                                 ChuText(
-                                    if (hit.mtimeMs > 0) {
-                                        SimpleDateFormat("dd/MM", Locale.US).format(Date(hit.mtimeMs))
-                                    } else "",
+                                    formatFileDayMonth(hit.mtimeMs),
                                     style = typography.labelSmall,
                                     color = colors.textMuted,
                                 )
                             }
                         }
                     }
+                }
                 }
             loading && entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 ChuText("loading…", style = typography.label, color = colors.textMuted)
@@ -436,9 +541,7 @@ fun WebPortalScreen(
                                 color = colors.textMuted,
                             )
                             ChuText(
-                                if (entry.mtimeMs > 0) {
-                                    SimpleDateFormat("dd/MM", Locale.US).format(Date(entry.mtimeMs))
-                                } else "",
+                                formatFileDayMonth(entry.mtimeMs),
                                 style = typography.labelSmall,
                                 color = colors.textMuted,
                             )
@@ -475,18 +578,33 @@ private fun glyphOf(name: String, isDir: Boolean): String {
     }
 }
 
+private fun foldChar(ch: Char): Char {
+    if (ch == 'đ' || ch == 'Đ') return 'd'
+    val norm = Normalizer.normalize(ch.toString(), Normalizer.Form.NFD)
+    for (c in norm) {
+        if (Character.getType(c) != Character.NON_SPACING_MARK.toInt()) {
+            return c.lowercaseChar()
+        }
+    }
+    return ch.lowercaseChar()
+}
+
+private fun foldQuery(s: String): String = buildString(s.length) {
+    for (ch in s) append(foldChar(ch))
+}
+
 /**
- * Tô accent các từ của [query] xuất hiện trong [name] (25/9) — giúp liếc mắt;
- * khớp hay không vẫn do chỉ mục qsrv quyết định, không phải luật ở đây.
+ * Tô accent các từ của [query] xuất hiện trong [name] — hỗ trợ bỏ dấu tiếng Việt khớp qsrv.
  */
 internal fun highlightName(name: String, query: String, accent: Color): AnnotatedString {
-    val terms = query.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val foldedName = foldQuery(name)
+    val terms = foldQuery(query).split(Regex("\\s+")).filter { it.isNotEmpty() }
     val marks = BooleanArray(name.length)
     for (t in terms) {
-        var i = name.indexOf(t, ignoreCase = true)
+        var i = foldedName.indexOf(t)
         while (i >= 0) {
             for (j in i until (i + t.length).coerceAtMost(name.length)) marks[j] = true
-            i = name.indexOf(t, startIndex = i + 1, ignoreCase = true)
+            i = foldedName.indexOf(t, startIndex = i + 1)
         }
     }
     return buildAnnotatedString {

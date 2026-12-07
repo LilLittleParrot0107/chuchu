@@ -118,8 +118,8 @@ fun QueueScreen(
     onSubmitBlocked: (List<Int>) -> Unit = {},
     // FILES (23/9, thay TIMELINE): file portal dufs nhúng vào trang phải của pager.
     portalUrl: String = "",
-    /** Ô search tab FILES (25/9): UI debounce rồi gọi cái này → qsrv /files/search. */
-    onSearchFiles: (suspend (String) -> com.jossephus.chuchu.ui.screens.Queue.FileSearchResult)? = null,
+    /** Ô search tab FILES (25/9): UI debounce rồi gọi cái này → qsrv /files/search (có hỗ trợ scope thư mục). */
+    onSearchFiles: (suspend (String, String) -> com.jossephus.chuchu.ui.screens.Queue.FileSearchResult)? = null,
     /** Trang mở khi vào màn (deep link "file portal" từ terminal → Files); null = giữ trang đang có. */
     initialMode: QueueMode? = null,
     /** Kênh "về HỘI THOẠI" khi bấm tab QUEUE; session-queue truyền null (không collect). */

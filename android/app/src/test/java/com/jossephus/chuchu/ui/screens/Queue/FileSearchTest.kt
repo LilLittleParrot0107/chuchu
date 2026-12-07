@@ -76,4 +76,13 @@ class FileSearchTest {
         assertEquals("readme.md", s.text)
         assertTrue(s.spanStyles.isEmpty())
     }
+
+    @Test
+    fun `highlight khop tieng Viet khong dau va duoi file`() {
+        val s = highlightName("THÂN THỊ CA-BÀI THU HOẠCH.docx", "than thi ca", Color.Red)
+        assertEquals("THÂN THỊ CA-BÀI THU HOẠCH.docx", s.text)
+        assertTrue("phải tô các từ tiếng Việt có dấu", s.spanStyles.isNotEmpty())
+        val highlighted = s.spanStyles.joinToString(" ") { s.text.substring(it.start, it.end) }
+        assertEquals("THÂN THỊ CA", highlighted)
+    }
 }

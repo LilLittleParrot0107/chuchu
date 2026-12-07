@@ -310,11 +310,11 @@ class QueueViewModel(
      * rồi gọi từ Dispatchers.IO. Chưa cấu hình Queue URL thì trả lỗi nhẹ nhàng
      * thay vì ném, ô search chỉ hiện dòng thông báo.
      */
-    suspend fun searchFiles(query: String): FileSearchResult {
+    suspend fun searchFiles(query: String, scope: String = ""): FileSearchResult {
         val c = client()
             ?: return FileSearchResult(emptyList(), 0, 0.0, error = "No qsrv URL in Settings")
         val result = withContext(Dispatchers.IO) {
-            when (val r = c.filesSearch(query)) {
+            when (val r = c.filesSearch(query, scope = scope)) {
                 is QueueClient.FilesSearch.Ok -> r.result
                 is QueueClient.FilesSearch.Failed ->
                     FileSearchResult(emptyList(), 0, 0.0, error = r.message)

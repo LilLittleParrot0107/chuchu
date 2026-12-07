@@ -421,9 +421,12 @@ class QueueClient(
      * từ thì từ nào cũng phải khớp trong đường dẫn; server xếp: khớp ở TÊN trước,
      * rồi mới sửa gần đây. Chặn luồng — gọi từ Dispatchers.IO.
      */
-    fun filesSearch(query: String, limit: Int = 80): FilesSearch {
+    fun filesSearch(query: String, limit: Int = 80, scope: String = ""): FilesSearch {
         val q = StringBuilder("/files/search?q=").append(URLEncoder.encode(query, "UTF-8"))
             .append("&limit=").append(limit)
+        if (scope.isNotBlank()) {
+            q.append("&scope=").append(URLEncoder.encode(scope.trim('/'), "UTF-8"))
+        }
         return try {
             val (code, body) = request(q.toString(), null)
             when (code) {
