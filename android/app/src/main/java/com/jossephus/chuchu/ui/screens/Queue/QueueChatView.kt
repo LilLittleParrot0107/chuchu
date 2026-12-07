@@ -192,9 +192,11 @@ internal fun QueueChatView(
     ) {
         if (lastIndex <= 0) return@LaunchedEffect
         if (anchoredPane != chat.pane) {
+            val switchingPane = anchoredPane != null
             anchoredPane = chat.pane
-            // Nếu listState được giữ từ tab khác (vd BubbleShell CHAT↔MONEY) đã cuộn sẵn, đừng ghi đè.
-            if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+            // Giữ vị trí cuộn sẵn khi remount cùng pane (vd BubbleShell CHAT↔MONEY),
+            // nhưng khi đổi sang pane khác phải luôn neo về tin cuối của user / đáy.
+            if (switchingPane || (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)) {
                 if (blocked != null) {
                     listState.scrollToBottom(lastIndex)
                 } else {

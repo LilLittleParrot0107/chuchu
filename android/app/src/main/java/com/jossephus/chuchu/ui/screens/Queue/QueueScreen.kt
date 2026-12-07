@@ -465,8 +465,15 @@ fun QueueScreen(
                 }
                 }
             }
+            // Nhận lambda mới mỗi lần recompose (như movableBottomBar) — KHÔNG capture `chat`
+            // trong `remember { movableContentOf { ... } }`, nếu không chat/messages bị đóng băng
+            // ở lần compose đầu tiên (mở session ra trống trơn).
             val movableThread = remember {
-                movableContentOf<WorkspaceDiff?, Modifier> { diffForHeader, threadMod ->
+                movableContentOf<@Composable () -> Unit> { content -> content() }
+            }
+            @Composable
+            fun threadContent(diffForHeader: WorkspaceDiff?) {
+                movableThread {
                     ChatThreadView(
                         chat = chat,
                         chatAgent = chatAgent,
@@ -484,7 +491,7 @@ fun QueueScreen(
                         onOpenDiff = { diffOpen = true },
                         composerFocus = composerFocus,
                         keyboard = keyboard,
-                        modifier = threadMod,
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
@@ -511,12 +518,12 @@ fun QueueScreen(
                                 .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
                         )
                         Column(Modifier.weight(1f).fillMaxHeight()) {
-                            movableThread(null, Modifier.weight(1f).fillMaxWidth())
+                            Box(Modifier.weight(1f).fillMaxWidth()) { threadContent(null) }
                             queueBottomBar()
                         }
                     }
                 } else {
-                    movableThread(chatDiff, Modifier.fillMaxWidth().weight(1f))
+                    Box(Modifier.fillMaxWidth().weight(1f)) { threadContent(chatDiff) }
                     if (railVisible) {
                         QueueAgentRail(
                             agents = agents,
