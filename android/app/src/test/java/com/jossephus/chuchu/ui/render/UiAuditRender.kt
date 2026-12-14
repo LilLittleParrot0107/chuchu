@@ -32,6 +32,7 @@ import com.jossephus.chuchu.ui.screens.Dbtop.DbtopGroup
 import com.jossephus.chuchu.ui.screens.Dbtop.DbtopTopBar
 import com.jossephus.chuchu.ui.screens.Dbtop.DbtopUiState
 import com.jossephus.chuchu.ui.screens.Dbtop.MoneyDisplay
+import com.jossephus.chuchu.ui.screens.Dbtop.OptionsAdvisorPane
 import com.jossephus.chuchu.ui.screens.Dbtop.PositionDetailPane
 import com.jossephus.chuchu.ui.screens.Dbtop.PositionsView
 import com.jossephus.chuchu.ui.screens.Dbtop.PositionsWide
@@ -151,7 +152,7 @@ class UiAuditRender {
     /** Dựng giống DbtopScreen: shell + top bar + KPI + band + trang [group]. */
     private fun shootDash(group: DbtopGroup, d: Dash, sel: Boolean = false) {
         val ui = DbtopUiState(state = d.state, everLoaded = true, spending = d.spending, flow = d.flow,
-            explorer = d.explorer, projects = d.projects, freshness = d.state.freshness())
+            explorer = d.explorer, freshness = d.state.freshness())
         val now = d.state.ts.takeIf { it > 0 } ?: (System.currentTimeMillis() / 1000)
         val perDay = ui.currentPerDay(now)
         val cap = d.state.cap.takeIf { it > 0 } ?: d.state.rows.sumOf { it.cap }.takeIf { it > 0 } ?: d.state.netWorth
@@ -187,8 +188,16 @@ class UiAuditRender {
                                     DbtopGroup.WATCH -> WatchlistMergedPane(
                                         items = d.state.buildWatchlist(d.spending?.px24 ?: emptyMap()),
                                         explorer = d.explorer, vndRate = d.spending?.usdVnd ?: 0.0)
-                                    DbtopGroup.PROJ -> ProjectsPane(payload = d.projects,
-                                        details = d.explorer?.details ?: emptyMap(), filter = ProjectFilter.ALL)
+                                    DbtopGroup.OPT -> OptionsAdvisorPane(
+                                        advisor = null,
+                                        sideFilter = com.jossephus.chuchu.data.model.dbtop.OptionsSideFilter.ALL,
+                                        expiryFilter = null,
+                                        execMode = com.jossephus.chuchu.data.model.dbtop.OptionsExecMode.MAKER,
+                                        nowSec = now,
+                                        onSideFilter = {},
+                                        onExpiryFilter = {},
+                                        onExecMode = {},
+                                    )
                                 }
                             }
                         }
@@ -221,7 +230,7 @@ class UiAuditRender {
     @Test fun bubbleMoney() {
         val d = dash(); assumeTrue(d != null)
         val ui = DbtopUiState(state = d!!.state, everLoaded = true, spending = d.spending, flow = d.flow,
-            explorer = d.explorer, projects = d.projects, freshness = d.state.freshness())
+            explorer = d.explorer, freshness = d.state.freshness())
         for ((label, w, h) in bubbleSizes) shoot("bubble-money-$label", w, h) {
             Column(Modifier.fillMaxSize()) {
                 com.jossephus.chuchu.ui.bubble.BubbleBand(title = "Money", titleColor = ChuColors.current.textPrimary,
@@ -302,7 +311,7 @@ class UiAuditRender {
     @Test fun dashPosSelected() { val d = dash(); assumeTrue(d != null); shootDash(DbtopGroup.POS, d!!, sel = true) }
     @Test fun dashSpend() { val d = dash(); assumeTrue(d != null); shootDash(DbtopGroup.SPEND, d!!) }
     @Test fun dashWatch() { val d = dash(); assumeTrue(d != null); shootDash(DbtopGroup.WATCH, d!!) }
-    @Test fun dashProj() { val d = dash(); assumeTrue(d != null); shootDash(DbtopGroup.PROJ, d!!) }
+    @Test fun dashOpt() { val d = dash(); assumeTrue(d != null); shootDash(DbtopGroup.OPT, d!!) }
 
     // ─────────────────────────────── CHAT ───────────────────────────────
 

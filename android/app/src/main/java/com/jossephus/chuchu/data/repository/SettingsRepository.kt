@@ -115,14 +115,14 @@ class SettingsRepository(context: Context) {
         }
 
     /**
-     * Bảng dự án (23/10) — `mkt discover2` ghi riêng file này thay vì nhét vào
-     * explorer.json, để tab PROJECTS không phụ thuộc nhịp của explorer.
+     * options_advisor.json do `debank/collect/options_advisor.js` sinh mỗi vòng quét —
+     * nguồn cho tab OPT (thay cho tab PROJ đã tạm dừng).
      */
-    val resolvedProjectsUrl: String
+    val resolvedOptionsAdvisorUrl: String
         get() {
             val portal = _webPortalUrl.value.trim().trimEnd('/')
             val base = if (portal.isNotEmpty()) portal else DEFAULT_WEB_PORTAL_URL.trimEnd('/')
-            return "$base/chuchu/market/out/projects.json"
+            return "$base/chuchu/debank/options_advisor.json"
         }
 
     /** Che do hien tien cua dashboard (USD/VND/HIDDEN) — nho qua cac lan mo app. */

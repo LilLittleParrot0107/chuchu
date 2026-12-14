@@ -4,13 +4,14 @@ import android.app.Application
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.jossephus.chuchu.data.model.explorer.ProjectsPayload
-import com.jossephus.chuchu.ui.screens.Dbtop.ProjectFilter
 import com.jossephus.chuchu.data.model.dbtop.DappRow
 import com.jossephus.chuchu.data.model.dbtop.DataFreshness
 import com.jossephus.chuchu.data.model.dbtop.DbtopJson
 import com.jossephus.chuchu.data.model.dbtop.DbtopState
 import com.jossephus.chuchu.data.model.dbtop.FlowState
+import com.jossephus.chuchu.data.model.dbtop.OptionsAdvisorState
+import com.jossephus.chuchu.data.model.dbtop.OptionsExecMode
+import com.jossephus.chuchu.data.model.dbtop.OptionsSideFilter
 import com.jossephus.chuchu.data.model.dbtop.SpendingState
 import com.jossephus.chuchu.data.model.explorer.ExplorerState
 import com.jossephus.chuchu.data.model.explorer.decodeExplorer
@@ -50,7 +51,7 @@ enum class DbtopGroup(val tab: String, val pages: IntRange) {
     POS("POS", 0..0),
     WATCH("WATCH", 1..1),
     SPEND("SPEND", 2..2),
-    PROJ("PROJ", 3..3);
+    OPT("OPT", 3..3);
 
     val firstPage: Int get() = pages.first
 
@@ -58,9 +59,9 @@ enum class DbtopGroup(val tab: String, val pages: IntRange) {
         const val PAGE_COUNT = 4
 
         // Total (29/9 review): page lạ (vd state cũ sau khi đổi số trang) không được
-        // ném — âm về POS, vượt về PROJ (cuối).
+        // ném — âm về POS, vượt về OPT (cuối).
         fun groupOf(page: Int): DbtopGroup =
-            entries.firstOrNull { page in it.pages } ?: if (page < 0) POS else PROJ
+            entries.firstOrNull { page in it.pages } ?: if (page < 0) POS else OPT
     }
 }
 
@@ -227,12 +228,13 @@ data class DbtopUiState(
     val spending: SpendingState? = null,
     /** flow.json (22/9): dòng USDC/USDT vào/ra ví chính; null = chưa tải được. */
     val flow: FlowState? = null,
-    /** explorer.json: dossier + trend/gain/yield. (X buzz và follow đã bỏ 23/10.) */
+    /** explorer.json: trend/gain cho tab WATCH. */
     val explorer: ExplorerState? = null,
-    /** projects.json (23/10): bảng dự án duy nhất — nguồn của tab PROJ. */
-    val projects: ProjectsPayload? = null,
-    /** Bộ lọc đang chọn trong tab PROJECTS (nhớ qua các lần đổi tab trong phiên). */
-    val projFilter: ProjectFilter = ProjectFilter.ALL,
+    /** options_advisor.json: bộ quét & dẫn dắt kèo option cho tab OPT (thay PROJ). */
+    val optionsAdvisor: OptionsAdvisorState? = null,
+    val optSideFilter: OptionsSideFilter = OptionsSideFilter.ALL,
+    val optExpiryFilter: String? = null,
+    val optExecMode: OptionsExecMode = OptionsExecMode.MAKER,
     val moneyDisplay: MoneyDisplay = MoneyDisplay.USD,
     /** Giá CoinGecko theo mã coin cho tab WATCH (12/11); rỗng = dùng giá DeBank. */
     val cgQuotes: Map<String, CgQuote> = emptyMap(),
@@ -277,8 +279,8 @@ class DbtopViewModel(
     private var flowClientUrl: String? = null
     private var explorerClient: JsonFileClient<ExplorerState>? = null
     private var explorerClientUrl: String? = null
-    private var projectsClient: JsonFileClient<ProjectsPayload>? = null
-    private var projectsClientUrl: String? = null
+    private var optionsClient: JsonFileClient<OptionsAdvisorState>? = null
+    private var optionsClientUrl: String? = null
     private val refreshMutex = Mutex()
 
     init {
@@ -333,12 +335,12 @@ class DbtopViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val sp = cacheManager.loadAux("spending")?.let { j -> runCatching { DbtopJson.decodeFromString(SpendingState.serializer(), j) }.getOrNull() }
             val fl = cacheManager.loadAux("flow")?.let { j -> runCatching { DbtopJson.decodeFromString(FlowState.serializer(), j) }.getOrNull() }
-            val pr = cacheManager.loadAux("projects")?.let { j -> runCatching { DbtopJson.decodeFromString(ProjectsPayload.serializer(), j) }.getOrNull() }
+            val opt = cacheManager.loadAux("options_advisor")?.let { j -> runCatching { DbtopJson.decodeFromString(OptionsAdvisorState.serializer(), j) }.getOrNull() }
             _ui.update {
                 it.copy(
                     spending = it.spending ?: sp,
                     flow = it.flow ?: fl,
-                    projects = it.projects ?: pr,
+                    optionsAdvisor = it.optionsAdvisor ?: opt,
                 )
             }
         }
@@ -432,15 +434,15 @@ class DbtopViewModel(
         // 304 thì giữ bản cũ, không làm đỏ cả màn.
         val spendingSrc = getOrCreateSpendingClient()
         val flowSrc = getOrCreateFlowClient()
-        val projectsSrc = getOrCreateProjectsClient()
+        val optionsSrc = getOrCreateOptionsClient()
         val explorerSrc = getOrCreateExplorerClient()
         val fetched = coroutineScope {
             val spending = async(Dispatchers.IO) { spendingSrc.fetch() }
             val flow = async(Dispatchers.IO) { flowSrc.fetch() }
-            val projects = async(Dispatchers.IO) { projectsSrc.fetch() }
+            val options = async(Dispatchers.IO) { optionsSrc.fetch() }
             val explorer = async(Dispatchers.IO) { explorerSrc.fetch() }
             val main = async(Dispatchers.IO) { httpClient.fetch(forceRefresh = !isBackgroundPoll) }
-            AuxResults(spending.await(), flow.await(), projects.await(), explorer.await()) to main.await()
+            AuxResults(spending.await(), flow.await(), options.await(), explorer.await()) to main.await()
         }
         val (aux, mainResult) = fetched
         val spendingResult = aux.spending
@@ -453,10 +455,10 @@ class DbtopViewModel(
             _ui.update { it.copy(flow = flowResult.state) }
             withContext(Dispatchers.IO) { cacheManager.saveAux("flow", flowResult.raw) }
         }
-        val projectsResult = aux.projects
-        if (projectsResult is JsonFileClient.FetchResult.Fresh) {
-            _ui.update { it.copy(projects = projectsResult.state) }
-            withContext(Dispatchers.IO) { cacheManager.saveAux("projects", projectsResult.raw) }
+        val optionsResult = aux.options
+        if (optionsResult is JsonFileClient.FetchResult.Fresh) {
+            _ui.update { it.copy(optionsAdvisor = optionsResult.state) }
+            withContext(Dispatchers.IO) { cacheManager.saveAux("options_advisor", optionsResult.raw) }
         }
         // 26/10 (user: "cả lô token cũng mất luôn"): tab WATCH trống cả danh sách
         // token LẪN gainers, cả hai đều đọc từ `ui.explorer`. Trước đây nhánh này
@@ -526,7 +528,7 @@ class DbtopViewModel(
     private class AuxResults(
         val spending: JsonFileClient.FetchResult<SpendingState>,
         val flow: JsonFileClient.FetchResult<FlowState>,
-        val projects: JsonFileClient.FetchResult<ProjectsPayload>,
+        val options: JsonFileClient.FetchResult<OptionsAdvisorState>,
         val explorer: JsonFileClient.FetchResult<ExplorerState>,
     )
 
@@ -550,9 +552,17 @@ class DbtopViewModel(
         }
     }
 
-    /** Đặt bộ lọc tab PROJECTS: chỉ đổi state cục bộ, không gọi mạng. */
-    fun setProjectFilter(f: ProjectFilter) {
-        _ui.update { it.copy(projFilter = f) }
+    /** Bộ lọc cục bộ tab OPT: đổi tức thì, không gọi mạng. */
+    fun setOptSideFilter(f: OptionsSideFilter) {
+        _ui.update { it.copy(optSideFilter = f) }
+    }
+
+    fun setOptExpiryFilter(label: String?) {
+        _ui.update { it.copy(optExpiryFilter = label) }
+    }
+
+    fun setOptExecMode(m: OptionsExecMode) {
+        _ui.update { it.copy(optExecMode = m) }
     }
 
     /** Lý do lỗi explorer.json đã báo gần nhất — chỉ báo lại khi lý do ĐỔI. */
@@ -573,13 +583,13 @@ class DbtopViewModel(
         )
     }
 
-    private fun getOrCreateProjectsClient(): JsonFileClient<ProjectsPayload> {
-        val url = settings.resolvedProjectsUrl
-        val existing = projectsClient
-        if (existing != null && url == projectsClientUrl) return existing
-        return JsonFileClient(url, ProjectsPayload.serializer(), connectTimeoutMs = 10_000, readTimeoutMs = 15_000).also {
-            projectsClient = it
-            projectsClientUrl = url
+    private fun getOrCreateOptionsClient(): JsonFileClient<OptionsAdvisorState> {
+        val url = settings.resolvedOptionsAdvisorUrl
+        val existing = optionsClient
+        if (existing != null && url == optionsClientUrl) return existing
+        return JsonFileClient(url, OptionsAdvisorState.serializer(), connectTimeoutMs = 10_000, readTimeoutMs = 15_000).also {
+            optionsClient = it
+            optionsClientUrl = url
         }
     }
 

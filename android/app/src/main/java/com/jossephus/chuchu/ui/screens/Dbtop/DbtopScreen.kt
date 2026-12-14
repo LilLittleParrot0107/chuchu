@@ -317,12 +317,15 @@ fun DbtopScreen(
                         moneyDisplay = ui.moneyDisplay,
                         vndRate = ui.spending?.usdVnd ?: 0.0,
                     )
-                    DbtopGroup.PROJ -> ProjectsPane(
-                        payload = ui.projects,
-                        details = ui.explorer?.details ?: emptyMap(),
-                        radar = ui.explorer?.radar ?: emptyList(),
-                        filter = ui.projFilter,
-                        onFilter = viewModel::setProjectFilter,
+                    DbtopGroup.OPT -> OptionsAdvisorPane(
+                        advisor = ui.optionsAdvisor,
+                        sideFilter = ui.optSideFilter,
+                        expiryFilter = ui.optExpiryFilter,
+                        execMode = ui.optExecMode,
+                        nowSec = nowSec,
+                        onSideFilter = viewModel::setOptSideFilter,
+                        onExpiryFilter = viewModel::setOptExpiryFilter,
+                        onExecMode = viewModel::setOptExecMode,
                     )
                     }
                 }
