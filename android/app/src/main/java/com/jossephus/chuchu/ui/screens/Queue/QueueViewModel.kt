@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.data.network.InboxUploader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -56,6 +57,8 @@ data class ChatUiState(
     val loadingOlder: Boolean = false,
     val sending: Boolean = false,
     val uploading: Boolean = false,
+    /** Tiến độ khi tải nhiều file cùng lúc (vd `"2/4"`); null khi nghỉ hoặc chỉ 1 file. */
+    val uploadProgress: String? = null,
     val error: String? = null,
     val updatedAt: Long = 0L,
     val context: ChatContext? = null,
@@ -373,6 +376,7 @@ class QueueViewModel(
     private var cachedClientToken = ""
     private var cachedClient: QueueClient? = null
     private val refreshMutex = Mutex()
+    private val uploadMutex = Mutex()
     private val feedbackSerial = AtomicLong(0)
 
     private fun postFeedback(
@@ -760,29 +764,47 @@ class QueueViewModel(
     }
 
     /**
-     * ⊕ trong màn chat (16/9): tải file lên `~/inbox` trên host qua dufs (cùng đường với ⊕ của
-     * terminal, không cần tài khoản) rồi trả về đường dẫn để dán vào tin. null nếu hỏng (đã báo).
+     * ⊕ trong màn chat (16/9): tải một hoặc nhiều file tuần tự lên `~/inbox` trên host qua dufs
+     * (cùng đường với ⊕ của terminal; chạy tuần tự để tránh HEAD→PUT đua nhau khi trùng tên file)
+     * rồi trả về danh sách đường dẫn đã tải thành công để dán vào tin.
      */
-    suspend fun uploadToInbox(name: String, length: Long, open: () -> java.io.InputStream?): String? {
+    suspend fun uploadToInbox(items: List<InboxUploadItem>): List<String> {
+        if (items.isEmpty()) return emptyList()
         val portal = settings.webPortalUrl.value.trim().trimEnd('/')
-        if (portal.isBlank()) { postFeedback("", "No Web portal URL in Settings", QueueFeedbackTone.Error); return null }
+        if (portal.isBlank()) {
+            postFeedback("", "No Web portal URL in Settings", QueueFeedbackTone.Error)
+            return emptyList()
+        }
         val pane = _chat.value.pane
         val home = _chat.value.home.ifBlank { "/home/a" }
-        _chat.update { it.copy(uploading = true) }
-        try {
-            val result = withContext(Dispatchers.IO) {
-                val input = open() ?: return@withContext InboxUploader.Result.Failed("Could not open the file")
-                input.use { InboxUploader("${portal.removeSuffix("/home")}/home/inbox").put(name, it, length) }
-            }
-            return when (result) {
-                is InboxUploader.Result.Ok -> {
-                    postFeedback("", "Uploaded ${result.name}", QueueFeedbackTone.Success)
-                    "$home/inbox/${result.name}"
+        val uploader = InboxUploader("${portal.removeSuffix("/home")}/home/inbox")
+        return uploadMutex.withLock {
+            val batch = try {
+                runInboxUploadBatch(
+                    items = items,
+                    onProgress = { progress ->
+                        if (_chat.value.pane == pane) {
+                            _chat.update { it.copy(uploading = true, uploadProgress = progress) }
+                        }
+                    },
+                    uploadOne = { item ->
+                        withContext(Dispatchers.IO) {
+                            val input = item.open()
+                                ?: return@withContext InboxUploader.Result.Failed("Could not open the file")
+                            input.use { uploader.put(item.name, it, item.length) }
+                        }
+                    },
+                )
+            } finally {
+                if (_chat.value.pane == pane) {
+                    _chat.update { it.copy(uploading = false, uploadProgress = null) }
                 }
-                is InboxUploader.Result.Failed -> { postFeedback(result.message, "Upload failed", QueueFeedbackTone.Error); null }
             }
-        } finally {
-            if (_chat.value.pane == pane) _chat.update { it.copy(uploading = false) }
+            val feedback = formatUploadBatchFeedback(batch.uploadedNames, batch.failedCount, batch.lastError)
+            if (feedback.raw.isNotBlank() || feedback.fallback.isNotBlank()) {
+                postFeedback(feedback.raw, feedback.fallback, feedback.tone)
+            }
+            batch.uploadedNames.map { "$home/inbox/$it" }
         }
     }
 
@@ -1195,5 +1217,77 @@ class QueueViewModel(
                     throw IllegalArgumentException("Unknown ViewModel class: " + modelClass.name)
                 }
             }
+    }
+}
+
+/** Một file người dùng chọn từ picker để tải lên `~/inbox`. */
+data class InboxUploadItem(
+    val name: String,
+    val length: Long,
+    val open: () -> java.io.InputStream?,
+)
+
+internal data class UploadBatchResult(
+    val uploadedNames: List<String>,
+    val failedCount: Int,
+    val lastError: String?,
+)
+
+internal data class UploadBatchFeedback(
+    val raw: String,
+    val fallback: String,
+    val tone: QueueFeedbackTone,
+)
+
+/** Chạy tuần tự cả lô upload; lỗi từng file không ngắt các file còn lại, trừ huỷ coroutine. */
+internal suspend fun runInboxUploadBatch(
+    items: List<InboxUploadItem>,
+    onProgress: (String?) -> Unit,
+    uploadOne: suspend (InboxUploadItem) -> InboxUploader.Result,
+): UploadBatchResult {
+    val total = items.size
+    val uploadedNames = mutableListOf<String>()
+    var failed = 0
+    var lastError: String? = null
+    items.forEachIndexed { index, item ->
+        onProgress(if (total > 1) "${index + 1}/$total" else null)
+        val result = try {
+            uploadOne(item)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            InboxUploader.Result.Failed(e.message ?: e.javaClass.simpleName)
+        }
+        when (result) {
+            is InboxUploader.Result.Ok -> uploadedNames += result.name
+            is InboxUploader.Result.Failed -> {
+                failed++
+                lastError = result.message
+            }
+        }
+    }
+    return UploadBatchResult(uploadedNames, failed, lastError)
+}
+
+internal fun formatUploadBatchFeedback(
+    uploadedNames: List<String>,
+    failedCount: Int,
+    lastError: String?,
+): UploadBatchFeedback {
+    val err = lastError?.trim()?.takeIf { it.isNotBlank() }
+    val ok = uploadedNames.size
+    return when {
+        ok == 0 && failedCount <= 0 -> UploadBatchFeedback("", "", QueueFeedbackTone.Success)
+        failedCount == 0 && ok == 1 -> UploadBatchFeedback("", "Uploaded ${uploadedNames.first()}", QueueFeedbackTone.Success)
+        failedCount == 0 -> UploadBatchFeedback("", "Uploaded $ok files", QueueFeedbackTone.Success)
+        ok > 0 -> {
+            val base = "Uploaded $ok, $failedCount failed"
+            UploadBatchFeedback(if (err != null) "$base: $err" else base, base, QueueFeedbackTone.Warning)
+        }
+        failedCount == 1 -> UploadBatchFeedback(err.orEmpty(), "Upload failed", QueueFeedbackTone.Error)
+        else -> {
+            val base = "$failedCount uploads failed"
+            UploadBatchFeedback(if (err != null) "$base: $err" else base, base, QueueFeedbackTone.Error)
+        }
     }
 }

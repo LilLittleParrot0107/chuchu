@@ -196,6 +196,7 @@ class ChatSnapshotCache(private val maxPanes: Int = MAX_CHAT_SNAPSHOTS) {
             // khoá vĩnh viễn). Đều là trạng thái của request đang bay, không phải dữ liệu.
             loadingOlder = false,
             uploading = false,
+            uploadProgress = null,
             blocked = null,
             answered = null,
             error = null,

@@ -7,10 +7,14 @@ import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuButton
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
+import android.net.Uri
 import android.provider.OpenableColumns
+import com.jossephus.chuchu.ui.screens.Files.shellQuotePath
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Row
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.drop
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -128,8 +132,8 @@ fun QueueScreen(
     launchDirs: List<LaunchDir> = emptyList(),
     onLaunchOpen: () -> Unit = {},
     onLaunch: (agent: String, cwd: String, prompt: String) -> Unit = { _, _, _ -> },
-    /** ⊕ trong chat: tải file lên ~/inbox trên host, trả đường dẫn để dán vào tin (null = hỏng). */
-    onUploadToInbox: suspend (name: String, length: Long, open: () -> java.io.InputStream?) -> String? = { _, _, _ -> null },
+    /** ⊕ trong chat: tải 1 hoặc nhiều file lên ~/inbox trên host, trả danh sách đường dẫn đã xong. */
+    onUploadToInbox: suspend (List<InboxUploadItem>) -> List<String> = { emptyList() },
     /** Cỡ chữ terminal (sp) để tin trong chat cùng cỡ với terminal. */
     chatFontSizeSp: Float = 0f,
     modifier: Modifier = Modifier,
@@ -267,27 +271,26 @@ fun QueueScreen(
     }
     val onUploadNow by rememberUpdatedState(onUploadToInbox)
     val onShowFeedbackNow by rememberUpdatedState(onShowFeedback)
-    // ⊕ trong chat: chọn file → tải lên ~/inbox qua dufs → dán đường dẫn vào ô gõ (user 16/9).
-    val attachLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        var name = "file"
-        var size = -1L
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-            if (c.moveToFirst()) {
-                c.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let { i -> c.getString(i)?.let { name = it } }
-                c.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 }?.let { i -> if (!c.isNull(i)) size = c.getLong(i) }
-            }
-        }
-        val safeName = name.replace(Regex("[/\\\\\u0000]"), "_")
+    // ⊕ trong chat: chọn 1 hoặc nhiều file → tải lên ~/inbox qua dufs → dán đường dẫn vào ô gõ.
+    val attachLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
         // Đọc qua chatNow (rememberUpdatedState) để so đúng pane HIỆN TẠI sau khi suspend upload.
         val targetPane = chatNow.pane
         chatScope.launch {
-            val path = onUploadNow(safeName, size) { context.contentResolver.openInputStream(uri) }
-            if (path == null) return@launch
+            val items = withContext(Dispatchers.IO) {
+                uris.mapIndexed { index, uri -> resolveUploadItem(context, uri, index) }
+            }
+            val paths = onUploadNow(items)
+            if (paths.isEmpty()) return@launch
             if (chatNow.pane == targetPane) {
-                prompt = if (prompt.isBlank()) path else prompt.trimEnd() + " " + path
+                prompt = appendUploadedPaths(prompt, paths)
             } else {
-                onShowFeedbackNow("Uploaded for another session — path not inserted", QueueFeedbackTone.Warning)
+                val msg = if (paths.size == 1) {
+                    "Uploaded for another session — path not inserted"
+                } else {
+                    "Uploaded ${paths.size} files for another session — paths not inserted"
+                }
+                onShowFeedbackNow(msg, QueueFeedbackTone.Warning)
             }
         }
     }
@@ -448,9 +451,15 @@ fun QueueScreen(
                                 minHeight = 34.dp,
                             ) {
                                 ChuText(
-                                    if (chat.uploading) "…" else "⊕",
+                                    when {
+                                        !chat.uploading -> "⊕"
+                                        chat.uploadProgress != null -> chat.uploadProgress
+                                        else -> "…"
+                                    },
                                     style = ChuTypography.current.label.copy(fontWeight = FontWeight.Bold),
                                     color = if (chat.uploading) colors.disabledText else colors.textMuted,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -793,4 +802,46 @@ internal fun queueBackAction(chatOpen: Boolean, mode: QueueMode): QueueBackActio
     chatOpen -> QueueBackAction.CloseChat
     mode != QueueMode.Threads -> QueueBackAction.GoToThreads
     else -> QueueBackAction.Leave
+}
+
+private fun resolveUploadItem(context: Context, uri: Uri, index: Int): InboxUploadItem {
+    var name: String? = null
+    var size = -1L
+    runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null,
+        )?.use { c ->
+            if (c.moveToFirst()) {
+                c.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let { i ->
+                    if (!c.isNull(i)) name = c.getString(i)
+                }
+                c.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 }?.let { i ->
+                    if (!c.isNull(i)) size = c.getLong(i)
+                }
+            }
+        }
+    }
+    val fallback = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        ?: "file_${index + 1}"
+    val safeName = (name?.takeIf { it.isNotBlank() } ?: fallback).replace(Regex("[/\\\\\u0000]"), "_")
+    return InboxUploadItem(safeName, size) { context.contentResolver.openInputStream(uri) }
+}
+
+/**
+ * Ghép một hoặc nhiều đường dẫn vừa tải lên vào ô gõ chat.
+ * Dùng [shellQuotePath] để tên file có khoảng trắng không dính lẫn khi chèn nhiều file liền nhau;
+ * tên sạch vẫn giữ nguyên không bọc nháy.
+ */
+internal fun appendUploadedPaths(prompt: String, paths: List<String>): String {
+    if (paths.isEmpty()) return prompt
+    val joined = paths.joinToString(" ") { shellQuotePath(it) }
+    return when {
+        prompt.isBlank() -> joined
+        prompt.endsWith('\n') -> prompt + joined
+        else -> prompt.trimEnd() + " " + joined
+    }
 }
