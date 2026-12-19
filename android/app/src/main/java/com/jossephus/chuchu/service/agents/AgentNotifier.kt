@@ -310,6 +310,10 @@ object AgentNotifier {
         // nở nổi activity (đầu bubble thành rác bấm không ăn).
         // quiet = app đang mở: đầu bubble đè lên chính app là lỗi 20/10, chỉ để trong khay.
         val bubbleWindow = SettingsRepository.getInstance(context).bubbleWindowEnabled.value && !snapshot.quiet
+        // Alert thường tự hết hạn sau 24h; nếu app không mở lại, notification cũ
+        // không nằm trong shade mãi để SystemUI bung bubble lại. Neo giữ cửa sổ
+        // bubble thì KHÔNG timeout (xoá neo là dỡ bubble đang mở).
+        if (!anchored) builder.setTimeoutAfter(24L * 3600_000L)
         val bubbleMetadata = if (!bubbleWindow) null else runCatching { buildBubbleMetadata(context, pane, shortcutId) }
             .onFailure { error ->
                 // Dựng metadata ném lỗi (shortcut không long-lived, id lạ…) thì đường
@@ -399,6 +403,28 @@ object AgentNotifier {
             // vẫn phải nhớ để [onBubbleClosed] dọn lúc cửa sổ đóng.
             AlertExit.Leave -> anchoredPanes += pane
             AlertExit.Cancel -> clear(context, pane)
+        }
+    }
+
+    /**
+     * Dọn alert cũ hơn [maxAgeMs] còn sót trong shade (process trước, app không mở
+     * lại). Không đụng bubble đang mở vì notification là neo của cửa sổ.
+     */
+    fun cancelStale(context: Context, maxAgeMs: Long = 24L * 3600_000L) = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        runCatching {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return@runCatching
+            for (status in manager.activeNotifications) {
+                if (status.notification.channelId != CHANNEL_ALERTS) continue
+                val pane = status.tag ?: continue
+                if (now - status.postTime > maxAgeMs && !BubblePresence.isOpen(pane)) {
+                    clear(context, pane)
+                }
+            }
+        }.onFailure { Log.w(TAG, "cancelStale active scan failed", it) }
+        // lastAlerts trong process (notification có thể đã bị SystemUI gỡ khỏi active).
+        for ((pane, snap) in lastAlerts.toList()) {
+            if (now - snap.at > maxAgeMs && !BubblePresence.isOpen(pane)) clear(context, pane)
         }
     }
 

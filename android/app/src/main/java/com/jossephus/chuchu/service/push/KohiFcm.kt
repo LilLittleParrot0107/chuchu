@@ -105,9 +105,10 @@ class KohiFcmService : FirebaseMessagingService() {
         if (pane.isBlank()) return
         val name = d["name"].orEmpty()
         val text = d["text"].orEmpty()
+        val pushTs = d["ts"]?.toLongOrNull() ?: 0L
         Thread {
             runCatching {
-                AgentWatch.onPush(applicationContext, pane, kind, name, text)
+                AgentWatch.onPush(applicationContext, pane, kind, name, text, pushTs)
             }.onFailure { Log.w("KohiFcm", "push tick failed", it) }
         }.start()
     }

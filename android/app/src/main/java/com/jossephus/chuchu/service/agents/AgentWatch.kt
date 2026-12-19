@@ -44,6 +44,9 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object AgentWatch {
     private const val TAG = "AgentWatch"
+    /** FCM có TTL 120s ở qsrv; quá 3 phút là push đến muộn (máy offline/Doze) —
+     *  không được dựng bubble cho session đã xong từ lâu. */
+    private const val PUSH_MAX_AGE_S = 180L
 
     private val guardScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val guardLock = Any()
@@ -88,6 +91,9 @@ object AgentWatch {
         // KHÔNG tăng generation ở resume(): 2 FCM đến sát nhau cùng gọi resume() sẽ làm
         // tick() đang bay của push 1 bị huỷ oan thành Tick.Failed → rơi vào offline fallback.
         AgentNotifier.ensureChannels(app)
+        // Dọn bubble/alert cũ hơn 24h (kể cả notification của process trước còn sót
+        // trong shade) — SystemUI có thể bung lại notification cũ khi có noti mới.
+        AgentNotifier.cancelStale(app)
         runCatching { KohiFcm.ensureRegistered(app) }
             .onFailure { Log.w(TAG, "FCM register failed", it) }
         AgentWatchScheduler.schedule(app, WATCH_FIRST_ALARM_MS)
@@ -122,12 +128,18 @@ object AgentWatch {
         kind: AgentAlertKind,
         agentName: String,
         text: String,
+        pushTs: Long = 0L,
     ) {
         val app = context.applicationContext
         val settings = SettingsRepository.getInstance(app)
         if (!settings.agentAlertsEnabled.value ||
             !NotificationManagerCompat.from(app).areNotificationsEnabled()
         ) {
+            return
+        }
+        val nowSec = System.currentTimeMillis() / 1000
+        if (pushTs > 0 && nowSec - pushTs > PUSH_MAX_AGE_S) {
+            BubbleDiag.report(app, "push-old", pane, "age=${nowSec - pushTs}s kind=$kind")
             return
         }
         // App đang mở (6/11, học Paseo): chỉ nuốt khi anh đang nhìn ĐÚNG phiên đó (màn chat
@@ -305,6 +317,7 @@ object AgentWatch {
                 }
             }
             store.save(fetch.state.rev, snaps)
+            AgentNotifier.cancelStale(context)
             // Tạo sẵn shortcut cho mọi pane đang thấy — bubble cần shortcut CÓ SẴN
             // từ trước lúc notification nổ (xem AgentNotifier.primeShortcuts).
             runCatching { AgentNotifier.primeShortcuts(context, snaps.map { it.pane to it.name }) }
