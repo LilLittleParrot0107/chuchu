@@ -1,9 +1,6 @@
 package com.jossephus.chuchu.ui.bubble
 
 import android.app.Application
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +25,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,8 +37,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import com.jossephus.chuchu.ui.components.KohiFeedbackBand
@@ -118,28 +112,6 @@ fun BubbleShell(
     // Draft/scroll thuộc về shell, không thuộc pane: đổi CHAT↔MONEY không được
     // xoá chữ đang gõ hoặc nhảy về tin cũ.
     var prompt by rememberSaveable { mutableStateOf("") }
-    // Bubble là cửa sổ riêng: mở browser ở task khác làm Android collapse bubble và
-    // destroy activity; link trong bubble chỉ copy — user tự mở browser khi muốn.
-    val context = LocalContext.current
-    val clipboard = remember(context) {
-        context.getSystemService(ClipboardManager::class.java)
-    }
-    val uriHandler = remember(context, clipboard) {
-        object : UriHandler {
-            override fun openUri(uri: String) {
-                val text = uri.trim()
-                if (text.isEmpty()) return
-                val copied = clipboard != null && runCatching {
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Link", text))
-                }.isSuccess
-                Toast.makeText(
-                    context,
-                    if (copied) "Link copied" else "Couldn't copy link",
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
-        }
-    }
     val listState = rememberLazyListState()
     var lastChatPane by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -179,7 +151,6 @@ fun BubbleShell(
     }
     ObserveQueueConnectivity(queueVm)
 
-    CompositionLocalProvider(LocalUriHandler provides uriHandler) {
     Column(
         Modifier
             .fillMaxSize()
@@ -216,7 +187,6 @@ fun BubbleShell(
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
         }
-    }
     }
 }
 
