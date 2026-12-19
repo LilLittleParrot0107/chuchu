@@ -63,12 +63,14 @@ import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.offset
 import com.jossephus.chuchu.ui.components.KohiCommandBand
 import com.jossephus.chuchu.ui.components.KohiCompactAction
+import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.components.KohiFeedbackBand
 import com.jossephus.chuchu.ui.components.KohiNoticeBand
 import com.jossephus.chuchu.ui.components.ChuText
@@ -128,10 +130,18 @@ fun QueueScreen(
     initialMode: QueueMode? = null,
     /** Kênh "về HỘI THOẠI" khi bấm tab QUEUE; session-queue truyền null (không collect). */
     homeRequests: kotlinx.coroutines.flow.Flow<Unit>? = null,
-    // NEW SESSION (23/9): tấm trượt đáy chọn agent · thư mục · lệnh → qsrv mở phiên.
+    // SESSION: tấm trượt đáy NEW (agent · folder · model · prompt) / RESUME (session cũ).
     launchDirs: List<LaunchDir> = emptyList(),
+    launchSessions: LaunchSessionsState = LaunchSessionsState(),
+    launchModels: ModelsUiState? = null,
     onLaunchOpen: () -> Unit = {},
-    onLaunch: (agent: String, cwd: String, prompt: String) -> Unit = { _, _, _ -> },
+    onLoadLaunchModels: (String, String) -> Unit = { _, _ -> },
+    onLoadSessions: () -> Unit = {},
+    onLaunch: (LaunchRequest) -> Unit = {},
+    // Model đang dùng của pane chat + picker (opencode qua API, agy /model).
+    chatModels: ModelsUiState? = null,
+    onLoadChatModels: () -> Unit = {},
+    onSwitchModel: (String, String, String?) -> Unit = { _, _, _ -> },
     /** ⊕ trong chat: tải 1 hoặc nhiều file lên ~/inbox trên host, trả danh sách đường dẫn đã xong. */
     onUploadToInbox: suspend (List<InboxUploadItem>) -> List<String> = { emptyList() },
     /** Cỡ chữ terminal (sp) để tin trong chat cùng cỡ với terminal. */
@@ -197,9 +207,12 @@ fun QueueScreen(
         )
     }
     val chatScope = rememberCoroutineScope()
-    // Tấm NEW SESSION (23/9): mở là nạp danh sách thư mục gợi ý.
+    // Tấm SESSION: mở là nạp thư mục gợi ý + danh sách session cũ.
     var launchOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(launchOpen) { if (launchOpen) onLaunchOpen() }
+    // Tấm chọn model của pane đang chat.
+    var modelSheet by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(chat.pane) { modelSheet = false }
 
     // HorizontalPager: vuốt trái/phải giữa HỘI THOẠI (0) ↔ FILES (1) ↔ MACHINE (2).
     // Trang pager LÀ chế độ màn — nguồn sự thật duy nhất (21/9). Trước đây còn biến `mode`
@@ -250,12 +263,26 @@ fun QueueScreen(
     if (launchOpen) {
         QueueLaunchSheet(
             dirs = launchDirs,
+            sessions = launchSessions,
+            models = launchModels,
             onDismiss = { launchOpen = false },
-            onStart = { agent, cwd, text ->
+            onLoadModels = onLoadLaunchModels,
+            onLoadSessions = onLoadSessions,
+            onStart = { req ->
                 launchOpen = false
-                onLaunch(agent, cwd, text)
+                onLaunch(req)
             },
         )
+    }
+    if (modelSheet && chatOpen) {
+        KohiBottomSheet(onDismiss = { modelSheet = false }) {
+            AgentModelSheet(
+                state = chatModels,
+                title = cleanSessionName(ui.state.agents.firstOrNull { it.pane == chat.pane }?.name ?: chat.name),
+                onReload = onLoadChatModels,
+                onPick = { providerID, id, variant -> onSwitchModel(providerID, id, variant) },
+            )
+        }
     }
     var prompt by rememberSaveable { mutableStateOf("") }
     // Đổi phiên chat (A→B): bỏ draft của phiên A — trước đây
@@ -314,6 +341,10 @@ fun QueueScreen(
     val selectedAgent = agents.firstOrNull { it.pane == pane }
     // Agent đang mở CHAT — tô màu tên/tin theo LOẠI agent (user chốt 16/9, 1B + 2B).
     val chatAgent = if (chatOpen) agents.firstOrNull { it.pane == chat.pane } else null
+    // Chip ◆ model chỉ có ở opencode/agy; agent của pane vừa launch có thể chưa lộ
+    // trong /state — lúc đó dùng agent mà qsrv /models vừa trả.
+    val chatModelCapable = chatAgent?.agent?.lowercase() in setOf("opencode", "agy") ||
+        chatModels?.agent?.lowercase() in setOf("opencode", "agy")
     // Dọn "response thừa" (user duyệt 17/9): một lượt assistant nhiều đoạn về BỌT một
     // bubble, think ẩn. Tính ở đây để dòng đếm, danh sách và chip dùng chung một nguồn.
     val chatMessages = remember(chat.messages) { collapseAssistantTurns(chat.messages) }
@@ -498,6 +529,8 @@ fun QueueScreen(
                         onDismissPending = onDismissPending,
                         diff = diffForHeader,
                         onOpenDiff = { diffOpen = true },
+                        modelState = if (chatModelCapable) chatModels else null,
+                        onOpenModels = { modelSheet = true; onLoadChatModels() },
                         composerFocus = composerFocus,
                         keyboard = keyboard,
                         modifier = Modifier.fillMaxSize(),
@@ -702,12 +735,15 @@ internal fun ChatThreadView(
     /** Diff thư mục của pane (6/11); null = không hiện pill (bubble không truyền). */
     diff: WorkspaceDiff? = null,
     onOpenDiff: () -> Unit = {},
+    /** Model hiện tại + catalog; null = agent không hỗ trợ đổi model (không hiện chip). */
+    modelState: ModelsUiState? = null,
+    onOpenModels: () -> Unit = {},
     composerFocus: FocusRequester,
     keyboard: SoftwareKeyboardController?,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier) {
-        ChatMetaRow(chat, diff, onOpenDiff)
+        ChatMetaRow(chat, diff, onOpenDiff, modelState, onOpenModels)
         QueueChatView(
             chat = chat,
             onLoadOlder = onLoadOlder,
@@ -733,13 +769,17 @@ internal fun ChatThreadView(
 }
 
 /**
- * Hàng meta của chat: CHỈ còn thư mục làm việc.
- *
- * Model picker bỏ 20/10 (profile/agent tự quyết). Trạng thái, loại agent và tuổi
- * tin nhắn bỏ 26/10 — cả ba đã hiện ở chỗ khác, xem chú thích trong hàm.
+ * Hàng meta của chat: thư mục làm việc + chip ◆ model (opencode/agy) + context +
+ * pill diff. Trạng thái, loại agent và tuổi tin nhắn đã hiện ở chỗ khác.
  */
 @Composable
-private fun ChatMetaRow(chat: ChatUiState, diff: WorkspaceDiff? = null, onOpenDiff: () -> Unit = {}) {
+private fun ChatMetaRow(
+    chat: ChatUiState,
+    diff: WorkspaceDiff? = null,
+    onOpenDiff: () -> Unit = {},
+    modelState: ModelsUiState? = null,
+    onOpenModels: () -> Unit = {},
+) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     // 26/10 (user: "trong dải này có quá nhiều phần thừa… giữ đúng cái file
@@ -788,6 +828,13 @@ private fun ChatMetaRow(chat: ChatUiState, diff: WorkspaceDiff? = null, onOpenDi
             )
         }
         DiffPill(diff, onClick = onOpenDiff, modifier = Modifier.padding(start = 8.dp))
+        if (modelState != null) {
+            AgentModelChip(
+                state = modelState,
+                onClick = onOpenModels,
+                modifier = Modifier.padding(start = 4.dp).widthIn(max = 150.dp),
+            )
+        }
     }
 }
 

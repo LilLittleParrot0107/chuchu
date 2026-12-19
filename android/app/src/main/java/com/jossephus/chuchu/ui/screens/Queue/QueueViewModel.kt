@@ -240,30 +240,192 @@ class QueueViewModel(
         }
     }
 
-    // ── NEW SESSION (23/9): thư mục gợi ý từ qsrv /launch/recent, mở phiên qua POST /launch ──
+    // ── SESSION: NEW / RESUME + model (opencode & agy) ───────────────────────
     private val _launchDirs = MutableStateFlow<List<LaunchDir>>(emptyList())
     val launchDirs: StateFlow<List<LaunchDir>> = _launchDirs.asStateFlow()
 
-    /** Mở tấm NEW SESSION: nạp danh sách thư mục (cwd các phiên đang chạy + lịch sử mở). */
+    private val _launchSessions = MutableStateFlow(LaunchSessionsState())
+    val launchSessions: StateFlow<LaunchSessionsState> = _launchSessions.asStateFlow()
+    private val launchSessionsSeq = AtomicLong(0)
+
+    private val _launchModels = MutableStateFlow<ModelsUiState?>(null)
+    val launchModels: StateFlow<ModelsUiState?> = _launchModels.asStateFlow()
+    private val launchModelsSeq = AtomicLong(0)
+
+    private val _chatModels = MutableStateFlow<ModelsUiState?>(null)
+    val chatModels: StateFlow<ModelsUiState?> = _chatModels.asStateFlow()
+    private val chatModelsSeq = AtomicLong(0)
+
+    /** Pane vừa mở/resume xong nhưng /state chưa kịp thấy agent — chờ rồi tự mở chat. */
+    private var pendingOpenPane: String? = null
+
+    /** Mở tấm SESSION: nạp thư mục gợi ý + danh sách session cũ (resume). */
     fun loadLaunchDirs() {
         viewModelScope.launch {
             val c = client() ?: return@launch
             val dirs = withContext(Dispatchers.IO) { c.launchRecent() } ?: return@launch
             _launchDirs.value = dirs
         }
+        loadLaunchSessions()
     }
 
-    /** START trên tấm NEW SESSION: qsrv mở tab herdr + chạy agent + gửi lệnh; phiên hiện ở roster sau vài giây. */
-    fun launch(agent: String, cwd: String, prompt: String) {
+    fun loadLaunchSessions() {
+        val seq = launchSessionsSeq.incrementAndGet()
+        _launchSessions.update { it.copy(loading = true, error = null) }
+        viewModelScope.launch {
+            val c = client() ?: run {
+                if (seq == launchSessionsSeq.get()) {
+                    _launchSessions.value = LaunchSessionsState(error = "No qsrv URL in Settings")
+                }
+                return@launch
+            }
+            val r = withContext(Dispatchers.IO) { c.sessions() }
+            persistAuthRecovery(c)
+            if (seq != launchSessionsSeq.get()) return@launch
+            _launchSessions.value = when (r) {
+                is QueueClient.SessionsFetch.Ok -> LaunchSessionsState(
+                    sessions = r.sessions,
+                    error = if (r.sessions.isEmpty() && r.errors.isNotEmpty()) r.errors.values.first() else null,
+                )
+                is QueueClient.SessionsFetch.Failed -> {
+                    if (r.needsAuth) _ui.update { it.copy(needsSetup = true) }
+                    LaunchSessionsState(error = r.message)
+                }
+            }
+        }
+    }
+
+    /** Nạp catalog model cho NEW SESSION (agent opencode/agy). */
+    fun loadLaunchModels(agent: String, cwd: String) {
+        if (agent != "opencode" && agent != "agy") {
+            launchModelsSeq.incrementAndGet()
+            _launchModels.value = null
+            return
+        }
+        val seq = launchModelsSeq.incrementAndGet()
+        _launchModels.update { prev ->
+            if (prev != null && prev.agent == agent) prev.copy(loading = true, error = null)
+            else ModelsUiState(loading = true, agent = agent)
+        }
+        viewModelScope.launch {
+            val c = client() ?: run {
+                if (seq == launchModelsSeq.get()) {
+                    _launchModels.value = ModelsUiState(agent = agent, error = "No qsrv URL in Settings")
+                }
+                return@launch
+            }
+            val r = withContext(Dispatchers.IO) { c.models(agent = agent, cwd = cwd) }
+            persistAuthRecovery(c)
+            if (seq != launchModelsSeq.get()) return@launch
+            _launchModels.value = when (r) {
+                is QueueClient.ModelsFetch.Ok -> ModelsUiState(
+                    agent = r.agent.ifBlank { agent },
+                    current = r.current,
+                    models = r.models,
+                )
+                is QueueClient.ModelsFetch.Failed -> ModelsUiState(agent = agent, error = r.message)
+            }
+        }
+    }
+
+    /** Nạp model hiện tại + catalog của pane đang chat. */
+    fun loadChatModels() {
+        val pane = _chat.value.pane ?: return
+        val seq = chatModelsSeq.incrementAndGet()
+        _chatModels.update { prev ->
+            if (prev?.current != null) prev.copy(loading = true, error = null)
+            else ModelsUiState(loading = true, agent = prev?.agent.orEmpty())
+        }
+        viewModelScope.launch {
+            val c = client() ?: run {
+                if (seq == chatModelsSeq.get() && _chat.value.pane == pane) {
+                    _chatModels.value = ModelsUiState(error = "No qsrv URL in Settings")
+                }
+                return@launch
+            }
+            val r = withContext(Dispatchers.IO) { c.models(pane = pane) }
+            persistAuthRecovery(c)
+            if (seq != chatModelsSeq.get() || _chat.value.pane != pane) return@launch
+            _chatModels.value = when (r) {
+                is QueueClient.ModelsFetch.Ok ->
+                    ModelsUiState(agent = r.agent, current = r.current, models = r.models)
+                is QueueClient.ModelsFetch.Failed -> ModelsUiState(error = r.message)
+            }
+        }
+    }
+
+    /** Đổi model pane đang chat (opencode API / agy `/model <slug>`). */
+    fun switchChatModel(providerID: String, id: String, variant: String?) {
+        val pane = _chat.value.pane ?: return
+        if (_chatModels.value?.switching == true) return
+        _chatModels.update { it?.copy(switching = true, error = null) }
+        viewModelScope.launch {
+            val c = client() ?: run {
+                _chatModels.update { it?.copy(switching = false, error = "No qsrv URL in Settings") }
+                return@launch
+            }
+            val r = withContext(Dispatchers.IO) { c.switchModel(pane, providerID, id, variant) }
+            persistAuthRecovery(c)
+            if (_chat.value.pane != pane) return@launch
+            when (r) {
+                is QueueClient.Act.Ok -> {
+                    _chatModels.update { st ->
+                        if (st == null) st else {
+                            val m = st.models.firstOrNull { it.providerID == providerID && it.id == id }
+                            val v = variant?.takeIf { it.isNotBlank() }
+                            st.copy(
+                                switching = false,
+                                error = null,
+                                current = AgentModelRef(providerID, id, v, m?.name ?: id),
+                            )
+                        }
+                    }
+                    val suffix = variant?.takeIf { it.isNotBlank() }?.let { "#$it" }.orEmpty()
+                    postFeedback("model → $id$suffix", "Model switched", QueueFeedbackTone.Success)
+                }
+                is QueueClient.Act.Conflict -> {
+                    _chatModels.update { it?.copy(switching = false) }
+                    postFeedback("State changed — try again", "Model switch conflict", QueueFeedbackTone.Warning)
+                }
+                is QueueClient.Act.Failed -> {
+                    _chatModels.update { it?.copy(switching = false, error = r.message) }
+                    if (r.needsAuth) _ui.update { it.copy(needsSetup = true) }
+                    postFeedback(r.message, "Model switch failed", QueueFeedbackTone.Error)
+                }
+            }
+        }
+    }
+
+    /** START/RESUME trên tấm SESSION: qsrv mở tab herdr; tự mở chat khi pane xuất hiện. */
+    fun launch(req: LaunchRequest) {
         viewModelScope.launch {
             val c = client() ?: run { postFeedback("", "No qsrv URL in Settings", QueueFeedbackTone.Error); return@launch }
-            when (val r = withContext(Dispatchers.IO) { c.launch(agent, cwd, prompt) }) {
-                is QueueClient.Act.Ok -> {
-                    postFeedback("", "Starting $agent in ${cwd.substringAfterLast('/').ifBlank { cwd }}…", QueueFeedbackTone.Success)
+            val r = withContext(Dispatchers.IO) { c.launch(req) }
+            persistAuthRecovery(c)
+            when (r) {
+                is QueueClient.LaunchResult.Ok -> {
+                    val where = req.cwd.substringAfterLast('/').ifBlank { req.cwd }
+                    val msg = when {
+                        r.reused -> "Opening ${req.agent}…"
+                        !req.sessionId.isNullOrBlank() -> "Resuming ${req.agent} in $where…"
+                        else -> "Starting ${req.agent} in $where…"
+                    }
+                    postFeedback("", msg, QueueFeedbackTone.Success)
+                    val target = r.pane.takeIf { it.isNotBlank() }
+                    if (target != null) {
+                        val known = _ui.value.state.agents.any { it.pane == target }
+                        if (r.reused || known) {
+                            pendingOpenPane = null
+                            openChat(target)
+                        } else {
+                            pendingOpenPane = target
+                        }
+                    }
                     refreshNow()
                 }
-                is QueueClient.Act.Conflict -> postFeedback("", "Launch conflict", QueueFeedbackTone.Warning)
-                is QueueClient.Act.Failed -> {
+                is QueueClient.LaunchResult.Conflict ->
+                    postFeedback("", r.message.ifBlank { "Launch conflict" }, QueueFeedbackTone.Warning)
+                is QueueClient.LaunchResult.Failed -> {
                     if (r.needsAuth) _ui.update { it.copy(needsSetup = true) }
                     postFeedback(r.message, "Launch failed", QueueFeedbackTone.Error)
                 }
@@ -442,6 +604,7 @@ class QueueViewModel(
      * qua [ChatUiState.withFreshPage]. Chưa xem bao giờ mới hiện LOADING.
      */
     fun openChat(pane: String) {
+        pendingOpenPane = null
         if (_chat.value.pane != pane) {
             // Đổi phiên ngay trong chat (dải agent 28/9): job poll cũ còn sống sẽ chặn
             // job mới ở guard isActive trong sync*Polling, còn chính nó thì tự thoát vì
@@ -451,6 +614,9 @@ class QueueViewModel(
             blockedJob?.cancel(); blockedJob = null
             // Vô hiệu trả lời đang bay của pane cũ (singleflight).
             chatRefreshSeq.incrementAndGet()
+            // Model thuộc pane cũ — bỏ kẻo chip hiện model phiên trước trong lúc nạp pane mới.
+            _chatModels.value = null
+            chatModelsSeq.incrementAndGet()
             val cached = chatSnapshots.forPane(pane)
             val agent = _ui.value.state.agents.firstOrNull { it.pane == pane }
             val name = agent?.name?.takeIf { it.isNotBlank() }
@@ -465,6 +631,12 @@ class QueueViewModel(
         // Mở lại đúng pane đang xem: giữ nguyên tin, chỉ đảm bảo poll chạy.
         syncChatPolling()
         syncBlockedPolling()
+        // Chỉ opencode + agy có model picker; agent chưa lộ diện (pane vừa launch)
+        // cứ thử — qsrv có binding tạm nên trả lời ngay.
+        val agent = _ui.value.state.agents.firstOrNull { it.pane == pane }?.agent
+        if ((agent == null || agent == "opencode" || agent == "agy") && _chatModels.value == null) {
+            loadChatModels()
+        }
     }
 
     /** Đóng màn chat nhưng GIỮ snapshot — mở lại hiện ngay, offline vẫn đọc được. */
@@ -473,6 +645,8 @@ class QueueViewModel(
         chatJob?.cancel(); chatJob = null
         blockedJob?.cancel(); blockedJob = null
         chatRefreshSeq.incrementAndGet()
+        _chatModels.value = null
+        chatModelsSeq.incrementAndGet()
         _chat.value = ChatUiState()
     }
 
@@ -669,6 +843,7 @@ class QueueViewModel(
                 var page = r.page
                 val sourceChanged = cur.file.isNotBlank() && page.file.isNotBlank()
                     && page.file != cur.file
+                if (sourceChanged) loadChatModels()
                 if (!sourceChanged && !page.reset && !isChatRevNewer(cur.rev, page.rev)) {
                     _chat.update { it.copy(loading = false, error = null) }
                     return false
@@ -1000,6 +1175,11 @@ class QueueViewModel(
             it.copy(state = state, loading = false, everLoaded = true,
                     error = null, needsSetup = false)
         }
+        val pending = pendingOpenPane
+        if (pending != null && state.agents.any { it.pane == pending }) {
+            pendingOpenPane = null
+            openChat(pending)
+        }
     }
 
     private fun launchForegroundPolling(): Job = viewModelScope.launch {
@@ -1155,6 +1335,13 @@ class QueueViewModel(
         chatSnapshots.clear()
         _pending.value = emptyMap()
         _chat.value = ChatUiState()
+        _chatModels.value = null
+        chatModelsSeq.incrementAndGet()
+        _launchModels.value = null
+        launchModelsSeq.incrementAndGet()
+        launchSessionsSeq.incrementAndGet()
+        _launchSessions.value = LaunchSessionsState()
+        pendingOpenPane = null
         _chatSeen.value = emptyMap()
         settings.clearChatSeenRevs()
         _ui.update {

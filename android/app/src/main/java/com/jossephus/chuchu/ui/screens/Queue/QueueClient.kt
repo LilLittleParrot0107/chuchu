@@ -296,15 +296,209 @@ class QueueClient(
         }
     } catch (e: Exception) { null }
 
-    /** `POST /launch {agent, cwd, prompt}` (23/9): qsrv mở tab herdr, chạy agent, gửi lệnh khi sẵn sàng. */
-    fun launch(agent: String, cwd: String, prompt: String): Act = send(
-        "/launch",
+    sealed interface ModelsFetch {
+        data class Ok(
+            val agent: String,
+            val current: AgentModelRef?,
+            val models: List<AgentModel>,
+        ) : ModelsFetch
+        data class Failed(val message: String, val needsAuth: Boolean = false) : ModelsFetch
+    }
+
+    /** `GET /models?pane=` (đang chat) hoặc `?agent=&cwd=` (NEW SESSION). */
+    fun models(pane: String? = null, agent: String? = null, cwd: String? = null): ModelsFetch {
+        val q = StringBuilder("/models?")
+        if (!pane.isNullOrBlank()) {
+            q.append("pane=").append(URLEncoder.encode(pane, "UTF-8"))
+        } else {
+            q.append("agent=").append(URLEncoder.encode(agent.orEmpty(), "UTF-8"))
+            if (!cwd.isNullOrBlank()) q.append("&cwd=").append(URLEncoder.encode(cwd, "UTF-8"))
+        }
+        return try {
+            val (code, body) = request(q.toString(), null, readTimeout = 15_000)
+            when (code) {
+                HttpURLConnection.HTTP_OK -> {
+                    val o = JSONObject(body)
+                    val cur = o.optJSONObject("current")?.let { m ->
+                        val id = m.jstr("id")
+                        if (id.isBlank()) null else AgentModelRef(
+                            providerID = m.jstr("providerID"),
+                            id = id,
+                            variant = m.jstr("variant").takeIf { it.isNotBlank() },
+                            label = m.jstr("label"),
+                        )
+                    }
+                    val out = ArrayList<AgentModel>()
+                    o.optJSONArray("models")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val m = arr.optJSONObject(i) ?: continue
+                            val mid = m.jstr("id")
+                            if (mid.isBlank()) continue
+                            val vs = ArrayList<String>()
+                            m.optJSONArray("variants")?.let { va ->
+                                for (j in 0 until va.length()) vs += va.optString(j)
+                            }
+                            out += AgentModel(m.jstr("providerID"), mid, m.jstr("name").ifBlank { mid }, vs)
+                        }
+                    }
+                    ModelsFetch.Ok(o.jstr("agent").ifBlank { agent.orEmpty() }, cur, out)
+                }
+                HttpURLConnection.HTTP_UNAUTHORIZED ->
+                    ModelsFetch.Failed("The token is invalid or has changed", needsAuth = true)
+                HttpURLConnection.HTTP_FORBIDDEN ->
+                    ModelsFetch.Failed("Access denied — the request did not come through the tailnet", needsAuth = true)
+                else -> ModelsFetch.Failed(
+                    runCatching { JSONObject(body).jstr("error") }.getOrNull()?.takeIf { it.isNotBlank() }
+                        ?: "Could not load models ($code)",
+                )
+            }
+        } catch (e: SocketTimeoutException) {
+            ModelsFetch.Failed("Model list timed out — check Tailscale")
+        } catch (e: UnknownHostException) {
+            ModelsFetch.Failed("Host not found — check Tailscale VPN/DNS")
+        } catch (e: IOException) {
+            ModelsFetch.Failed(offlineMessage(e))
+        } catch (e: Exception) {
+            ModelsFetch.Failed("Could not load models (${e.javaClass.simpleName})")
+        }
+    }
+
+    /** `POST /model` — đổi model của pane đang chat (opencode: API; agy: `/model <slug>`). */
+    fun switchModel(pane: String, providerID: String, id: String, variant: String?): Act = send(
+        "/model",
         JSONObject().apply {
-            put("agent", agent)
-            put("cwd", cwd)
-            put("prompt", prompt)
+            put("pane", pane)
+            if (providerID.isNotBlank()) put("providerID", providerID)
+            put("id", id)
+            if (!variant.isNullOrBlank()) put("variant", variant)
         },
     )
+
+    sealed interface SessionsFetch {
+        data class Ok(val sessions: List<AgentSession>, val errors: Map<String, String> = emptyMap()) : SessionsFetch
+        data class Failed(val message: String, val needsAuth: Boolean = false) : SessionsFetch
+    }
+
+    /** `GET /sessions` — lịch sử opencode + agy, mới nhất trước; session đang mở có `pane`. */
+    fun sessions(limit: Int = 80): SessionsFetch = try {
+        val (code, body) = request("/sessions?limit=$limit", null, readTimeout = 15_000)
+        when (code) {
+            HttpURLConnection.HTTP_OK -> {
+                val o = JSONObject(body)
+                val out = ArrayList<AgentSession>()
+                o.optJSONArray("sessions")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optJSONObject(i) ?: continue
+                        val id = s.jstr("id")
+                        val ag = s.jstr("agent")
+                        if (id.isBlank() || ag.isBlank()) continue
+                        out += AgentSession(
+                            agent = ag,
+                            id = id,
+                            title = s.jstr("title").ifBlank { "Untitled" },
+                            cwd = s.jstr("cwd"),
+                            updated = s.optLong("updated", 0L),
+                            pane = s.jstr("pane").takeIf { it.isNotBlank() },
+                            live = s.optBoolean("live", false),
+                        )
+                    }
+                }
+                val errs = LinkedHashMap<String, String>()
+                o.optJSONObject("errors")?.let { e ->
+                    val it = e.keys()
+                    while (it.hasNext()) {
+                        val k = it.next()
+                        val v = e.jstr(k)
+                        if (v.isNotBlank()) errs[k] = v
+                    }
+                }
+                SessionsFetch.Ok(out, errs)
+            }
+            HttpURLConnection.HTTP_UNAUTHORIZED ->
+                SessionsFetch.Failed("The token is invalid or has changed", needsAuth = true)
+            HttpURLConnection.HTTP_FORBIDDEN ->
+                SessionsFetch.Failed("Access denied — the request did not come through the tailnet", needsAuth = true)
+            else -> SessionsFetch.Failed(
+                runCatching { JSONObject(body).jstr("error") }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: "Could not load sessions ($code)",
+            )
+        }
+    } catch (e: SocketTimeoutException) {
+        SessionsFetch.Failed("Session list timed out — check Tailscale")
+    } catch (e: UnknownHostException) {
+        SessionsFetch.Failed("Host not found — check Tailscale VPN/DNS")
+    } catch (e: IOException) {
+        SessionsFetch.Failed(offlineMessage(e))
+    } catch (e: Exception) {
+        SessionsFetch.Failed("Could not load sessions (${e.javaClass.simpleName})")
+    }
+
+    sealed interface LaunchResult {
+        data class Ok(
+            val pane: String,
+            val name: String,
+            val reused: Boolean,
+            val agent: String,
+            val sessionId: String,
+        ) : LaunchResult
+        data class Conflict(val message: String) : LaunchResult
+        data class Failed(val message: String, val needsAuth: Boolean = false) : LaunchResult
+    }
+
+    /** `POST /launch`: mở phiên mới (opencode/agy/claude/codex/dsh) hoặc resume session cũ. */
+    fun launch(request: LaunchRequest): LaunchResult {
+        val payload = JSONObject().apply {
+            put("agent", request.agent)
+            put("cwd", request.cwd)
+            put("prompt", request.prompt)
+            if (!request.sessionId.isNullOrBlank()) put("session_id", request.sessionId)
+            request.model?.let { m ->
+                put("model", JSONObject().apply {
+                    if (m.providerID.isNotBlank()) put("providerID", m.providerID)
+                    put("id", m.id)
+                    if (!m.variant.isNullOrBlank()) put("variant", m.variant)
+                })
+            }
+        }
+        return try {
+            val (code, body) = request(
+                "/launch",
+                payload.toString().toByteArray(Charsets.UTF_8),
+                readTimeout = 15_000,
+            )
+            val o = runCatching { JSONObject(body) }.getOrNull()
+            when (code) {
+                HttpURLConnection.HTTP_OK -> {
+                    val pane = o?.jstr("pane").orEmpty()
+                    if (pane.isBlank()) LaunchResult.Failed("qsrv did not return a pane")
+                    else LaunchResult.Ok(
+                        pane = pane,
+                        name = o?.jstr("name").orEmpty(),
+                        reused = o?.optBoolean("reused", false) == true,
+                        agent = o?.jstr("agent").orEmpty().ifBlank { request.agent },
+                        sessionId = o?.jstr("session_id").orEmpty(),
+                    )
+                }
+                HttpURLConnection.HTTP_CONFLICT ->
+                    LaunchResult.Conflict(o?.jstr("error").orEmpty().ifBlank { "Launch conflict" })
+                HttpURLConnection.HTTP_UNAUTHORIZED ->
+                    LaunchResult.Failed("The token is invalid or has changed", needsAuth = true)
+                HttpURLConnection.HTTP_FORBIDDEN ->
+                    LaunchResult.Failed("Access denied — the request did not come through the tailnet", needsAuth = true)
+                else -> LaunchResult.Failed(
+                    o?.jstr("error").orEmpty().ifBlank { "qsrv launch failed ($code)" },
+                )
+            }
+        } catch (e: SocketTimeoutException) {
+            LaunchResult.Failed("Launch timed out — check Tailscale")
+        } catch (e: UnknownHostException) {
+            LaunchResult.Failed("Host not found — check Tailscale VPN/DNS")
+        } catch (e: IOException) {
+            LaunchResult.Failed(offlineMessage(e))
+        } catch (e: Exception) {
+            LaunchResult.Failed("Could not launch (${e.javaClass.simpleName})")
+        }
+    }
 
     sealed interface FocusFetch {
         /** Pane herdr đang được nhìn: tên agent + thư mục làm việc (null nếu herdr không biết). */
@@ -588,3 +782,6 @@ class QueueClient(
         }
     }
 }
+
+
+private fun JSONObject.jstr(key: String): String = if (isNull(key)) "" else optString(key, "")

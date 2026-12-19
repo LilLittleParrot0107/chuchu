@@ -541,6 +541,63 @@ data class BlockedPrompt(
 /** Thư mục gợi ý cho tấm NEW SESSION (qsrv /launch/recent): cwd các phiên đang chạy + lịch sử mở. */
 data class LaunchDir(val path: String, val short: String, val agent: String = "", val name: String = "")
 
+/** Model mà pane/phiên đang dùng (qsrv GET /models). */
+data class AgentModelRef(
+    val providerID: String = "",
+    val id: String,
+    val variant: String? = null,
+    val label: String = "",
+) {
+    val displayName: String get() = label.ifBlank { id }
+    val variantLabel: String? get() = variant?.takeIf { it.isNotBlank() && it != "default" }
+    val display: String get() = variantLabel?.let { "#$it ${displayName}" } ?: displayName
+}
+
+data class AgentModel(
+    val providerID: String = "",
+    val id: String,
+    val name: String,
+    val variants: List<String> = emptyList(),
+) {
+    fun ref(variant: String?): AgentModelRef = AgentModelRef(providerID, id, variant, name)
+}
+
+/** Trạng thái model dùng chung cho chip model trong chat và selector của NEW SESSION. */
+data class ModelsUiState(
+    val loading: Boolean = false,
+    val agent: String = "",
+    val current: AgentModelRef? = null,
+    val models: List<AgentModel> = emptyList(),
+    val error: String? = null,
+    val switching: Boolean = false,
+)
+
+/** Một session cũ để RESUME (qsrv GET /sessions: opencode + agy). */
+data class AgentSession(
+    val agent: String,
+    val id: String,
+    val title: String,
+    val cwd: String,
+    val updated: Long,
+    val pane: String? = null,
+    val live: Boolean = false,
+)
+
+data class LaunchSessionsState(
+    val loading: Boolean = false,
+    val sessions: List<AgentSession> = emptyList(),
+    val error: String? = null,
+)
+
+/** Yêu cầu mở phiên từ tấm SESSION (NEW hoặc RESUME). */
+data class LaunchRequest(
+    val agent: String,
+    val cwd: String,
+    val prompt: String = "",
+    val sessionId: String? = null,
+    val model: AgentModelRef? = null,
+)
+
 const val BLOCKED_MULTI_SENT = -1
 
 data class BlockedOption(

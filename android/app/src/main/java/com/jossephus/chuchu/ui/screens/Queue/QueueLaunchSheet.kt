@@ -6,15 +6,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -28,34 +33,160 @@ import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.ChuTextField
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.components.KohiCompactAction
+import com.jossephus.chuchu.ui.components.KohiSectionBand
 import com.jossephus.chuchu.ui.components.noRippleClickable
 import com.jossephus.chuchu.ui.theme.AgentKind
 import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import com.jossephus.chuchu.ui.theme.rosterColor
+import java.time.Instant
+import kotlinx.coroutines.delay
 
 /** Năm con agent qsrv biết mở (POST /launch) — thứ tự như roster. */
 private val LAUNCH_AGENTS = listOf("claude", "opencode", "agy", "codex", "dsh")
+private val MODEL_AGENTS = setOf("opencode", "agy")
 
 /**
- * Tấm NEW SESSION (user chốt 23/9: tấm trượt đáy, không mẫu lệnh): chọn agent (chip màu họ), thư mục
- * (cwd các phiên đang chạy + lịch sử mở, hoặc gõ tay), gõ lệnh đầu (tuỳ chọn) → START. qsrv mở tab herdr,
- * chạy agent, gửi lệnh khi nó sẵn sàng; phiên hiện trong CONVERSATIONS sau vài giây. Cùng khung
- * [KohiBottomSheet] với các tấm chi tiết khác.
+ * Tấm SESSION (trượt đáy): một chỗ cho cả NEW lẫn RESUME.
+ *
+ * NEW: agent · thư mục (cwd các phiên đang chạy + lịch sử mở, hoặc gõ tay) · model
+ * (opencode/agy, tuỳ chọn) · lệnh đầu (tuỳ chọn) → START. qsrv mở tab herdr, chạy
+ * agent (opencode/agy resume/mở đúng session id), gửi lệnh khi sẵn sàng.
+ *
+ * RESUME: danh sách session cũ opencode + agy (qsrv /sessions), mới nhất trước —
+ * chạm là mở lại trong tab mới (hoặc nhảy về pane đang mở nếu session còn sống).
  */
 @Composable
 internal fun QueueLaunchSheet(
     dirs: List<LaunchDir>,
+    sessions: LaunchSessionsState = LaunchSessionsState(),
+    models: ModelsUiState? = null,
     onDismiss: () -> Unit,
-    onStart: (agent: String, cwd: String, prompt: String) -> Unit,
+    onLoadModels: (agent: String, cwd: String) -> Unit = { _, _ -> },
+    onLoadSessions: () -> Unit = {},
+    onStart: (LaunchRequest) -> Unit,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
+    var mode by rememberSaveable { mutableStateOf("new") }
     var agent by rememberSaveable { mutableStateOf("claude") }
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
     var other by rememberSaveable { mutableStateOf("") }
     var text by rememberSaveable { mutableStateOf("") }
+    var modelProvider by rememberSaveable { mutableStateOf("") }
+    var modelId by rememberSaveable { mutableStateOf("") }
+    var modelVariant by rememberSaveable { mutableStateOf("") }
+    var modelLabel by rememberSaveable { mutableStateOf("") }
+    var pickerOpen by rememberSaveable { mutableStateOf(false) }
     val cwd = other.trim().ifBlank { picked ?: "" }
+    val modelCapable = agent in MODEL_AGENTS
+    val pickedModel = modelId.takeIf { it.isNotBlank() }?.let {
+        AgentModelRef(
+            providerID = modelProvider,
+            id = it,
+            variant = modelVariant.takeIf { v -> v.isNotBlank() },
+            label = modelLabel,
+        )
+    }
+    fun clearModel() {
+        modelProvider = ""; modelId = ""; modelVariant = ""; modelLabel = ""
+    }
+
+    // Nạp catalog model cho agent đã chọn (opencode/agy); gõ thư mục thì debounce
+    // nhẹ để không bắn request mỗi phím.
+    LaunchedEffect(mode, agent, cwd) {
+        if (mode == "new" && agent in MODEL_AGENTS) {
+            delay(250)
+            onLoadModels(agent, cwd)
+        }
+    }
+
+    if (pickerOpen && modelCapable) {
+        // Scrim/back Ở ĐÂY chỉ quay lại tấm NEW SESSION (không đóng cả tấm);
+        // đóng hẳn bằng CLOSE hoặc scrim ở tấm chính.
+        KohiBottomSheet(onDismiss = { pickerOpen = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.86f)
+                    .background(colors.surface)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                KohiSectionBand(
+                    label = "MODEL",
+                    meta = agent.uppercase(),
+                    trailing = {
+                        KohiCompactAction("BACK", onClick = { pickerOpen = false })
+                        KohiCompactAction("SYNC", onClick = { onLoadModels(agent, cwd) })
+                    },
+                )
+                AgentModelList(
+                    state = models?.takeIf { it.agent == agent || it.agent.isBlank() },
+                    current = pickedModel ?: models?.takeIf { it.agent == agent }?.current,
+                    onPick = { p, id, v ->
+                        val m = models?.models?.firstOrNull { it.providerID == p && it.id == id }
+                        modelProvider = p
+                        modelId = id
+                        modelVariant = v.orEmpty()
+                        modelLabel = m?.name ?: id
+                        pickerOpen = false
+                    },
+                    onRetry = { onLoadModels(agent, cwd) },
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
+            }
+        }
+        return
+    }
+
+    if (mode == "resume") {
+        KohiBottomSheet(onDismiss = onDismiss) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.86f)
+                    .background(colors.surface)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    ChuText("RESUME", style = type.title.copy(fontWeight = FontWeight.Bold), color = colors.accent)
+                    Spacer(Modifier.width(8.dp))
+                    if (sessions.sessions.isNotEmpty()) {
+                        ChuText("· ${sessions.sessions.size}", style = type.labelSmall, color = colors.textMuted)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    KohiCompactAction("SYNC", onClick = onLoadSessions)
+                    KohiCompactAction("+ NEW", onClick = { mode = "new" })
+                    KohiCompactAction("CLOSE", onClick = onDismiss)
+                }
+                when {
+                    sessions.loading && sessions.sessions.isEmpty() ->
+                        ChuText("loading sessions…", style = type.bodySmall, color = colors.textMuted)
+                    sessions.error != null && sessions.sessions.isEmpty() ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            ChuText(sessions.error, style = type.bodySmall, color = colors.error)
+                            KohiCompactAction("RETRY", onClick = onLoadSessions)
+                        }
+                    sessions.sessions.isEmpty() ->
+                        ChuText("no saved sessions yet", style = type.bodySmall, color = colors.textMuted)
+                    else -> LazyColumn(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        items(sessions.sessions, key = { it.agent + ":" + it.id }) { s ->
+                            SessionHistoryRow(s) {
+                                onStart(LaunchRequest(agent = s.agent, cwd = s.cwd, sessionId = s.id))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     KohiBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
@@ -69,7 +200,12 @@ internal fun QueueLaunchSheet(
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 ChuText("NEW SESSION", style = type.title.copy(fontWeight = FontWeight.Bold), color = colors.accent)
                 Spacer(Modifier.weight(1f))
-                KohiCompactAction(label = "CLOSE", onClick = onDismiss)
+                KohiCompactAction("↺ RESUME", onClick = {
+                    mode = "resume"
+                    pickerOpen = false
+                    onLoadSessions()
+                })
+                KohiCompactAction("CLOSE", onClick = onDismiss)
             }
 
             SheetLabel("AGENT")
@@ -81,13 +217,52 @@ internal fun QueueLaunchSheet(
                         modifier = Modifier
                             .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, BoxShape)
                             .border(1.dp, if (on) colors.accent else colors.border, BoxShape)
-                            .noRippleClickable { agent = kind }
+                            .noRippleClickable {
+                                if (agent != kind) {
+                                    agent = kind
+                                    clearModel()
+                                }
+                            }
                             .padding(horizontal = 9.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ChuText("● ", style = type.labelSmall.copy(fontSize = 9.sp), color = tone)
                         ChuText(kind, style = type.label, color = if (on) colors.textPrimary else colors.textSecondary)
                     }
+                }
+            }
+
+            if (modelCapable) {
+                SheetLabel("MODEL")
+                val shown = pickedModel?.display
+                    ?: models?.takeIf { it.agent == agent || it.agent.isBlank() }?.let { st ->
+                        st.current?.display ?: if (st.loading) "loading…" else null
+                    }
+                val modelText = shown ?: "default"
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.accent.copy(alpha = 0.04f), BoxShape)
+                        .border(1.dp, colors.border, BoxShape)
+                        .noRippleClickable {
+                            pickerOpen = true
+                            if (models == null || models.agent != agent || models.error != null) {
+                                onLoadModels(agent, cwd)
+                            }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChuText(
+                        "◆ $modelText",
+                        style = type.label,
+                        color = if (pickedModel != null) colors.textPrimary else colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    ChuText("CHANGE ›", style = type.labelSmall, color = colors.accent)
                 }
             }
 
@@ -106,7 +281,10 @@ internal fun QueueLaunchSheet(
                             picked = d.path; other = ""
                             // Hàng thư mục ghi tên agent đang chạy ở đó → chọn luôn chip đó (23/9: anh bấm hàng
                             // "agy · aivid-main" rồi START mà chip vẫn claude mặc định → lòi phiên Claude thừa).
-                            if (d.agent in LAUNCH_AGENTS) agent = d.agent
+                            if (d.agent in LAUNCH_AGENTS && d.agent != agent) {
+                                agent = d.agent
+                                clearModel()
+                            }
                         }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -142,10 +320,74 @@ internal fun QueueLaunchSheet(
             )
 
             Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
-                KohiCompactAction(label = "▸ START $agent", enabled = cwd.isNotBlank(), onClick = { onStart(agent, cwd, text.trim()) })
+                KohiCompactAction(
+                    label = "▸ START $agent",
+                    enabled = cwd.isNotBlank(),
+                    onClick = {
+                        onStart(
+                            LaunchRequest(
+                                agent = agent,
+                                cwd = cwd,
+                                prompt = text.trim(),
+                                model = pickedModel?.takeIf { modelCapable },
+                            ),
+                        )
+                    },
+                )
             }
         }
     }
+}
+
+@Composable
+private fun SessionHistoryRow(session: AgentSession, onClick: () -> Unit) {
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    val tone = AgentKind.of(session.agent).rosterColor()
+    val whenText = if (session.updated > 0) {
+        runCatching { chatWhen(Instant.ofEpochMilli(session.updated).toString()) }.getOrDefault("")
+    } else ""
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .noRippleClickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChuText("●", style = type.labelSmall, color = tone, modifier = Modifier.width(18.dp))
+        Column(Modifier.weight(1f)) {
+            ChuText(
+                session.title,
+                style = type.label.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.textPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val meta = buildString {
+                append(session.agent)
+                shortSessionCwd(session.cwd).takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                if (whenText.isNotBlank()) append(" · $whenText")
+            }
+            ChuText(
+                meta,
+                style = type.labelSmall,
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (session.live) {
+            Spacer(Modifier.width(8.dp))
+            ChuText("OPEN", style = type.labelSmall.copy(fontWeight = FontWeight.Bold), color = colors.success)
+        }
+    }
+}
+
+private fun shortSessionCwd(cwd: String): String {
+    val raw = cwd.trim().trimEnd('/')
+    if (raw.isEmpty()) return ""
+    val parts = raw.split('/').filter { it.isNotEmpty() }
+    return if (parts.size <= 2) raw else "…/" + parts.takeLast(2).joinToString("/")
 }
 
 @Composable

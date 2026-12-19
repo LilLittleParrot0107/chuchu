@@ -72,6 +72,8 @@ import com.jossephus.chuchu.ui.screens.Queue.AgentRailOrientation
 import com.jossephus.chuchu.ui.screens.Queue.ChatMessage
 import com.jossephus.chuchu.ui.screens.Queue.ChatThreadView
 import com.jossephus.chuchu.ui.screens.Queue.ChatUiState
+import com.jossephus.chuchu.ui.screens.Queue.AgentModelSheet
+import com.jossephus.chuchu.ui.screens.Queue.ModelsUiState
 import com.jossephus.chuchu.ui.screens.Queue.QueueAgent
 import com.jossephus.chuchu.ui.screens.Queue.QueueAgentRail
 import com.jossephus.chuchu.ui.screens.Queue.cleanSessionName
@@ -350,6 +352,7 @@ private fun BubbleChatPane(
     modifier: Modifier = Modifier,
 ) {
     val fontSize by vm.terminalFontSize.collectAsStateWithLifecycle()
+    val chatModels by vm.chatModels.collectAsStateWithLifecycle()
     val agents = ui.state.agents
     val chatAgent = agents.firstOrNull { it.pane == chat.pane }
     val chatMessages = remember(chat.messages) { collapseAssistantTurns(chat.messages) }
@@ -388,6 +391,9 @@ private fun BubbleChatPane(
         onDismissPending = { id -> chat.pane?.let { vm.dismissPending(it, id) } },
         onRetryState = { vm.refreshNow() },
         onConsumeFeedback = vm::consumeFeedback,
+        chatModels = chatModels,
+        onLoadChatModels = vm::loadChatModels,
+        onSwitchModel = vm::switchChatModel,
         composerFocus = composerFocus,
         modifier = modifier,
     )
@@ -423,9 +429,16 @@ internal fun BubbleChatLayout(
     chatPending: List<PendingSend> = emptyList(),
     onRetryPending: (Long) -> Unit = {},
     onDismissPending: (Long) -> Unit = {},
+    chatModels: ModelsUiState? = null,
+    onLoadChatModels: () -> Unit = {},
+    onSwitchModel: (String, String, String?) -> Unit = { _, _, _ -> },
 ) {
     val colors = ChuColors.current
     val keyboard = LocalSoftwareKeyboardController.current
+    var modelSheet by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(chat.pane) { modelSheet = false }
+    val modelCapable = chatAgent?.agent?.lowercase() in setOf("opencode", "agy") ||
+        chatModels?.agent?.lowercase() in setOf("opencode", "agy")
     Box(modifier) {
         Column(Modifier.fillMaxSize()) {
             if (chat.pane != null) {
@@ -442,6 +455,8 @@ internal fun BubbleChatLayout(
                     pending = chatPending,
                     onRetryPending = onRetryPending,
                     onDismissPending = onDismissPending,
+                    modelState = if (modelCapable) chatModels else null,
+                    onOpenModels = { modelSheet = true; onLoadChatModels() },
                     composerFocus = composerFocus,
                     keyboard = keyboard,
                     modifier = Modifier.fillMaxWidth().weight(1f),
@@ -496,6 +511,16 @@ internal fun BubbleChatLayout(
                         KohiCompactAction("RETRY", onClick = onRetryState)
                     }
                 }
+            }
+        }
+        if (modelSheet && chat.pane != null) {
+            KohiBottomSheet(onDismiss = { modelSheet = false }) {
+                AgentModelSheet(
+                    state = chatModels,
+                    title = cleanSessionName(chatAgent?.name ?: chat.name),
+                    onReload = onLoadChatModels,
+                    onPick = { providerID, id, variant -> onSwitchModel(providerID, id, variant) },
+                )
             }
         }
     }
