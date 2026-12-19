@@ -94,6 +94,7 @@ internal fun AgentModelSheet(
             state = state,
             current = state?.current,
             onPick = onPick,
+            onRetry = onReload,
             modifier = Modifier.fillMaxWidth().weight(1f),
         )
     }
@@ -133,6 +134,9 @@ internal fun AgentModelList(
             all.isEmpty() ->
                 ChuText("no models", style = type.bodySmall, color = colors.textMuted)
             else -> {
+                state?.error?.let { err ->
+                    ChuText(err, style = type.bodySmall, color = colors.error, maxLines = 2)
+                }
                 if (all.size > 12) {
                     ChuTextField(
                         value = query,

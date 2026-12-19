@@ -790,50 +790,80 @@ private fun ChatMetaRow(
     //   • chấm màu      — cùng thông tin với chữ "working", thêm một ký tự để đọc
     // Còn lại đúng một thứ KHÔNG suy ra được từ chỗ khác: thư mục đang làm việc.
     val cwd = chat.cwd.trim()
-    if (cwd.isBlank()) return
+    if (cwd.isBlank() && modelState == null) return
     val home = chat.home.trimEnd('/')
     val shortCwd = if (home.isNotBlank() && (cwd == home || cwd.startsWith("$home/"))) {
         "~" + cwd.removePrefix(home)
     } else {
         cwd
     }
-    // 6/11: pill diff cuối dải (học Paseo) — cùng dòng với thư mục vì đó chính là thư mục bị sửa.
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    // Hàng meta gọn; màn hẹp có model chip thì chip xuống dòng riêng để tên model
+    // không bóp thư mục/ctx/diff (bản cũ 1 hàng bị chồng ở bubble hẹp).
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
-        ChuText(
-            shortCwd,
-            style = type.labelSmall,
-            color = colors.textMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        // Context đã dùng: mờ khi còn rộng, vàng từ 70%, đỏ từ 85% — lúc đó nên /compact.
-        chat.context?.let { cx ->
-            val p = cx.percent
-            ChuText(
-                "ctx $p%",
-                style = type.labelSmall,
-                color = when {
-                    p >= 85 -> colors.error
-                    p >= 70 -> colors.warning
-                    else -> colors.textMuted
-                },
-                maxLines = 1,
-                modifier = Modifier.padding(start = 8.dp),
-            )
+        val narrowWithChip = maxWidth < 380.dp && modelState != null
+        val contextText: @Composable () -> Unit = {
+            chat.context?.let { cx ->
+                val p = cx.percent
+                ChuText(
+                    "ctx $p%",
+                    style = type.labelSmall,
+                    color = when {
+                        p >= 85 -> colors.error
+                        p >= 70 -> colors.warning
+                        else -> colors.textMuted
+                    },
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
         }
-        DiffPill(diff, onClick = onOpenDiff, modifier = Modifier.padding(start = 8.dp))
-        if (modelState != null) {
-            AgentModelChip(
-                state = modelState,
-                onClick = onOpenModels,
-                modifier = Modifier.padding(start = 4.dp).widthIn(max = 150.dp),
-            )
+        val chip: @Composable () -> Unit = {
+            if (modelState != null) {
+                AgentModelChip(
+                    state = modelState,
+                    onClick = onOpenModels,
+                    modifier = Modifier.padding(start = 4.dp).widthIn(max = 180.dp),
+                )
+            }
+        }
+        if (narrowWithChip) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ChuText(
+                        shortCwd,
+                        style = type.labelSmall,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    contextText()
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DiffPill(diff, onClick = onOpenDiff, modifier = Modifier.padding(start = 8.dp))
+                    chip()
+                }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ChuText(
+                    shortCwd,
+                    style = type.labelSmall,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                contextText()
+                DiffPill(diff, onClick = onOpenDiff, modifier = Modifier.padding(start = 8.dp))
+                chip()
+            }
         }
     }
 }

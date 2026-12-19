@@ -398,6 +398,9 @@ class QueueViewModel(
 
     /** START/RESUME trên tấm SESSION: qsrv mở tab herdr; tự mở chat khi pane xuất hiện. */
     fun launch(req: LaunchRequest) {
+        // Bỏ pending cũ (lần launch trước có thể chưa kịp thấy pane) — tránh tự nhảy
+        // sang phiên cũ khi lần này đang mở phiên khác.
+        pendingOpenPane = null
         viewModelScope.launch {
             val c = client() ?: run { postFeedback("", "No qsrv URL in Settings", QueueFeedbackTone.Error); return@launch }
             val r = withContext(Dispatchers.IO) { c.launch(req) }
@@ -417,7 +420,10 @@ class QueueViewModel(
                         if (r.reused || known) {
                             pendingOpenPane = null
                             openChat(target)
-                        } else {
+                        } else if (req.agent.lowercase() in setOf("opencode", "agy")) {
+                            // Chỉ tự vào chat cho opencode/agy (control plane mới; qsrv có
+                            // trang rỗng cho agy chưa có conversation). Agent khác giữ luồng
+                            // cũ: phiên hiện ở roster, user tự chạm.
                             pendingOpenPane = target
                         }
                     }
