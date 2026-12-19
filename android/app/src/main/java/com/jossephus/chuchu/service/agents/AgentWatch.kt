@@ -138,7 +138,10 @@ object AgentWatch {
             return
         }
         val nowSec = System.currentTimeMillis() / 1000
-        if (pushTs > 0 && nowSec - pushTs > PUSH_MAX_AGE_S) {
+        // ts <= 0 = push kiểu cũ (qsrv trước 20/12) hoặc thiếu metadata: bỏ luôn.
+        // FCM giữ tin cũ tới 4 tuần, không thể biết tin đó trẻ hay già — thà mất
+        // một push hiếm (alarm/guard vẫn bù) còn hơn nổ bubble của session cũ.
+        if (pushTs <= 0 || nowSec - pushTs > PUSH_MAX_AGE_S) {
             BubbleDiag.report(app, "push-old", pane, "age=${nowSec - pushTs}s kind=$kind")
             return
         }
