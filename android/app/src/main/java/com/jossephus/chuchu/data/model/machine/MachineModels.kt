@@ -61,6 +61,8 @@ data class AgyAccount(
     /** Epoch giây lúc cửa sổ reset — từ `resetTime` ISO-8601 của agy; null nếu thiếu/hỏng. */
     val reset5h: Long? = null,
     val resetWeek: Long? = null,
+    /** Gói subscription thật đọc từ loadCodeAssist (vd "Google AI Pro", "Antigravity Starter"); null nếu chưa rõ. */
+    val plan: String? = null,
 ) {
     /** Dung lượng khả dụng thực tế: bị giới hạn bởi cửa sổ thắt nút nhỏ nhất giữa 5h và 1 tuần. */
     val effectivePct: Double?
@@ -242,6 +244,7 @@ private fun parseAgy(o: JSONObject): AgyQuota {
                 pctWeek = if (a.isNull("pwk")) null else a.optDouble("pwk"),
                 reset5h = isoEpoch(a.optString("p5_reset")),
                 resetWeek = isoEpoch(a.optString("pwk_reset")),
+                plan = a.optString("plan").takeIf { it.isNotBlank() && it != "null" },
             )
         }
     } ?: emptyList()

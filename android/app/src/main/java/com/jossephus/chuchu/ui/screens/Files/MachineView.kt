@@ -169,6 +169,10 @@ internal fun MachineView(state: MachineUiState, modifier: Modifier = Modifier) {
                                         ChuText(email, style = type.labelSmall, color = colors.textMuted,
                                             maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                     }
+                                    a.plan?.let { plan ->
+                                        ChuText(plan, style = type.labelSmall, color = colors.textSecondary,
+                                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    }
                                 }
                                 if (!a.configured) {
                                     ChuText("not set", style = monoStyle(type), color = colors.textMuted)
