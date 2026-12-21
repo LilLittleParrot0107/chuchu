@@ -145,6 +145,13 @@ fun ChatUiState.withAfterPage(page: ChatPage): ChatUiState {
     }
     val seen = messages.mapTo(HashSet()) { it.key }
     val add = page.messages.filter { it.key !in seen }
+    // 21/12: OpenCode stream text bang UPDATE tai cung seq -> qsrv tra lai dong
+    // boundary voi cung key. Thay tin cung key thay vi loc bo, neu khong chat dung
+    // o doan stream dau tien (khong cap nhat cau tra loi cua agent).
+    val byKey = LinkedHashMap<String, ChatMessage>(messages.size + page.messages.size)
+    for (m in messages) byKey[m.key] = m
+    for (m in page.messages) byKey[m.key] = m
+    val merged = byKey.values.toList()
     val nextRev = if (page.hasNewer && rev.isNotBlank()) rev else page.rev.ifBlank { rev }
     return copy(
         name = page.name.ifBlank { name },
@@ -153,7 +160,7 @@ fun ChatUiState.withAfterPage(page: ChatPage): ChatUiState {
         size = page.size,
         file = page.file.ifBlank { file },
         rev = nextRev,
-        messages = messages + add,
+        messages = merged,
         afterCursor = page.afterCursor ?: add.maxOfOrNull { it.offset } ?: afterCursor,
         context = page.context ?: context,
         loading = false,

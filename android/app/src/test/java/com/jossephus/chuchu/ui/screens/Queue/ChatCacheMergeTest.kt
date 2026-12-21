@@ -76,6 +76,34 @@ class ChatCacheMergeTest {
         assertEquals(listOf(10L, 11L, 12L), out.messages.map { it.offset })
     }
 
+    @Test fun `after cap nhat text cung key khi agent stream`() {
+        // 21/12: OpenCode stream text tai cung seq; qsrv tra lai boundary (cung key)
+        // voi text dai hon -> phai THAY tin cu, khong duoc loc "da co" bo mat.
+        val st = ChatUiState(
+            pane = "w1:p1", name = "a", rev = "2.12", file = "opencode:ses_a",
+            messages = listOf(
+                msg(10),
+                msg(11).copy(role = "assistant", text = "tra loi do"),
+            ),
+            afterCursor = 11,
+        )
+        val out = st.withAfterPage(
+            ChatPage(
+                pane = "w1:p1", name = "a", cwd = "", home = "", file = "opencode:ses_a",
+                size = 0L, rev = "2.13",
+                messages = listOf(
+                    msg(11).copy(role = "assistant", text = "tra loi day du"),
+                    msg(12),
+                ),
+                cursor = null, hasMore = false, afterCursor = 12, hasNewer = false,
+            )
+        )
+        assertEquals(listOf(10L, 11L, 12L), out.messages.map { it.offset })
+        assertEquals("tra loi day du", out.messages[1].text)
+        assertEquals("2.13", out.rev)
+        assertEquals(12L, out.afterCursor)
+    }
+
     @Test fun `after reset thi thay ca trang`() {
         val st = state("1.11", listOf(10, 11), file = "opencode:ses_a").copy(afterCursor = 11)
         val out = st.withAfterPage(
