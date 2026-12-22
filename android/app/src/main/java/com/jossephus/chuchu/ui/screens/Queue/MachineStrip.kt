@@ -585,22 +585,24 @@ private fun UsagePage(readout: MachineReadout, alpha: Float) {
             alpha = alpha, labelColor = colors.accent, labelWidth = PANEL_LABEL_W, reserveTail = true, modifier = rowMod(),
             fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP)
     }
-    // Mỗi tài khoản MỘT dòng, lấy cửa sổ căng nhất — thứ đáng biết là "con nào
-    // sắp cạn", không phải sáu con số.
+    // Hiển thị CẢ hai cửa sổ 5h và 1w của mỗi tài khoản AGY (đúng phần CÒN LẠI).
     s.agy?.accounts?.filter { it.configured }?.forEach { a ->
-        // agy trả sẵn phần CÒN LẠI — đúng chiều, không phải đổi.
-        val left = a.effectivePct ?: return@forEach
-        // Cửa sổ căng nhất là cửa sổ đang đếm ngược — cùng cách đọc với dòng
-        // Claude (user chốt 4/9); không có mốc thì ghi tên cửa sổ như trước.
-        val weekBinds = a.pctWeek != null && (a.pct5h == null || a.pctWeek <= a.pct5h)
-        val tail = if (weekBinds) resetIn(a.resetWeek, "week") else resetIn(a.reset5h, "5h")
-        // Đệm một dấu cách cho dòng KHÔNG phải tài khoản đang dùng, để chữ "agy"
-        // của mọi dòng thẳng cột — mũi tên không được đẩy nhãn lệch đi một ô.
+        val num = a.id.removePrefix("acc")
         val mark = if (a.id == s.agy?.current) "▸" else " "
-        BlockBar("${mark}agy·${a.id.removePrefix("acc")}",
-            left / 100.0, "${left.toInt()}%", leftColor(left.toInt(), colors),
-            tail = tail, alpha = alpha, labelColor = colors.success, labelWidth = PANEL_LABEL_W, reserveTail = true, modifier = rowMod(),
-            fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP)
+        a.pct5h?.let { pct5h ->
+            BlockBar("${mark}agy$num·5h",
+                pct5h / 100.0, "${pct5h.toInt()}%", leftColor(pct5h.toInt(), colors),
+                tail = resetIn(a.reset5h, "5h"),
+                alpha = alpha, labelColor = colors.success, labelWidth = PANEL_LABEL_W, reserveTail = true, modifier = rowMod(),
+                fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP)
+        }
+        a.pctWeek?.let { pctWeek ->
+            BlockBar("${mark}agy$num·1w",
+                pctWeek / 100.0, "${pctWeek.toInt()}%", leftColor(pctWeek.toInt(), colors),
+                tail = resetIn(a.resetWeek, "1w"),
+                alpha = alpha, labelColor = colors.success, labelWidth = PANEL_LABEL_W, reserveTail = true, modifier = rowMod(),
+                fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP)
+        }
     }
     // opencode-go (28/9): subscription như Claude — percent ĐÃ DÙNG nên đổi ra CÒN
     // LẠI trước khi vẽ (đúng luật thanh bình xăng). Nhãn accentSecondary = màu họ
@@ -631,8 +633,8 @@ private const val PANEL_RIGHT_W = 6 + 46 + 4 + 92
 private fun rowMod(): Modifier = Modifier.height(ROW_HEIGHT_DP.dp)
 private const val PANEL_TEXT_SP = 13
 private const val PANEL_BAR_SP = 11
-/** Đủ cho nhãn dài nhất "cl·week" (7 ô monospace ở 13sp). */
-private const val PANEL_LABEL_W = 56
+/** Đủ cho nhãn dài nhất "▸agy1·5h" / "▸agy1·1w" (8 ô monospace ở 13sp). */
+private const val PANEL_LABEL_W = 64
 
 /**
  * Còn bao lâu nữa thì cửa sổ quota reset — thứ người dùng thật sự hỏi khi nhìn

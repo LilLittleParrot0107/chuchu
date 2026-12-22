@@ -53,6 +53,9 @@ class HostLinkManager private constructor(
                         if (cur is HostLinkState.Error || cur is HostLinkState.Disconnected || currentLink() == null) {
                             runCatching { reconnect() }
                         }
+                    } else if (prevPhase == TailnetPhase.Running && phase != TailnetPhase.Running) {
+                        // Built-in Tailnet stopped (e.g. system VPN turned ON): drop stale link so next call reconnects via VPN.
+                        disconnect()
                     }
                     prevPhase = phase
                 }

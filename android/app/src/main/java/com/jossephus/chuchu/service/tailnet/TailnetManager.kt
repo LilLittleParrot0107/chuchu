@@ -37,6 +37,7 @@ class TailnetManager private constructor(context: Context) {
         Thread(r, "chuchu-tailnet-net").apply { isDaemon = true }
     }
     @Volatile private var lastVpnActive: Boolean = runCatching { vpnChecker.isActive() }.getOrDefault(false)
+    @Volatile private var lastNetwork: Network? = null
     private val _state = MutableStateFlow(read())
     val state: StateFlow<TailnetState> = _state.asStateFlow()
     val network = TailnetNetwork(this)
@@ -52,37 +53,45 @@ class TailnetManager private constructor(context: Context) {
         val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(net: Network) {
-                onNetworkTransition()
+                onNetworkTransition(changedNetwork = net, isCapabilitiesOnly = false)
             }
 
             override fun onLost(net: Network) {
-                onNetworkTransition()
+                onNetworkTransition(changedNetwork = net, isCapabilitiesOnly = false)
             }
 
             override fun onCapabilitiesChanged(net: Network, caps: NetworkCapabilities) {
-                onNetworkTransition()
+                onNetworkTransition(changedNetwork = net, isCapabilitiesOnly = true)
             }
         }
         runCatching { cm.registerDefaultNetworkCallback(cb) }
     }
 
-    private fun onNetworkTransition() {
+    private fun onNetworkTransition(changedNetwork: Network, isCapabilitiesOnly: Boolean) {
         val vpnActive = runCatching { vpnChecker.isActive() }.getOrDefault(false)
-        val prev = lastVpnActive
+        val prevVpn = lastVpnActive
+        val prevNet = lastNetwork
         lastVpnActive = vpnActive
+        if (!isCapabilitiesOnly) {
+            lastNetwork = changedNetwork
+        }
+        val vpnChanged = vpnActive != prevVpn
+        val netChanged = !isCapabilitiesOnly && prevNet != null && prevNet != changedNetwork
+        if (!vpnChanged && !netChanged) return
+
         netExecutor.execute {
-            if (vpnActive && !prev) {
+            if (vpnActive && !prevVpn) {
                 // System Tailscale VPN turned ON: stop built-in node to avoid double-tunnel conflict.
                 network.evictConnections()
                 if (_state.value.phase != TailnetPhase.Stopped) stop()
-            } else if (!vpnActive && prev) {
+            } else if (!vpnActive && prevVpn) {
                 // System Tailscale VPN turned OFF: drop stale tun0 sockets and restart built-in node if signed in.
                 network.evictConnections()
                 if (_state.value.signedIn) {
                     stop()
                     start()
                 }
-            } else if (!vpnActive) {
+            } else if (netChanged && !vpnActive) {
                 network.evictConnections()
             }
         }

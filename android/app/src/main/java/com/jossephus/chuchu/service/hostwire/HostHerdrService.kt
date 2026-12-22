@@ -14,6 +14,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -85,7 +86,13 @@ class HostHerdrService(
             throw t
         }
 
-        val response = deferred.await()
+        val response =
+            try {
+                withTimeout(15_000L) { deferred.await() }
+            } catch (t: Throwable) {
+                pending.remove(id)
+                throw t
+            }
         val err = response.optJSONObject("error")
         if (err != null) {
             throw HostWireException(
