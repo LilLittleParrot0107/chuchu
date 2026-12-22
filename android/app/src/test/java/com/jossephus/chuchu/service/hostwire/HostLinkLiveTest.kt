@@ -92,6 +92,22 @@ class HostLinkLiveTest {
             val listeners = portsService.list()
             assertNotNull("ports.list should return non-null list", listeners)
 
+            val recentSearch = files.search(info.home, "", modifiedWithinSeconds = 86400, maxResults = 10)
+            assertNotNull("fs.search modifiedWithinSeconds should return non-null", recentSearch)
+
+            val verifyResults =
+                HostVerifyService(link).verify(
+                    listOf(
+                        VerifyTarget.Path("home", info.home),
+                        VerifyTarget.Path("missing", "/definitely-missing-kohi-verify-xyz"),
+                    ),
+                )
+            assertEquals("expected home path to exist", true, verifyResults["home"]?.exists)
+            assertEquals("expected missing path not to exist", false, verifyResults["missing"]?.exists)
+
+            val probePort = listeners.firstOrNull()?.port ?: 1
+            val probeOk = portsService.probe(probePort)
+
             // HostHerdrService over live link (also dump raw pane.list schema)
             val panes =
                 if (status.optBoolean("running")) {
@@ -128,7 +144,8 @@ class HostLinkLiveTest {
                 "HostLinkLiveTest OK: host=${info.hostname} v=${info.version} " +
                     "services=${link.services} keepers=${keepers.length()} " +
                     "herdrRunning=${status.optBoolean("running")} home=$realHome " +
-                    "entries=${entries.size} listeners=${listeners.size} panes=${panes.size}",
+                    "entries=${entries.size} listeners=${listeners.size} panes=${panes.size} " +
+                    "recent=${recentSearch.entries.size} probe($probePort)=$probeOk",
             )
         } finally {
             link.close()

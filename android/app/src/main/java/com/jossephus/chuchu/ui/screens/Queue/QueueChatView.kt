@@ -20,12 +20,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -39,6 +43,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import com.jossephus.chuchu.service.acp.AcpElicitationRequest
+import com.jossephus.chuchu.service.acp.AcpPlanEntry
 import com.jossephus.chuchu.ui.components.ChuTextField
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,6 +129,112 @@ internal fun chatBottomIndex(
 internal fun hasSimpleElicitationForm(req: AcpElicitationRequest?): Boolean =
     parseSimpleElicitationFields(req).isNotEmpty()
 
+internal fun chatMessageMatchesQuery(m: ChatMessage, query: String): Boolean {
+    val q = query.trim()
+    if (q.isEmpty()) return false
+    if (m.text.contains(q, ignoreCase = true)) return true
+    if (m.paras.any { it.contains(q, ignoreCase = true) }) return true
+    if (m.desc.contains(q, ignoreCase = true)) return true
+    if (m.toolName.contains(q, ignoreCase = true)) return true
+    if (m.res?.contains(q, ignoreCase = true) == true) return true
+    return false
+}
+
+@Composable
+internal fun StickyPlanCard(
+    plan: List<AcpPlanEntry>,
+    modifier: Modifier = Modifier,
+) {
+    if (plan.isEmpty()) return
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    val done = remember(plan) { plan.count { it.status == "completed" } }
+    val allCompleted = done == plan.size
+    var expanded by remember(allCompleted) { mutableStateOf(!allCompleted) }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.surfaceVariant, BoxShape)
+            .border(
+                1.dp,
+                if (allCompleted) colors.success.copy(alpha = 0.45f) else colors.border,
+                BoxShape,
+            )
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .noRippleClickable { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ChuText(
+                if (expanded) "▾" else "▸",
+                style = type.labelSmall,
+                color = colors.textMuted,
+            )
+            ChuText(
+                "PLAN",
+                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = colors.textSecondary,
+                modifier = Modifier.weight(1f),
+            )
+            ChuText(
+                "$done/${plan.size}",
+                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = if (allCompleted) colors.success else colors.accent,
+            )
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .heightIn(max = 180.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                plan.forEach { entry ->
+                    val glyph: String
+                    val glyphColor: Color
+                    val textColor: Color
+                    when (entry.status) {
+                        "completed" -> {
+                            glyph = "✓"
+                            glyphColor = colors.success
+                            textColor = colors.textMuted
+                        }
+                        "in_progress" -> {
+                            glyph = "●"
+                            glyphColor = colors.accent
+                            textColor = colors.textPrimary
+                        }
+                        else -> {
+                            glyph = "○"
+                            glyphColor = colors.textMuted
+                            textColor = colors.textSecondary
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ChuText(glyph, style = type.labelSmall, color = glyphColor)
+                        ChuText(
+                            entry.content,
+                            style = type.labelSmall,
+                            color = textColor,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun QueueChatView(
     chat: ChatUiState,
@@ -150,6 +261,8 @@ internal fun QueueChatView(
     activeElicitation: AcpElicitationRequest? = null,
     onSubmitElicitation: (Map<String, Any>) -> Unit = {},
     onElicitationAction: (String) -> Unit = {},
+    searchQuery: String = "",
+    activeSearchIndex: Int? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
@@ -202,10 +315,11 @@ internal fun QueueChatView(
     val imeInsets = WindowInsets.ime
     val lastIndexNow by rememberUpdatedState(lastIndex)
     val pinnedNow by rememberUpdatedState(pinnedToBottom)
+    val searchActiveNow by rememberUpdatedState(activeSearchIndex != null)
     LaunchedEffect(listState, density) {
         var prevIme = 0
         snapshotFlow { imeInsets.getBottom(density) }.collect { imePx ->
-            if (imePx > prevIme && pinnedNow && lastIndexNow > 0) {
+            if (imePx > prevIme && pinnedNow && !searchActiveNow && lastIndexNow > 0) {
                 listState.scrollToBottom(lastIndexNow)
             }
             prevIme = imePx
@@ -245,7 +359,7 @@ internal fun QueueChatView(
             }
             return@LaunchedEffect
         }
-        if (pinnedNow) listState.scrollToBottom(lastIndexNow)
+        if (pinnedNow && !searchActiveNow) listState.scrollToBottom(lastIndexNow)
     }
     // Throttle auto-scroll during rapid streaming (~80ms) while keeping instant snap on
     // new messages, user sends, and tail cards above.
@@ -255,14 +369,14 @@ internal fun QueueChatView(
         var lastScrollAtMs = 0L
         snapshotFlow { streamLenNow }.conflate().collect { len ->
             if (len == lastScrolledLen) return@collect
-            if (!pinnedNow || lastIndexNow <= 0 || anchoredPane != chat.pane) {
+            if (!pinnedNow || searchActiveNow || lastIndexNow <= 0 || anchoredPane != chat.pane) {
                 lastScrolledLen = len
                 return@collect
             }
             val now = System.nanoTime() / 1_000_000L
             val waitMs = 80L - (now - lastScrollAtMs)
             if (waitMs > 0L) delay(waitMs)
-            if (pinnedNow && lastIndexNow > 0 && anchoredPane == chat.pane) {
+            if (pinnedNow && !searchActiveNow && lastIndexNow > 0 && anchoredPane == chat.pane) {
                 lastScrolledLen = streamLenNow
                 listState.scrollToBottom(lastIndexNow)
                 lastScrollAtMs = System.nanoTime() / 1_000_000L
@@ -343,14 +457,31 @@ internal fun QueueChatView(
                         }
                     }
                 }
-                items(messages, key = ChatMessage::key) { m ->
-                    when (m.role) {
-                        "user" -> UserRow(m, bodyStyle)
-                        "assistant" -> AssistantRow(m, textSize, tone = tone, bubbleColor = sessionColor)
-                        "tool" -> ToolRow(m, tone = tone)
-                        "summary" -> TurnSummaryRow(m, tone = tone)
-                        // think/tin rỗng đã bị collapseAssistantTurns bỏ ở tầng đọc.
-                        else -> Unit
+                itemsIndexed(messages, key = { _, m -> m.key }) { idx, m ->
+                    val isSearchMatch = remember(m, searchQuery) {
+                        searchQuery.isNotBlank() && chatMessageMatchesQuery(m, searchQuery)
+                    }
+                    val isCurrentMatch = activeSearchIndex == idx && isSearchMatch
+                    val rowMod = when {
+                        isCurrentMatch -> Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, colors.accent, BoxShape)
+                            .padding(2.dp)
+                        isSearchMatch -> Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, colors.accent.copy(alpha = 0.35f), BoxShape)
+                            .padding(2.dp)
+                        else -> Modifier.fillMaxWidth()
+                    }
+                    Box(modifier = rowMod) {
+                        when (m.role) {
+                            "user" -> UserRow(m, bodyStyle)
+                            "assistant" -> AssistantRow(m, textSize, tone = tone, bubbleColor = sessionColor)
+                            "tool" -> ToolRow(m, tone = tone)
+                            "summary" -> TurnSummaryRow(m, tone = tone)
+                            // think/tin rỗng đã bị collapseAssistantTurns bỏ ở tầng đọc.
+                            else -> Unit
+                        }
                     }
                 }
                 items(pending, key = { "pending:${it.id}" }) { p ->

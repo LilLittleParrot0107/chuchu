@@ -68,6 +68,10 @@ class AcpClient(
     val isClosed: Boolean
         get() = closed.get()
 
+    val supportsFork: Boolean
+        get() = capabilities.optJSONObject("sessionCapabilities")?.has("fork") == true ||
+            capabilities.optJSONObject("session_capabilities")?.has("fork") == true
+
     private val readerJob: Job = scope.launch { runReadLoop() }
 
     private fun publishStateNowLocked() {
@@ -480,6 +484,19 @@ class AcpClient(
         if (meta != null) params.put("_meta", meta)
         val result = sendRequest("session/resume", params, timeoutMs = SESSION_TIMEOUT_MS)
         applySessionResponse(sessionId, cwd, result)
+    }
+
+    suspend fun forkSession(cwd: String? = null): String {
+        val current = _state.value
+        val sid = current.sessionId
+        if (sid.isBlank()) {
+            throw IOException("ACP session is not initialized")
+        }
+        val params = JSONObject()
+            .put("sessionId", sid)
+            .put("cwd", cwd ?: current.cwd)
+        val result = sendRequest("session/fork", params, timeoutMs = SESSION_TIMEOUT_MS)
+        return result.optCleanString("sessionId")
     }
 
     private fun applySessionResponse(sessionId: String, cwd: String, result: JSONObject) {

@@ -21,7 +21,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.jossephus.chuchu.ui.components.KohiBackHandler
 import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -74,12 +77,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.offset
+import com.jossephus.chuchu.service.acp.AcpConfigOption
 import com.jossephus.chuchu.service.acp.AcpElicitationRequest
 import com.jossephus.chuchu.service.acp.AcpPastSession
 import com.jossephus.chuchu.service.hostwire.HostFileEntry
 import com.jossephus.chuchu.service.hostwire.HostLinkState
 import com.jossephus.chuchu.service.hostwire.HostPortListener
 import com.jossephus.chuchu.ui.components.ChuDialog
+import com.jossephus.chuchu.ui.components.ChuTextField
 import com.jossephus.chuchu.ui.components.noRippleClickable
 import com.jossephus.chuchu.ui.components.KohiCommandBand
 import com.jossephus.chuchu.ui.components.KohiCompactAction
@@ -161,6 +166,9 @@ fun QueueScreen(
     chatFontSizeSp: Float = 0f,
     onCancelAcpTurn: (() -> Unit)? = null,
     onKillAcpSession: ((String) -> Unit)? = null,
+    onSetAcpMode: ((String) -> Unit)? = null,
+    onSetAcpConfigOption: ((String, Any) -> Unit)? = null,
+    onForkAcpSession: (() -> Unit)? = null,
     activeElicitation: AcpElicitationRequest? = null,
     onSubmitElicitation: (Map<String, Any>) -> Unit = {},
     onElicitationAction: (String) -> Unit = {},
@@ -170,11 +178,14 @@ fun QueueScreen(
     hostPorts: List<HostPortListener> = emptyList(),
     portsLoading: Boolean = false,
     onRefreshPorts: () -> Unit = {},
+    onPortsSheetOpenChange: ((Boolean) -> Unit)? = null,
+    portProbeResults: Map<Int, Boolean> = emptyMap(),
+    onProbePort: ((Int) -> Unit)? = null,
     onStartAcpSession: (suspend (String, String) -> String?)? = null,
     onLoadAcpHistory: (suspend (String, String?) -> List<AcpPastSession>)? = null,
     onResumeAcpSession: (suspend (String, String, String) -> String?)? = null,
     onHostListFiles: (suspend (String) -> List<HostFileEntry>?)? = null,
-    onHostSearchFiles: (suspend (String, String) -> FileSearchResult?)? = null,
+    onHostSearchFiles: (suspend (String, String, Int?) -> FileSearchResult?)? = null,
     onHostReadFile: (suspend (String) -> ByteArray?)? = null,
     hostCacheKey: String = "",
     modifier: Modifier = Modifier,
@@ -243,9 +254,27 @@ fun QueueScreen(
     LaunchedEffect(launchOpen) { if (launchOpen) onLaunchOpen() }
     // Tấm chọn model của pane đang chat.
     var modelSheet by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(chat.pane) { modelSheet = false }
+    var optsSheet by rememberSaveable { mutableStateOf(false) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchCursor by remember { mutableIntStateOf(0) }
+    LaunchedEffect(chat.pane) {
+        modelSheet = false
+        optsSheet = false
+        searchOpen = false
+        searchQuery = ""
+        searchCursor = 0
+    }
     var portsOpen by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(portsOpen) { if (portsOpen) onRefreshPorts() }
+    LaunchedEffect(portsOpen) {
+        onPortsSheetOpenChange?.invoke(portsOpen)
+        if (portsOpen && onPortsSheetOpenChange == null) {
+            onRefreshPorts()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { onPortsSheetOpenChange?.invoke(false) }
+    }
     var killKeeperId by remember { mutableStateOf<String?>(null) }
     val clipboard = LocalClipboardManager.current
 
@@ -324,12 +353,45 @@ fun QueueScreen(
             )
         }
     }
+    val modeConfigOpt = remember(chat.configOptions) {
+        chat.configOptions.firstOrNull { it.category == "mode" || it.id == "mode" }
+    }
+    val nonModelConfigOpts = remember(chat.configOptions) {
+        chat.configOptions.filterNot {
+            it.category == "model" || it.id == "model" || it.category == "mode" || it.id == "mode"
+        }
+    }
+    val hasAcpOpts = chat.isAcp && (
+        chat.currentModeId.isNotBlank() ||
+            modeConfigOpt != null ||
+            nonModelConfigOpts.isNotEmpty()
+        )
+    if (optsSheet && chatOpen && hasAcpOpts) {
+        KohiBottomSheet(onDismiss = { optsSheet = false }) {
+            AcpOptionsSheetContent(
+                currentModeId = chat.currentModeId,
+                modeConfigOption = modeConfigOpt,
+                configOptions = nonModelConfigOpts,
+                supportsFork = chat.supportsFork,
+                onSetMode = onSetAcpMode,
+                onSetConfigOption = onSetAcpConfigOption,
+                onForkSession = if (chat.supportsFork && onForkAcpSession != null) {
+                    {
+                        optsSheet = false
+                        onForkAcpSession()
+                    }
+                } else null,
+            )
+        }
+    }
     if (portsOpen) {
         KohiBottomSheet(onDismiss = { portsOpen = false }) {
             HostPortsSheetContent(
                 ports = hostPorts,
                 loading = portsLoading,
+                probeResults = portProbeResults,
                 onRefresh = onRefreshPorts,
+                onProbePort = onProbePort,
                 onCopy = { port ->
                     val url = "http://127.0.0.1:$port"
                     clipboard.setText(AnnotatedString(url))
@@ -428,6 +490,24 @@ fun QueueScreen(
     // Dọn "response thừa" (user duyệt 17/9): một lượt assistant nhiều đoạn về BỌT một
     // bubble, think ẩn. Tính ở đây để dòng đếm, danh sách và chip dùng chung một nguồn.
     val chatMessages = remember(chat.messages) { collapseAssistantTurns(chat.messages) }
+    val searchMatches = remember(chatMessages, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) emptyList()
+        else chatMessages.mapIndexedNotNull { idx, msg ->
+            if (chatMessageMatchesQuery(msg, q)) idx else null
+        }
+    }
+    LaunchedEffect(searchMatches) {
+        if (searchCursor >= searchMatches.size) searchCursor = 0
+    }
+    val activeSearchMatchIndex = if (searchOpen && searchMatches.isNotEmpty()) {
+        searchMatches[searchCursor.coerceIn(0, searchMatches.lastIndex)]
+    } else null
+    LaunchedEffect(searchOpen, activeSearchMatchIndex) {
+        if (!searchOpen) return@LaunchedEffect
+        val idx = activeSearchMatchIndex ?: return@LaunchedEffect
+        chatListState.animateScrollToItem(idx + 1)
+    }
     LaunchedEffect(ui.feedback?.id) {
         ui.feedback?.let { feedback ->
             delay(FEEDBACK_TTL_MS)
@@ -517,6 +597,24 @@ fun QueueScreen(
                     18.sp
                 },
             ) {
+                if (chatOpen) {
+                    KohiCompactAction(
+                        label = "⌕",
+                        onClick = {
+                            searchOpen = !searchOpen
+                            if (!searchOpen) {
+                                searchQuery = ""
+                                searchCursor = 0
+                            }
+                        },
+                    )
+                }
+                if (chatOpen && hasAcpOpts) {
+                    KohiCompactAction(label = "OPTS", onClick = { optsSheet = true })
+                }
+                if (chatOpen && chat.isAcp && chat.supportsFork && onForkAcpSession != null) {
+                    KohiCompactAction(label = "FORK", onClick = onForkAcpSession)
+                }
                 if (chatOpen && chat.isAcp && chat.turnActive && onCancelAcpTurn != null) {
                     KohiCompactAction(label = "STOP", onClick = onCancelAcpTurn)
                 }
@@ -540,6 +638,32 @@ fun QueueScreen(
                 if (!chatOpen) KohiCompactAction(label = "CFG", onClick = { configOpen = true })
             }
 
+            if (chatOpen && searchOpen) {
+                InChatSearchBar(
+                    query = searchQuery,
+                    onQueryChange = {
+                        searchQuery = it
+                        searchCursor = 0
+                    },
+                    matchIndex = if (searchMatches.isEmpty()) 0 else searchCursor.coerceIn(0, searchMatches.lastIndex) + 1,
+                    matchCount = searchMatches.size,
+                    onPrev = {
+                        if (searchMatches.isNotEmpty()) {
+                            searchCursor = (searchCursor - 1 + searchMatches.size) % searchMatches.size
+                        }
+                    },
+                    onNext = {
+                        if (searchMatches.isNotEmpty()) {
+                            searchCursor = (searchCursor + 1) % searchMatches.size
+                        }
+                    },
+                    onClose = {
+                        searchOpen = false
+                        searchQuery = ""
+                        searchCursor = 0
+                    },
+                )
+            }
             if (!chatOpen || chat.isAcp) {
                 when (val hl = hostLinkState) {
                     is HostLinkState.Error -> Row(
@@ -660,6 +784,8 @@ fun QueueScreen(
                         onOpenModels = { modelSheet = true; onLoadChatModels() },
                         composerFocus = composerFocus,
                         keyboard = keyboard,
+                        searchQuery = if (searchOpen) searchQuery.trim() else "",
+                        activeSearchIndex = activeSearchMatchIndex,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -880,6 +1006,8 @@ internal fun ChatThreadView(
     onOpenModels: () -> Unit = {},
     composerFocus: FocusRequester,
     keyboard: SoftwareKeyboardController?,
+    searchQuery: String = "",
+    activeSearchIndex: Int? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier) {
@@ -907,8 +1035,16 @@ internal fun ChatThreadView(
             activeElicitation = activeElicitation,
             onSubmitElicitation = onSubmitElicitation,
             onElicitationAction = onElicitationAction,
+            searchQuery = searchQuery,
+            activeSearchIndex = activeSearchIndex,
             modifier = Modifier.fillMaxWidth().weight(1f),
         )
+        if (chat.plan.isNotEmpty()) {
+            StickyPlanCard(
+                plan = chat.plan,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 
@@ -1057,15 +1193,305 @@ private fun resolveUploadItem(context: Context, uri: Uri, index: Int): InboxUplo
  * Dùng [shellQuotePath] để tên file có khoảng trắng không dính lẫn khi chèn nhiều file liền nhau;
  * tên sạch vẫn giữ nguyên không bọc nháy.
  */
+private val NON_WEB_PROCESSES = setOf(
+    "postgres", "mysqld", "mariadbd", "redis", "redis-server", "mongod",
+    "sshd", "systemd", "cupsd", "dnsmasq", "avahi", "avahi-daemon",
+    "rpcbind", "ntpd", "chronyd", "smbd", "nmbd", "dockerd", "containerd",
+)
+
+private val WEB_LIKELY_PORTS = setOf(
+    80, 443, 3000, 3001, 3030, 4000, 4173, 4200, 4321,
+    5000, 5173, 5174, 5500, 6006, 8000, 8008, 8080, 8081,
+    8090, 8443, 8787, 8888, 9000, 9090,
+)
+
+private val WEB_PROCESS_TOKENS = listOf(
+    "node", "next", "vite", "bun", "deno", "uvicorn", "gunicorn", "flask",
+    "django", "rails", "puma", "nginx", "caddy", "traefik", "httpd", "apache",
+    "python", "ruby", "php", "http", "webpack", "esbuild", "turbo", "astro",
+    "svelte", "nuxt", "remix", "streamlit", "gradio", "hugo", "jekyll",
+)
+
+private fun isWebLikelyPort(p: HostPortListener): Boolean {
+    val proc = p.process.lowercase()
+    if (NON_WEB_PROCESSES.any { proc == it || proc.startsWith("$it:") }) return false
+    if (p.port in WEB_LIKELY_PORTS) return true
+    if (proc.isNotBlank() && WEB_PROCESS_TOKENS.any { proc.contains(it) }) return true
+    return false
+}
+
+private fun isRiskyModeValue(value: String, label: String): Boolean {
+    val hay = "$value $label".lowercase()
+    return hay.contains("bypass") || hay.contains("yolo") || hay.contains("autopilot")
+}
+
+@Composable
+private fun InChatSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    matchIndex: Int,
+    matchCount: Int,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surfaceVariant)
+            .border(1.dp, colors.border.copy(alpha = CHU_HAIRLINE_ALPHA))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        ChuText("⌕", style = type.label, color = colors.accent)
+        ChuTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            label = "",
+            placeholder = "search messages…",
+            singleLine = true,
+            showLabel = false,
+            autoFocus = true,
+            verticalPadding = 6.dp,
+            modifier = Modifier.weight(1f),
+        )
+        if (query.isNotBlank()) {
+            ChuText(
+                if (matchCount == 0) "0/0" else "$matchIndex/$matchCount",
+                style = type.labelSmall,
+                color = if (matchCount == 0) colors.textMuted else colors.accent,
+                maxLines = 1,
+            )
+            KohiCompactAction(label = "↑", onClick = onPrev)
+            KohiCompactAction(label = "↓", onClick = onNext)
+        }
+        KohiCompactAction(label = "×", onClick = onClose)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AcpOptionsSheetContent(
+    currentModeId: String,
+    modeConfigOption: AcpConfigOption?,
+    configOptions: List<AcpConfigOption>,
+    supportsFork: Boolean,
+    onSetMode: ((String) -> Unit)?,
+    onSetConfigOption: ((String, Any) -> Unit)?,
+    onForkSession: (() -> Unit)?,
+) {
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    val context = LocalContext.current
+    val activeMode = modeConfigOption?.currentValue?.ifBlank { currentModeId } ?: currentModeId
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .heightIn(max = 460.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ChuText("▌", style = type.labelSmall, color = colors.accent)
+            Spacer(Modifier.width(6.dp))
+            ChuText(
+                "SESSION OPTIONS",
+                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = colors.textSecondary,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (modeConfigOption != null || activeMode.isNotBlank()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ChuText(
+                    "MODE",
+                    style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textMuted,
+                )
+                val choices = modeConfigOption?.values.orEmpty()
+                if (choices.isEmpty()) {
+                    ChuText(
+                        activeMode,
+                        style = type.label,
+                        color = colors.accent,
+                        modifier = Modifier
+                            .background(colors.surfaceVariant, BoxShape)
+                            .border(1.dp, colors.accent, BoxShape)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                } else {
+                    choices.forEach { (value, label) ->
+                        val selected = value == activeMode
+                        val risky = isRiskyModeValue(value, label)
+                        val borderColor = when {
+                            selected -> colors.accent
+                            risky -> colors.warning.copy(alpha = 0.7f)
+                            else -> colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)
+                        }
+                        val applyMode = {
+                            if (modeConfigOption != null && onSetConfigOption != null) {
+                                onSetConfigOption(modeConfigOption.id, value)
+                            } else {
+                                onSetMode?.invoke(value)
+                            }
+                        }
+                        val clickMod = if (risky && !selected) {
+                            Modifier.combinedClickable(
+                                onClick = {
+                                    Toast.makeText(context, "Hold to confirm", Toast.LENGTH_SHORT).show()
+                                },
+                                onLongClick = { applyMode() },
+                            )
+                        } else {
+                            Modifier.noRippleClickable { applyMode() }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (risky && !selected) colors.warning.copy(alpha = 0.08f)
+                                    else colors.surfaceVariant,
+                                    BoxShape,
+                                )
+                                .border(1.dp, borderColor, BoxShape)
+                                .then(clickMod)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ChuText(
+                                if (selected) "●" else "○",
+                                style = type.labelSmall,
+                                color = if (selected) colors.accent else colors.textMuted,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            ChuText(
+                                label.ifBlank { value },
+                                style = type.label.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal),
+                                color = if (selected) colors.textPrimary else colors.textSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (risky && !selected) {
+                                ChuText("hold", style = type.labelSmall, color = colors.warning)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (configOptions.isNotEmpty()) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(configOptions, key = AcpConfigOption::id) { opt ->
+                    val valueSet = opt.values.map { it.first.lowercase() }.toSet()
+                    val isBool = (opt.values.isEmpty() && (opt.currentValue == "true" || opt.currentValue == "false")) ||
+                        valueSet == setOf("true", "false")
+                    if (isBool) {
+                        val checked = opt.currentValue.equals("true", ignoreCase = true)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.surfaceVariant, BoxShape)
+                                .border(
+                                    1.dp,
+                                    if (checked) colors.accent else colors.border.copy(alpha = CHU_HAIRLINE_ALPHA),
+                                    BoxShape,
+                                )
+                                .noRippleClickable { onSetConfigOption?.invoke(opt.id, !checked) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ChuText(
+                                if (checked) "[✔]" else "[ ]",
+                                style = type.label.copy(fontWeight = FontWeight.Bold),
+                                color = if (checked) colors.success else colors.textMuted,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            ChuText(
+                                opt.name,
+                                style = type.label,
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            ChuText(
+                                opt.name.uppercase(),
+                                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textMuted,
+                            )
+                            opt.values.forEach { (value, label) ->
+                                val selected = value == opt.currentValue
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.surfaceVariant, BoxShape)
+                                        .border(
+                                            1.dp,
+                                            if (selected) colors.accent else colors.border.copy(alpha = CHU_HAIRLINE_ALPHA),
+                                            BoxShape,
+                                        )
+                                        .noRippleClickable { onSetConfigOption?.invoke(opt.id, value) }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ChuText(
+                                        if (selected) "●" else "○",
+                                        style = type.labelSmall,
+                                        color = if (selected) colors.accent else colors.textMuted,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    ChuText(
+                                        label.ifBlank { value },
+                                        style = type.label.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal),
+                                        color = if (selected) colors.textPrimary else colors.textSecondary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (supportsFork && onForkSession != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                KohiCompactAction(label = "FORK SESSION", onClick = onForkSession)
+            }
+        }
+    }
+}
+
 @Composable
 private fun HostPortsSheetContent(
     ports: List<HostPortListener>,
     loading: Boolean,
+    probeResults: Map<Int, Boolean> = emptyMap(),
     onRefresh: () -> Unit,
+    onProbePort: ((Int) -> Unit)? = null,
     onCopy: (Int) -> Unit,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
+    val sortedPorts = remember(ports) {
+        ports.sortedWith(
+            compareByDescending<HostPortListener> { isWebLikelyPort(it) }
+                .thenBy { it.port },
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1087,13 +1513,13 @@ private fun HostPortsSheetContent(
             KohiCompactAction(label = "SYNC", onClick = onRefresh)
         }
         when {
-            loading && ports.isEmpty() -> ChuText(
+            loading && sortedPorts.isEmpty() -> ChuText(
                 "Loading ports…",
                 style = type.labelSmall,
                 color = colors.textMuted,
                 modifier = Modifier.padding(vertical = 12.dp),
             )
-            ports.isEmpty() -> ChuText(
+            sortedPorts.isEmpty() -> ChuText(
                 "No listening ports",
                 style = type.labelSmall,
                 color = colors.textMuted,
@@ -1105,39 +1531,63 @@ private fun HostPortsSheetContent(
                     .heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(ports, key = { "${it.addr}:${it.port}:${it.pid}" }) { listener ->
+                items(sortedPorts, key = { "${it.addr}:${it.port}:${it.pid}" }) { listener ->
+                    val webLikely = isWebLikelyPort(listener)
+                    val probeOpen = probeResults[listener.port]
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(colors.surfaceVariant, BoxShape)
-                            .border(1.dp, colors.border.copy(alpha = CHU_HAIRLINE_ALPHA), BoxShape)
+                            .background(
+                                if (webLikely) colors.surfaceVariant else colors.surfaceVariant.copy(alpha = 0.55f),
+                                BoxShape,
+                            )
+                            .border(
+                                1.dp,
+                                if (webLikely) colors.accent.copy(alpha = 0.45f)
+                                else colors.border.copy(alpha = CHU_HAIRLINE_ALPHA),
+                                BoxShape,
+                            )
                             .noRippleClickable { onCopy(listener.port) }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Column(Modifier.weight(1f)) {
                             ChuText(
                                 listener.process.ifBlank { "—" },
-                                style = type.label.copy(fontWeight = FontWeight.Bold),
-                                color = colors.textPrimary,
+                                style = type.label.copy(fontWeight = if (webLikely) FontWeight.Bold else FontWeight.Normal),
+                                color = if (webLikely) colors.textPrimary else colors.textMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             ChuText(
                                 "${listener.addr}:${listener.port}",
-                                style = type.labelSmall,
-                                color = colors.accent,
+                                style = type.labelSmall.copy(fontWeight = if (webLikely) FontWeight.Bold else FontWeight.Normal),
+                                color = if (webLikely) colors.accent else colors.textMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                         if (listener.pid > 0) {
-                            Spacer(Modifier.width(8.dp))
                             ChuText(
                                 "pid ${listener.pid}",
                                 style = type.labelSmall,
                                 color = colors.textMuted,
                                 maxLines = 1,
+                            )
+                        }
+                        if (probeOpen != null) {
+                            ChuText(
+                                if (probeOpen) "OPEN" else "CLOSED",
+                                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (probeOpen) colors.success else colors.error,
+                                maxLines = 1,
+                            )
+                        }
+                        if (onProbePort != null) {
+                            KohiCompactAction(
+                                label = "PROBE",
+                                onClick = { onProbePort(listener.port) },
                             )
                         }
                     }

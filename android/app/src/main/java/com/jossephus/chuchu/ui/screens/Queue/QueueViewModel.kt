@@ -10,8 +10,10 @@ import com.jossephus.chuchu.data.repository.HostRepository
 import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.model.HostProfile
 import com.jossephus.chuchu.model.Transport
+import com.jossephus.chuchu.service.acp.AcpConfigOption
 import com.jossephus.chuchu.service.acp.AcpElicitationRequest
 import com.jossephus.chuchu.service.acp.AcpPastSession
+import com.jossephus.chuchu.service.acp.AcpPlanEntry
 import com.jossephus.chuchu.service.acp.AcpRepository
 import com.jossephus.chuchu.service.acp.AcpSessionState
 import com.jossephus.chuchu.service.acp.KeeperSummary
@@ -102,6 +104,10 @@ data class ChatUiState(
     val isAcp: Boolean = false,
     /** True while an ACP turn is actively streaming (enables Stop / session/cancel). */
     val turnActive: Boolean = false,
+    val plan: List<AcpPlanEntry> = emptyList(),
+    val configOptions: List<AcpConfigOption> = emptyList(),
+    val currentModeId: String = "",
+    val supportsFork: Boolean = false,
 )
 
 data class QueueUiState(
@@ -149,6 +155,9 @@ class QueueViewModel(
     val hostPorts: StateFlow<List<HostPortListener>> = _hostPorts.asStateFlow()
     private val _portsLoading = MutableStateFlow(false)
     val portsLoading: StateFlow<Boolean> = _portsLoading.asStateFlow()
+    private var portsWatchJob: Job? = null
+    private val _portProbeResults = MutableStateFlow<Map<Int, Boolean>>(emptyMap())
+    val portProbeResults: StateFlow<Map<Int, Boolean>> = _portProbeResults.asStateFlow()
     private val _activeElicitation = MutableStateFlow<AcpElicitationRequest?>(null)
     val activeElicitation: StateFlow<AcpElicitationRequest?> = _activeElicitation.asStateFlow()
     private var herdrLink: HostLink? = null
@@ -297,9 +306,11 @@ class QueueViewModel(
                         acpPollJob?.cancel(); acpPollJob = null
                         acpChatJob?.cancel(); acpChatJob = null
                         herdrRefreshJob?.cancel(); herdrRefreshJob = null
+                        portsWatchJob?.cancel(); portsWatchJob = null
                         closeHerdrService()
                         _herdrAgents.value = emptyList()
                         _hostPorts.value = emptyList()
+                        _portProbeResults.value = emptyMap()
                         _activeElicitation.value = null
                         acpRepo?.detachAll()
                         hostLinkManager?.disconnect()
@@ -445,6 +456,55 @@ class QueueViewModel(
         }
     }
 
+    fun setPortsSheetOpen(open: Boolean) {
+        portsWatchJob?.cancel()
+        portsWatchJob = null
+        if (!open) return
+        if (!settings.hostLinkEnabled.value) {
+            _hostPorts.value = emptyList()
+            return
+        }
+        val mgr = hostLinkManager ?: run {
+            _hostPorts.value = emptyList()
+            return
+        }
+        _portsLoading.value = _hostPorts.value.isEmpty()
+        portsWatchJob = viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    mgr.withLink { link ->
+                        HostPortsService(link).watch(2000).collect { list ->
+                            _hostPorts.value = list.sortedBy { it.port }
+                            _portsLoading.value = false
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                _portsLoading.value = false
+                refreshHostPorts()
+            }
+        }
+    }
+
+    fun probeHostPort(port: Int) {
+        if (!settings.hostLinkEnabled.value) return
+        val mgr = hostLinkManager ?: return
+        viewModelScope.launch {
+            try {
+                val open = withContext(Dispatchers.IO) {
+                    mgr.withLink { link -> HostPortsService(link).probe(port) }
+                }
+                _portProbeResults.update { it + (port to open) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                postFeedback(t.message.orEmpty(), "Port probe failed", QueueFeedbackTone.Error)
+            }
+        }
+    }
+
     fun refreshHostPorts() {
         if (!settings.hostLinkEnabled.value) {
             _hostPorts.value = emptyList()
@@ -525,9 +585,12 @@ class QueueViewModel(
         acpChatJob = null
         herdrRefreshJob?.cancel()
         herdrRefreshJob = null
+        portsWatchJob?.cancel()
+        portsWatchJob = null
         closeHerdrService()
         _herdrAgents.value = emptyList()
         _hostPorts.value = emptyList()
+        _portProbeResults.value = emptyMap()
         _activeElicitation.value = null
         if (keeperIdFromPane(_chat.value.pane) != null) {
             closeChat()
@@ -576,13 +639,21 @@ class QueueViewModel(
         }
     }
 
-    suspend fun searchHostFiles(root: String, query: String): FileSearchResult? {
+    suspend fun searchHostFiles(
+        root: String,
+        query: String,
+        modifiedWithinSeconds: Int? = null,
+    ): FileSearchResult? {
         if (!settings.hostLinkEnabled.value) return null
         val mgr = hostLinkManager ?: return null
         return withContext(Dispatchers.IO) {
             runCatching {
                 mgr.withLink { link ->
-                    val res = HostFilesService(link).search(root, query)
+                    val res = HostFilesService(link).search(
+                        root = root,
+                        query = query,
+                        modifiedWithinSeconds = modifiedWithinSeconds,
+                    )
                     val homePrefix = link.hostInfo?.home?.trimEnd('/').orEmpty()
                     val hits = res.entries.map { entry ->
                         val rawPath = entry.path.ifBlank { entry.name }
@@ -700,6 +771,86 @@ class QueueViewModel(
                 .onFailure { t ->
                     postFeedback(t.message.orEmpty(), "Cancel failed", QueueFeedbackTone.Error)
                 }
+        }
+    }
+
+    fun setAcpMode(modeId: String) {
+        val keeperId = keeperIdFromPane(_chat.value.pane) ?: return
+        val client = acpRepo?.clientFor(keeperId) ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                client.setMode(modeId)
+                postFeedback("mode → $modeId", "Mode updated", QueueFeedbackTone.Success)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                postFeedback(t.message.orEmpty(), "Mode switch failed", QueueFeedbackTone.Error)
+            }
+        }
+    }
+
+    fun setAcpConfigOption(configId: String, value: Any) {
+        val keeperId = keeperIdFromPane(_chat.value.pane) ?: return
+        val client = acpRepo?.clientFor(keeperId) ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                client.setConfigOption(configId, value)
+                postFeedback("$configId → $value", "Option updated", QueueFeedbackTone.Success)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                postFeedback(t.message.orEmpty(), "Option update failed", QueueFeedbackTone.Error)
+            }
+        }
+    }
+
+    fun forkAcpSession() {
+        val pane = _chat.value.pane ?: return
+        val keeperId = keeperIdFromPane(pane) ?: return
+        val repo = acpRepo ?: return
+        if (!settings.hostLinkEnabled.value) {
+            postFeedback("", "HostLink is disabled in Settings", QueueFeedbackTone.Warning)
+            return
+        }
+        val client = repo.clientFor(keeperId) ?: run {
+            postFeedback("", "ACP session is not attached", QueueFeedbackTone.Error)
+            return
+        }
+        val keeper = repo.keepers.value.firstOrNull { it.id == keeperId }
+        val agentId = keeper?.agent.orEmpty()
+        if (agentId.isBlank()) {
+            postFeedback("", "Cannot fork: unknown agent", QueueFeedbackTone.Error)
+            return
+        }
+        val cwd = _chat.value.cwd.ifBlank { keeper?.cwd.orEmpty() }
+        viewModelScope.launch {
+            try {
+                val newKeeper = withContext(Dispatchers.IO) {
+                    val newSid = client.forkSession(cwd)
+                    val started = repo.startSession(agentId, cwd)
+                    try {
+                        repo.attachKeeper(started.id, sessionIdOverride = newSid)
+                    } catch (e: CancellationException) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            runCatching { repo.killKeeper(started.id) }
+                        }
+                        throw e
+                    } catch (t: Throwable) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            runCatching { repo.killKeeper(started.id) }
+                        }
+                        throw t
+                    }
+                    runCatching { repo.refreshKeepers() }
+                    started
+                }
+                openChat(acpPaneId(newKeeper.id))
+                postFeedback("", "Session forked", QueueFeedbackTone.Success)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                postFeedback(t.message.orEmpty(), "Fork failed", QueueFeedbackTone.Error)
+            }
         }
     }
 
@@ -1243,8 +1394,9 @@ class QueueViewModel(
         keeper: KeeperSummary,
         state: AcpSessionState,
         window: Int,
+        supportsFork: Boolean = false,
     ): ChatUiState {
-        val raw = toChatUiState(keeper, state)
+        val raw = toChatUiState(keeper, state, supportsFork = supportsFork)
         val fullMessages = raw.messages
         val sliced = if (fullMessages.size > window) {
             fullMessages.subList(fullMessages.size - window, fullMessages.size).toList()
@@ -1264,8 +1416,9 @@ class QueueViewModel(
         state: AcpSessionState,
     ) {
         val window = acpMessageWindow
+        val supportsFork = keeperIdFromPane(pane)?.let { acpRepo?.clientFor(it)?.supportsFork } ?: false
         val (windowedUiState, modelsState) = withContext(Dispatchers.Default) {
-            buildWindowedAcpChatUiState(keeper, state, window) to toModelsUiState(keeper, state)
+            buildWindowedAcpChatUiState(keeper, state, window, supportsFork = supportsFork) to toModelsUiState(keeper, state)
         }
         if (_chat.value.pane != pane) return
         _activeElicitation.value = state.pendingElicitation
@@ -1328,7 +1481,13 @@ class QueueViewModel(
             val agent = _ui.value.state.agents.firstOrNull { it.pane == pane }
             if (cachedState != null && cachedState.items.size <= ACP_MESSAGE_WINDOW_STEP) {
                 val cur = _chat.value
-                val initial = buildWindowedAcpChatUiState(fallbackKeeper, cachedState, acpMessageWindow)
+                val initialSupportsFork = repo.clientFor(keeperId)?.supportsFork ?: false
+                val initial = buildWindowedAcpChatUiState(
+                    fallbackKeeper,
+                    cachedState,
+                    acpMessageWindow,
+                    supportsFork = initialSupportsFork,
+                )
                 _chat.value = if (cur.pane == pane) {
                     val keepAnswering = cur.answering &&
                         initial.blocked != null &&
@@ -2533,6 +2692,7 @@ class QueueViewModel(
         acpRefreshJob?.cancel(); acpRefreshJob = null
         acpPollJob?.cancel(); acpPollJob = null
         herdrRefreshJob?.cancel(); herdrRefreshJob = null
+        portsWatchJob?.cancel(); portsWatchJob = null
         closeHerdrService()
         // Không có callback mạng nào trong VM (cand-2 nghe ở tầng UI) nên không cần unregister.
         super.onCleared()

@@ -699,6 +699,7 @@ private fun QueueDestination(
     val qToken by sharedQueueVm.queueToken.collectAsStateWithLifecycle()
     val chat by sharedQueueVm.chat.collectAsStateWithLifecycle()
     val chatPendingByPane by sharedQueueVm.pending.collectAsStateWithLifecycle()
+    val portProbeResults by sharedQueueVm.portProbeResults.collectAsStateWithLifecycle()
     // Reconnect khôn: nghe mạng ở tầng UI rồi đẩy vào VM. Dùng chung với bubble.
     ObserveQueueConnectivity(sharedQueueVm)
     LifecycleResumeEffect(sharedQueueVm) {
@@ -755,6 +756,9 @@ private fun QueueDestination(
         chatFontSizeSp = sharedQueueVm.terminalFontSize.collectAsStateWithLifecycle().value,
         onCancelAcpTurn = sharedQueueVm::cancelActiveAcpTurn,
         onKillAcpSession = sharedQueueVm::killAcpSession,
+        onSetAcpMode = sharedQueueVm::setAcpMode,
+        onSetAcpConfigOption = sharedQueueVm::setAcpConfigOption,
+        onForkAcpSession = sharedQueueVm::forkAcpSession,
         activeElicitation = sharedQueueVm.activeElicitation.collectAsStateWithLifecycle().value,
         onSubmitElicitation = sharedQueueVm::submitElicitation,
         onElicitationAction = sharedQueueVm::respondElicitationAction,
@@ -764,6 +768,9 @@ private fun QueueDestination(
         hostPorts = sharedQueueVm.hostPorts.collectAsStateWithLifecycle().value,
         portsLoading = sharedQueueVm.portsLoading.collectAsStateWithLifecycle().value,
         onRefreshPorts = sharedQueueVm::refreshHostPorts,
+        onPortsSheetOpenChange = sharedQueueVm::setPortsSheetOpen,
+        portProbeResults = portProbeResults,
+        onProbePort = sharedQueueVm::probeHostPort,
         onStartAcpSession = sharedQueueVm::startAcpSession,
         onLoadAcpHistory = sharedQueueVm::loadAcpHistory,
         onResumeAcpSession = sharedQueueVm::resumeAcpSession,

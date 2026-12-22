@@ -122,6 +122,8 @@ class HostFilesService(
         query: String,
         kind: String = "any",
         maxResults: Int = 200,
+        modifiedWithinSeconds: Int? = null,
+        hidden: Boolean = false,
     ): HostSearchResult {
         val args =
             JSONObject()
@@ -129,6 +131,12 @@ class HostFilesService(
                 .put("query", query)
                 .put("kind", kind)
                 .put("max_results", maxResults)
+        if (modifiedWithinSeconds != null && modifiedWithinSeconds > 0) {
+            args.put("modified_within_s", modifiedWithinSeconds)
+        }
+        if (hidden) {
+            args.put("hidden", true)
+        }
         val stream = link.openStream("fs", "search", args)
         val entries = mutableListOf<HostFileEntry>()
         var scanned = 0

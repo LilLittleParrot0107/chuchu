@@ -109,7 +109,11 @@ fun toQueueAgent(keeper: KeeperSummary, liveState: AcpSessionState?): QueueAgent
     )
 }
 
-fun toChatUiState(keeper: KeeperSummary, state: AcpSessionState): ChatUiState {
+fun toChatUiState(
+    keeper: KeeperSummary,
+    state: AcpSessionState,
+    supportsFork: Boolean = false,
+): ChatUiState {
     val messages = ArrayList<ChatMessage>(state.items.size)
     state.items.forEachIndexed { idx, item ->
         val ts = if (item.tsMsCompat() > 0L) Instant.ofEpochMilli(item.tsMsCompat()).toString() else ""
@@ -160,23 +164,25 @@ fun toChatUiState(keeper: KeeperSummary, state: AcpSessionState): ChatUiState {
                 )
             }
             is AcpTranscriptItem.Plan -> {
-                val body = item.entries.joinToString("\n") { entry ->
-                    val box = when (entry.status) {
-                        "completed" -> "[x]"
-                        "in_progress" -> "[~]"
-                        else -> "[ ]"
+                if (state.plan.isEmpty()) {
+                    val body = item.entries.joinToString("\n") { entry ->
+                        val box = when (entry.status) {
+                            "completed" -> "[x]"
+                            "in_progress" -> "[~]"
+                            else -> "[ ]"
+                        }
+                        "- $box ${entry.content}"
                     }
-                    "- $box ${entry.content}"
+                    messages.add(
+                        ChatMessage(
+                            role = "assistant",
+                            uuid = item.id,
+                            ts = ts,
+                            text = body,
+                            offset = off,
+                        ),
+                    )
                 }
-                messages.add(
-                    ChatMessage(
-                        role = "assistant",
-                        uuid = item.id,
-                        ts = ts,
-                        text = body,
-                        offset = off,
-                    ),
-                )
             }
             is AcpTranscriptItem.StopNote -> {
                 val body = item.message.ifBlank { "Stopped: ${item.stopReason}" }
@@ -256,6 +262,10 @@ fun toChatUiState(keeper: KeeperSummary, state: AcpSessionState): ChatUiState {
         updatedAt = state.lastActivityMs,
         isAcp = true,
         turnActive = state.turnActive,
+        plan = state.plan,
+        configOptions = state.configOptions,
+        currentModeId = state.currentModeId,
+        supportsFork = supportsFork,
     )
 }
 

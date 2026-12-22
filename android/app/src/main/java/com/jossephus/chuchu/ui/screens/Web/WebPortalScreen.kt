@@ -142,7 +142,7 @@ fun WebPortalScreen(
      */
     onSearch: (suspend (String, String) -> FileSearchResult)? = null,
     hostList: (suspend (String) -> List<HostFileEntry>?)? = null,
-    hostSearch: (suspend (String, String) -> FileSearchResult?)? = null,
+    hostSearch: (suspend (String, String, Int?) -> FileSearchResult?)? = null,
     hostRead: (suspend (String) -> ByteArray?)? = null,
     hostCacheKey: String = "",
 ) {
@@ -167,6 +167,7 @@ fun WebPortalScreen(
     // giữ nguyên thứ tự thông minh từ qsrv (khớp tên chính xác > tên > đường dẫn, mới nhất trước).
     var query by remember { mutableStateOf("") }
     var scopeToCurrent by remember { mutableStateOf(false) }
+    var modifiedFilterSec by remember { mutableStateOf<Int?>(null) }
     var kindFilter by remember { mutableStateOf(FileSearchKind.ALL) }
     var searchHits by remember { mutableStateOf<List<FileHit>?>(null) }
     var searchStat by remember { mutableStateOf("") }
@@ -177,27 +178,39 @@ fun WebPortalScreen(
     val hostSearchFn = rememberUpdatedState(hostSearch)
     val hostReadFn = rememberUpdatedState(hostRead)
     val searchAvailable = onSearch != null || hostSearch != null
-    LaunchedEffect(query, activeScope) {
+    LaunchedEffect(query, activeScope, modifiedFilterSec) {
         val q = query.trim()
-        if (q.isEmpty()) {
+        val modSec = modifiedFilterSec
+        if (q.isEmpty() && modSec == null) {
             searchHits = null
             searchStat = ""
             searchError = null
             kindFilter = FileSearchKind.ALL
             return@LaunchedEffect
         }
-        delay(180) // gõ nhanh chỉ tìm một lần cho cụm chữ cuối
+        if (q.isNotEmpty()) delay(180) // gõ nhanh chỉ tìm một lần cho cụm chữ cuối
         val hSearch = hostSearchFn.value
         val fn = searchFn.value
         if (hSearch == null && fn == null) return@LaunchedEffect
+        if (hSearch == null && q.isEmpty()) {
+            searchHits = null
+            searchStat = ""
+            searchError = null
+            return@LaunchedEffect
+        }
         searchStat = "searching…"
         val hostRoot = if (activeScope.isEmpty()) "~" else "~/$activeScope"
-        val r = hSearch?.invoke(hostRoot, q) ?: fn?.invoke(q, activeScope) ?: return@LaunchedEffect
-        if (query.trim() != q) return@LaunchedEffect
+        val r = hSearch?.invoke(hostRoot, q, modSec) ?: fn?.invoke(q, activeScope) ?: return@LaunchedEffect
+        if (query.trim() != q || modifiedFilterSec != modSec) return@LaunchedEffect
         searchError = r.error
         searchHits = r.hits
         val scopeSuffix = if (activeScope.isNotEmpty()) " · in /$activeScope" else ""
-        searchStat = if (r.error != null) "" else "${r.total} kết quả · ${"%.0f".format(Locale.US, r.tookMs)}ms$scopeSuffix"
+        val modSuffix = when (modSec) {
+            3600 -> " · 1h"
+            86400 -> " · today"
+            else -> ""
+        }
+        searchStat = if (r.error != null) "" else "${r.total} kết quả · ${"%.0f".format(Locale.US, r.tookMs)}ms$scopeSuffix$modSuffix"
     }
 
     fun encodedPath(p: String): String =
@@ -293,7 +306,10 @@ fun WebPortalScreen(
 
     KohiBackHandler {
         when {
-            query.isNotEmpty() -> query = ""
+            query.isNotEmpty() || modifiedFilterSec != null -> {
+                query = ""
+                modifiedFilterSec = null
+            }
             path.isNotEmpty() -> goUp()
             else -> onClose()
         }
@@ -409,12 +425,15 @@ fun WebPortalScreen(
                     verticalPadding = 8.dp,
                     modifier = Modifier.weight(1f),
                 )
-                if (query.isNotEmpty()) {
+                if (query.isNotEmpty() || modifiedFilterSec != null) {
                     ChuText(
                         "[×]",
                         style = typography.labelSmall,
                         color = colors.textMuted,
-                        modifier = Modifier.noRippleClickable { query = "" },
+                        modifier = Modifier.noRippleClickable {
+                            query = ""
+                            modifiedFilterSec = null
+                        },
                     )
                 }
                 ReloadButton(onReload = { reloadTick += 1 })
@@ -432,6 +451,25 @@ fun WebPortalScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (hostSearch != null) {
+                    listOf(3600 to "1H", 86400 to "TODAY").forEach { (sec, chipLabel) ->
+                        val active = modifiedFilterSec == sec
+                        ChuText(
+                            chipLabel,
+                            style = typography.labelSmall.copy(
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            ),
+                            color = if (active) colors.accent else colors.textMuted,
+                            modifier = Modifier
+                                .background(
+                                    if (active) colors.accent.copy(alpha = 0.14f) else Color.Transparent,
+                                    RoundedCornerShape(3.dp),
+                                )
+                                .noRippleClickable { modifiedFilterSec = if (active) null else sec }
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                        )
+                    }
+                }
                 if (path.isNotEmpty()) {
                     ChuText(
                         if (scopeToCurrent) "[in folder]" else "[all /]",
