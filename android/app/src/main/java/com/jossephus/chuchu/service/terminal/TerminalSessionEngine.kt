@@ -1,6 +1,7 @@
 package com.jossephus.chuchu.service.terminal
 
 import android.content.ClipData
+import android.os.SystemClock
 import android.util.Log
 import com.jossephus.chuchu.model.AuthMethod
 import com.jossephus.chuchu.model.MultiplexerType
@@ -75,6 +76,7 @@ class TerminalSessionEngine(
     private val localShellService: NativeLocalShellService,
     private val hostKeyStore: HostKeyStore,
     private val tailscaleStatusChecker: TailscaleStatusChecker,
+    private val onHostKeyVerificationRequired: ((HostKeyPrompt, ByteArray) -> Unit)? = null,
 ) {
     private data class ConnectionParams(
         val host: String,
@@ -125,7 +127,10 @@ class TerminalSessionEngine(
     private var cellHeight = 1
     private var lastSnapshotAtMs = 0L
     private var snapshotScheduled = false
+    private var snapshotJob: Job? = null
     private val snapshotIntervalMs = 16L
+    private val renderHold = RenderHoldGate()
+    private var renderHoldJob: Job? = null
     // Cổng vẽ: tab nền / màn tắt thì KHÔNG parse snapshot (6 JNI + 4 mảng mỗi chunk,
     // tới 60 lần/s mỗi tab — khoản pin lớn nhất còn lại, audit 4/9 P1). Dữ liệu
     // vẫn được đọc và bơm vào ghostty; chỉ phần dựng ảnh cho Kotlin là bỏ qua,
@@ -146,6 +151,7 @@ class TerminalSessionEngine(
     private var pendingDefaultColors: DefaultColors? = null
     private var lastConnectionParams: ConnectionParams? = null
     private var reconnectJob: Job? = null
+    private var remoteResizeJob: Job? = null
     private var disconnectRequested = false
 
 
@@ -466,31 +472,56 @@ class TerminalSessionEngine(
                         0,
                         0,
                     )
-                    resizeRemote(cols, rows, ptyWidthPx(), ptyHeightPx())
+                    scheduleRemoteResize()
                     requestSnapshot(force = true)
                 }
             } catch (e: Exception) {
-                Log.e("TerminalSession", "Resize failed", e)
-                val transport = lastConnectionParams?.transport
-                val shouldReconnect =
-                    !disconnectRequested &&
-                        lastConnectionParams != null &&
-                        readLoopExitAction(transport) == ReadLoopExitAction.AutomaticReconnect
-                if (shouldReconnect) {
-                    scheduleReconnect("Connection interrupted: ${e.message ?: "resize failed"}")
-                } else {
-                    if (transport == Transport.Mosh) {
-                        readJob?.cancel()
-                        readJob = null
-                        moshService.close()
-                    }
-                    _state.value =
-                        _state.value.copy(
-                            status = SessionStatus.Error,
-                            error = "Resize failed: ${e.message}",
-                        )
+                handleResizeFailure(e)
+            }
+        }
+    }
+
+    /**
+     * Resizes the remote pty once the size stops changing. The keyboard animation
+     * changes the grid on most of its frames; each remote resize sends SIGWINCH, so the
+     * shell redrew its prompt ~13 times per keyboard toggle. The local grid still follows
+     * every frame.
+     */
+    private fun scheduleRemoteResize() {
+        remoteResizeJob?.cancel()
+        remoteResizeJob =
+            scope.launch(dispatcher) {
+                delay(REMOTE_RESIZE_SETTLE_MS)
+                try {
+                    resizeRemote(cols, rows, ptyWidthPx(), ptyHeightPx())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    handleResizeFailure(e)
                 }
             }
+    }
+
+    private fun handleResizeFailure(e: Exception) {
+        Log.e("TerminalSession", "Resize failed", e)
+        val transport = lastConnectionParams?.transport
+        val shouldReconnect =
+            !disconnectRequested &&
+                lastConnectionParams != null &&
+                readLoopExitAction(transport) == ReadLoopExitAction.AutomaticReconnect
+        if (shouldReconnect) {
+            scheduleReconnect("Connection interrupted: ${e.message ?: "resize failed"}")
+        } else {
+            if (transport == Transport.Mosh) {
+                readJob?.cancel()
+                readJob = null
+                moshService.close()
+            }
+            _state.value =
+                _state.value.copy(
+                    status = SessionStatus.Error,
+                    error = "Resize failed: ${e.message}",
+                )
         }
     }
 
@@ -627,6 +658,9 @@ class TerminalSessionEngine(
         disconnectRequested = true
         reconnectJob?.cancel()
         reconnectJob = null
+        // A pending resize would hit the closed connection and report an error.
+        remoteResizeJob?.cancel()
+        remoteResizeJob = null
         lastConnectionParams = null
         cancelHostKeyPrompt()
         nativeSsh.abortConnect()          // dong tab dang noi: khong doi het poll
@@ -641,6 +675,11 @@ class TerminalSessionEngine(
                 handle = 0L
             }
             snapshotScheduled = false
+            snapshotJob?.cancel()
+            snapshotJob = null
+            renderHoldJob?.cancel()
+            renderHoldJob = null
+            renderHold.release()
             title = null
             pwd = null
             images = emptyList()
@@ -690,18 +729,24 @@ class TerminalSessionEngine(
                 is HostKeyCheck.Unknown -> result.fingerprint to null
                 is HostKeyCheck.Changed -> result.fingerprint to result.previousFingerprint
             }
+        val prompt =
+            HostKeyPrompt(
+                host = host,
+                port = port,
+                algorithm = algorithm,
+                fingerprint = fingerprint,
+                previousFingerprint = previousFingerprint,
+            )
+        val verificationHandler = onHostKeyVerificationRequired
+        if (verificationHandler != null) {
+            verificationHandler(prompt, keyBytes.copyOf())
+            return false
+        }
         val deferred =
             hostKeyDecision
                 ?: CompletableDeferred<Boolean>().also {
                     hostKeyDecision = it
-                    _hostKeyPrompt.value =
-                        HostKeyPrompt(
-                            host = host,
-                            port = port,
-                            algorithm = algorithm,
-                            fingerprint = fingerprint,
-                            previousFingerprint = previousFingerprint,
-                        )
+                    _hostKeyPrompt.value = prompt
                 }
         // await truc tiep: ham nay gio la suspend, khong runBlocking chiem
         // chet thread single-thread dispatcher cua engine trong luc prompt treo.
@@ -851,9 +896,9 @@ class TerminalSessionEngine(
         lastImageLoading = isImageLoading
         when {
             wasImageLoading && !isImageLoading -> {
-                requestSnapshot(force = true)
+                requestDataSnapshot(force = true)
             }
-            !isImageLoading -> requestSnapshot()
+            !isImageLoading -> requestDataSnapshot()
         }
     }
 
@@ -909,7 +954,7 @@ class TerminalSessionEngine(
             }
 
             if (hadEvent && handle != 0L) {
-                requestSnapshot()
+                requestDataSnapshot()
                 lastActivityMs = System.currentTimeMillis()
             }
 
@@ -1327,6 +1372,9 @@ class TerminalSessionEngine(
     }
 
     private companion object {
+        // Longer than the gap between keyboard animation frames, short enough that the
+        // remote program reflows promptly once the keyboard has settled.
+        private const val REMOTE_RESIZE_SETTLE_MS = 150L
         // Idle thresholds and the poll delay for each tier.
         private const val ACTIVE_WINDOW_MS = 50L
         private const val NEAR_IDLE_WINDOW_MS = 500L
@@ -1373,6 +1421,37 @@ class TerminalSessionEngine(
         }
     }
 
+    private fun requestDataSnapshot(force: Boolean = false) {
+        if (handle == 0L) return
+        val hold = bridge.nativeRenderHoldActive(handle)
+        when (renderHold.onChunk(hold, SystemClock.elapsedRealtime())) {
+            RenderHoldAction.Skip -> {
+                // DECSET 2026 (synchronized output): drop any queued frame from the chunk
+                // before the hold began so no half-drawn intermediate frame gets painted.
+                snapshotJob?.cancel()
+                snapshotScheduled = false
+                scheduleRenderHoldRelease()
+            }
+            RenderHoldAction.PaintForced -> requestSnapshot(force = true)
+            RenderHoldAction.Paint -> requestSnapshot(force)
+        }
+    }
+
+    private fun scheduleRenderHoldRelease() {
+        if (disposed || renderHoldJob?.isActive == true) return
+        renderHoldJob =
+            scope.launch(dispatcher) {
+                while (true) {
+                    delay(renderHold.stallCheckMs)
+                    if (handle == 0L || !renderHold.isHeld) return@launch
+                    if (!renderHold.stallDue(SystemClock.elapsedRealtime())) continue
+                    renderHold.release()
+                    requestSnapshot(force = true)
+                    return@launch
+                }
+            }
+    }
+
     private fun requestSnapshot(force: Boolean = false) {
         if (handle == 0L) return
         if (!renderEnabled) { snapshotDirty = true; return }
@@ -1387,13 +1466,14 @@ class TerminalSessionEngine(
         if (snapshotScheduled) return
         snapshotScheduled = true
         val waitMs = (snapshotIntervalMs - elapsed).coerceAtLeast(1L)
-        launchSession {
-            delay(waitMs)
-            snapshotScheduled = false
-            if (handle == 0L) return@launchSession
-            emitSnapshot()
-            lastSnapshotAtMs = System.currentTimeMillis()
-        }
+        snapshotJob =
+            launchSession {
+                delay(waitMs)
+                snapshotScheduled = false
+                if (handle == 0L) return@launchSession
+                emitSnapshot()
+                lastSnapshotAtMs = System.currentTimeMillis()
+            }
     }
 
     private fun emitSnapshot() {
@@ -1411,7 +1491,7 @@ class TerminalSessionEngine(
                 title = nextTitle
             }
             if (nextPwd != null) {
-                pwd = nextPwd
+                pwd = terminalPwdPath(nextPwd)
             }
             if (nextClipboard != null) {
                 publishClipboard(nextClipboard.toString(Charsets.UTF_8))

@@ -84,6 +84,8 @@ internal fun TerminalSettings(
     onEditAccessoryLayout: () -> Unit,
     accessoryBarSingleRow: Boolean,
     onAccessoryBarSingleRowChanged: (Boolean) -> Unit,
+    accessoryBarOnlyWithKeyboard: Boolean = false,
+    onAccessoryBarOnlyWithKeyboardChanged: (Boolean) -> Unit = {},
     currentTerminalFontSize: Float = 14f,
     onTerminalFontSizeChanged: (Float) -> Unit = {},
     currentTerminalCustomKeyGroups: List<TerminalCustomKeyGroup>,
@@ -98,8 +100,12 @@ internal fun TerminalSettings(
     onLocalShellEnabledChanged: (Boolean) -> Unit = {},
     keepScreenAwake: Boolean = false,
     onKeepScreenAwakeChanged: (Boolean) -> Unit = {},
+    hideStatusBar: Boolean = false,
+    onHideStatusBarChanged: (Boolean) -> Unit = {},
     hideScreenContents: Boolean = false,
     onHideScreenContentsChanged: (Boolean) -> Unit = {},
+    remoteClipboardWriteEnabled: Boolean = false,
+    onRemoteClipboardWriteEnabledChanged: (Boolean) -> Unit = {},
 ) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
@@ -353,6 +359,28 @@ internal fun TerminalSettings(
                     )
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        ChuText("show only with keyboard", style = typography.label)
+                        ChuText(
+                            "hide the accessory bar when the on-screen keyboard is closed",
+                            style = typography.bodySmall,
+                            color = colors.textMuted,
+                        )
+                    }
+                    ChuSwitch(
+                        checked = accessoryBarOnlyWithKeyboard,
+                        onCheckedChange = onAccessoryBarOnlyWithKeyboardChanged,
+                    )
+                }
+
                 if (selectedEntries.isEmpty()) {
                     ChuText(
                         "choose the accessory keys you want in the terminal bar.",
@@ -526,6 +554,60 @@ internal fun TerminalSettings(
                 ChuSwitch(
                     checked = keepScreenAwake,
                     onCheckedChange = onKeepScreenAwakeChanged,
+                )
+            }
+        }
+
+        ChuCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    ChuText("hide status bar", style = typography.label)
+                    ChuText(
+                        "hide the system status bar while a terminal is open; swipe down to show it",
+                        style = typography.bodySmall,
+                        color = colors.textMuted,
+                    )
+                }
+                ChuSwitch(
+                    checked = hideStatusBar,
+                    onCheckedChange = onHideStatusBarChanged,
+                )
+            }
+        }
+
+        ChuCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    ChuText("allow remote clipboard writes", style = typography.label)
+                    ChuText(
+                        "lets the remote host set this device's clipboard (OSC 52). only the visible tab can write.",
+                        style = typography.bodySmall,
+                        color = colors.textMuted,
+                    )
+                }
+                ChuSwitch(
+                    checked = remoteClipboardWriteEnabled,
+                    onCheckedChange = onRemoteClipboardWriteEnabledChanged,
                 )
             }
         }

@@ -101,7 +101,7 @@ fn setLibssh2Error(session: *NativeSshSession, prefix: []const u8, rc: c_int) vo
         _ = c.libssh2_session_last_error(ssh_session, @ptrCast(&errmsg_ptr), &errmsg_len, 0);
     }
     if (errmsg_ptr != null and errmsg_len > 0) {
-        setError(session, "{s}: {s}", .{ prefix, errmsg_ptr[0..@intCast(errmsg_len)] });
+        setError(session, "{s}: {s} (rc={})", .{ prefix, errmsg_ptr[0..@intCast(errmsg_len)], rc });
     } else {
         setError(session, "{s}: rc={}", .{ prefix, rc });
     }
@@ -168,9 +168,11 @@ fn clearHostKeyCopy(session: *NativeSshSession) void {
     session.hostkey_type = 0;
 }
 
-fn waitSocket(session: *NativeSshSession, timeout_ms: c_int) bool {
-    const ssh_session = session.session orelse return false;
-    if (session.socket_fd < 0) return false;
+const SocketWait = enum { ready, timeout, failed };
+
+fn pollSocket(session: *NativeSshSession, timeout_ms: c_int) SocketWait {
+    const ssh_session = session.session orelse return .failed;
+    if (session.socket_fd < 0) return .failed;
 
     const directions = c.libssh2_session_block_directions(ssh_session);
     var events: c_short = 0;
@@ -183,15 +185,32 @@ fn waitSocket(session: *NativeSshSession, timeout_ms: c_int) bool {
     if (events == 0) {
         events = c.POLLIN | c.POLLOUT;
     }
+    return pollSocketEvents(session, events, timeout_ms);
+}
 
-    if (session.connecting) return waitFdOrAbort(session, session.socket_fd, events, timeout_ms) > 0;
+fn pollSocketEvents(session: *NativeSshSession, events: c_short, timeout_ms: c_int) SocketWait {
+    if (session.socket_fd < 0) return .failed;
+    if (session.connecting) {
+        const w = waitFdOrAbort(session, session.socket_fd, events, timeout_ms);
+        return if (w > 0) .ready else if (w < 0) .failed else .timeout;
+    }
     var poll_fds: [1]c.struct_pollfd = .{.{
         .fd = session.socket_fd,
         .events = events,
         .revents = 0,
     }};
     const poll_rc = c.poll(&poll_fds, 1, timeout_ms);
-    return poll_rc > 0;
+    if (poll_rc < 0) return if (c.__errno().* == c.EINTR) .timeout else .failed;
+    if (poll_rc == 0) return .timeout;
+
+    const revents = poll_fds[0].revents;
+    if ((revents & (c.POLLIN | c.POLLOUT)) != 0) return .ready;
+    if ((revents & (c.POLLERR | c.POLLHUP | c.POLLNVAL)) != 0) return .failed;
+    return .ready;
+}
+
+fn waitSocket(session: *NativeSshSession, timeout_ms: c_int) bool {
+    return pollSocket(session, timeout_ms) == .ready;
 }
 
 /// Poll fd + ong wake trong pha connect. 1 = fd san sang, 0 = het gio, -1 = bi huy.
@@ -312,10 +331,13 @@ const SftpProgress = enum {
 /// caller should retry. `idle_since_ms` is reset whenever the socket signals
 /// activity so the idle budget only measures genuinely silent periods.
 fn awaitSftpProgress(session: *NativeSshSession, idle_since_ms: *i64) SftpProgress {
-    if (session.session == null or session.socket_fd < 0) return .no_socket;
-    if (waitSocket(session, io_wait_timeout_ms)) {
-        idle_since_ms.* = nowMs();
-        return .retry;
+    switch (pollSocket(session, io_wait_timeout_ms)) {
+        .ready => {
+            idle_since_ms.* = nowMs();
+            return .retry;
+        },
+        .failed => return .no_socket,
+        .timeout => {},
     }
     if (nowMs() - idle_since_ms.* > sftp_idle_limit_ms) return .stalled;
     return .retry;
@@ -370,6 +392,52 @@ fn closeSftpHandle(session: *NativeSshSession, handle: *c.LIBSSH2_SFTP_HANDLE, r
         }
     }
 }
+
+const SftpWait = struct {
+    started_ms: i64,
+    idle_since_ms: i64,
+    eagain_count: u32,
+
+    fn init() SftpWait {
+        const now = nowMs();
+        return .{ .started_ms = now, .idle_since_ms = now, .eagain_count = 0 };
+    }
+
+    fn progressed(self: *SftpWait) void {
+        self.idle_since_ms = nowMs();
+    }
+
+    fn retry(self: *SftpWait, session: *NativeSshSession, operation: []const u8) bool {
+        self.eagain_count +%= 1;
+        const progress = awaitSftpProgress(session, &self.idle_since_ms);
+        if (progress == .retry) return true;
+        return self.giveUp(session, operation, progress);
+    }
+
+    fn awaitAck(self: *SftpWait, session: *NativeSshSession, operation: []const u8) bool {
+        self.eagain_count +%= 1;
+        if (pollSocketEvents(session, c.POLLIN, io_wait_timeout_ms) == .failed) {
+            return self.giveUp(session, operation, .no_socket);
+        }
+        if (nowMs() - self.idle_since_ms > sftp_idle_limit_ms) {
+            return self.giveUp(session, operation, .stalled);
+        }
+        return true;
+    }
+
+    fn giveUp(self: *SftpWait, session: *NativeSshSession, operation: []const u8, progress: SftpProgress) bool {
+        const now = nowMs();
+        const elapsed_ms = now - self.started_ms;
+        const idle_ms = now - self.idle_since_ms;
+        switch (progress) {
+            .retry => unreachable,
+            .no_socket => setError(session, "{s} failed: connection lost after {d}ms", .{ operation, elapsed_ms }),
+            .stalled => setError(session, "{s} timed out after {d}ms (idle {d}ms)", .{ operation, elapsed_ms, idle_ms }),
+        }
+        logError("{s} gave up ({s}) elapsed={}ms idle={}ms eagain={}", .{ operation, @tagName(progress), elapsed_ms, idle_ms, self.eagain_count });
+        return false;
+    }
+};
 
 fn resetSftpAfterFailure(session: *NativeSshSession, reason: []const u8) void {
     if (session.sftp == null) return;
@@ -1042,13 +1110,10 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeAuthentica
         if (rc != c.LIBSSH2_ERROR_EAGAIN) {
             const last_errno = c.libssh2_session_last_errno(ssh_session);
             logError("Public key memory auth failed rc={} last_errno={}", .{ rc, last_errno });
-            var errmsg_ptr: [*c]const u8 = null;
-            var errmsg_len: c_int = 0;
-            _ = c.libssh2_session_last_error(ssh_session, @ptrCast(&errmsg_ptr), &errmsg_len, 0);
-            if (errmsg_ptr != null and errmsg_len > 0) {
-                setError(session, "Public key memory auth failed (rc={} last_errno={}): {s}", .{ rc, last_errno, errmsg_ptr[0..@intCast(errmsg_len)] });
+            if (last_errno == rc) {
+                setLibssh2Error(session, "Public key memory auth failed", rc);
             } else {
-                setError(session, "Public key memory auth failed (rc={} last_errno={})", .{ rc, last_errno });
+                setError(session, "Public key memory auth failed (rc={})", .{rc});
             }
             return c.JNI_FALSE;
         }
@@ -1556,11 +1621,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpOpenWr
     defer allocator.free(path_z);
 
     if (session.upload_handle) |stale| {
-        while (true) {
-            const rc = c.libssh2_sftp_close_handle(stale);
-            if (rc != c.LIBSSH2_ERROR_EAGAIN) break;
-            if (!waitSocket(session, io_wait_timeout_ms)) break;
-        }
+        _ = closeSftpHandle(session, stale, "SFTP close stale upload");
         session.upload_handle = null;
     }
 
@@ -1581,20 +1642,18 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpWriteC
     const data_ptr = env.*.*.GetByteArrayElements.?(env, data, null) orelse return -1;
     defer env.*.*.ReleaseByteArrayElements.?(env, data, data_ptr, c.JNI_ABORT);
     const ptr: [*]const u8 = @ptrCast(data_ptr);
-    const sftp_write_idle_limit_ms: i64 = 30_000;
     var written: usize = 0;
-    var idle_since_ms: i64 = std.time.milliTimestamp();
+    var wait: SftpWait = .init();
     while (written < @as(usize, @intCast(data_len))) {
         const remaining: usize = @as(usize, @intCast(data_len)) - written;
         const chunk_size: usize = @min(remaining, 32768);
         const rc = c.libssh2_sftp_write(sftp_handle, ptr + written, chunk_size);
-        if (rc == c.LIBSSH2_ERROR_EAGAIN or rc == 0) {
-            if (waitSocket(session, io_wait_timeout_ms)) {
-                idle_since_ms = std.time.milliTimestamp();
-            } else if (std.time.milliTimestamp() - idle_since_ms > sftp_write_idle_limit_ms) {
-                setError(session, "SFTP write stalled (no socket activity for {d}ms)", .{sftp_write_idle_limit_ms});
-                return -1;
-            }
+        if (rc == c.LIBSSH2_ERROR_EAGAIN) {
+            if (!wait.retry(session, "SFTP write")) return -1;
+            continue;
+        }
+        if (rc == 0) {
+            if (!wait.awaitAck(session, "SFTP write")) return -1;
             continue;
         }
         if (rc < 0) {
@@ -1602,7 +1661,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpWriteC
             return -1;
         }
         written += @intCast(rc);
-        idle_since_ms = std.time.milliTimestamp();
+        wait.progressed();
     }
 
     return @intCast(written);
@@ -1614,23 +1673,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpCloseW
     const session = sessionFromHandle(handle) orelse return c.JNI_FALSE;
     const sftp_handle = session.upload_handle orelse return c.JNI_FALSE;
     session.upload_handle = null;
-    const close_idle_limit_ms: i64 = 10_000;
-    var idle_since_ms: i64 = std.time.milliTimestamp();
-    while (true) {
-        const rc = c.libssh2_sftp_close_handle(sftp_handle);
-        if (rc == 0) return c.JNI_TRUE;
-        if (rc == c.LIBSSH2_ERROR_EAGAIN) {
-            if (waitSocket(session, io_wait_timeout_ms)) {
-                idle_since_ms = std.time.milliTimestamp();
-                continue;
-            }
-            if (std.time.milliTimestamp() - idle_since_ms < close_idle_limit_ms) continue;
-            setError(session, "SFTP close stalled (no socket activity for {d}ms)", .{close_idle_limit_ms});
-            return c.JNI_FALSE;
-        }
-        setLibssh2Error(session, "SFTP close failed", @intCast(rc));
-        return c.JNI_FALSE;
-    }
+    return if (closeSftpHandle(session, sftp_handle, "SFTP close")) c.JNI_TRUE else c.JNI_FALSE;
 }
 
 export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpReadFile(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, path: c.jstring, max_bytes: c.jint) callconv(.c) c.jbyteArray {
@@ -1641,47 +1684,52 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpReadFi
     defer allocator.free(path_bytes);
     const path_z = dupSentinel(path_bytes) orelse return null;
     defer allocator.free(path_z);
+    var reset_reason: ?[]const u8 = null;
+    defer if (reset_reason) |reason| resetSftpAfterFailure(session, reason);
     const file = sftpOpenFile(session, sftp, path_z, c.LIBSSH2_FXF_READ, 0) orelse return null;
-    defer {
-        while (true) {
-            const rc = c.libssh2_sftp_close_handle(file);
-            if (rc == 0) break;
-            if (rc == c.LIBSSH2_ERROR_EAGAIN) {
-                if (waitSocket(session, io_wait_timeout_ms)) continue;
-            }
-            logInfo("SFTP close handle failed rc={}", .{rc});
-            break;
-        }
-    }
+    defer _ = closeSftpHandle(session, file, "SFTP close after read");
 
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);
     const limit: usize = if (max_bytes <= 0) 4096 else @intCast(max_bytes);
     var buf: [32768]u8 = undefined;
-    // Idle budget nhu readdir: mot nhip mang im 120ms KHONG duoc phep huy ca
-    // lan tai — tren 4G/mang yeu day la chuyen thuong. Chi bo cuoc khi im
-    // lien tuc qua sftp_idle_limit_ms.
-    var idle_since_ms = nowMs();
+    var wait: SftpWait = .init();
     while (out.items.len < limit) {
         const want = @min(buf.len, limit - out.items.len);
         const rc = c.libssh2_sftp_read(file, &buf, want);
         if (rc > 0) {
-            idle_since_ms = nowMs();
             out.appendSlice(allocator, buf[0..@intCast(rc)]) catch return null;
+            wait.progressed();
             continue;
         }
         if (rc == 0) break;
         if (rc == c.LIBSSH2_ERROR_EAGAIN) {
-            switch (awaitSftpProgress(session, &idle_since_ms)) {
-                .retry => continue,
-                .no_socket, .stalled => {
-                    setError(session, "SFTP read stalled (im lang qua {d}ms)", .{sftp_idle_limit_ms});
-                    return null;
-                },
-            }
+            if (wait.retry(session, "SFTP read")) continue;
+            reset_reason = "read timeout";
+            return null;
         }
         setLibssh2Error(session, "SFTP read failed", @intCast(rc));
         return null;
+    }
+
+    if (out.items.len == limit) {
+        var probe: [1]u8 = undefined;
+        var probe_wait: SftpWait = .init();
+        while (true) {
+            const rc = c.libssh2_sftp_read(file, &probe, probe.len);
+            if (rc > 0) {
+                setError(session, "SFTP read aborted: {s} is larger than the {d} byte download limit", .{ path_z, limit });
+                return null;
+            }
+            if (rc == 0) break;
+            if (rc != c.LIBSSH2_ERROR_EAGAIN) {
+                setLibssh2Error(session, "SFTP read failed", @intCast(rc));
+                return null;
+            }
+            if (probe_wait.retry(session, "SFTP read size probe")) continue;
+            reset_reason = "read probe timeout";
+            return null;
+        }
     }
     return jniNewByteArrayOrNull(env, out.items);
 }
@@ -1694,18 +1742,14 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpDelete
     defer allocator.free(path_bytes);
     const path_z = dupSentinel(path_bytes) orelse return c.JNI_FALSE;
     defer allocator.free(path_z);
-    var idle_since_ms = nowMs();
+    var wait: SftpWait = .init();
     while (true) {
         const rc = c.libssh2_sftp_unlink_ex(sftp, path_z.ptr, @intCast(path_z.len));
         if (rc == 0) return c.JNI_TRUE;
         if (rc == c.LIBSSH2_ERROR_EAGAIN) {
-            switch (awaitSftpProgress(session, &idle_since_ms)) {
-                .retry => continue,
-                .no_socket, .stalled => {
-                    setError(session, "SFTP delete file stalled (im lang qua {d}ms)", .{sftp_idle_limit_ms});
-                    return c.JNI_FALSE;
-                },
-            }
+            if (wait.retry(session, "SFTP delete file")) continue;
+            resetSftpAfterFailure(session, "delete file timeout");
+            return c.JNI_FALSE;
         }
         setLibssh2Error(session, "SFTP delete file failed", @intCast(rc));
         return c.JNI_FALSE;
@@ -1720,18 +1764,14 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpDelete
     defer allocator.free(path_bytes);
     const path_z = dupSentinel(path_bytes) orelse return c.JNI_FALSE;
     defer allocator.free(path_z);
-    var idle_since_ms = nowMs();
+    var wait: SftpWait = .init();
     while (true) {
         const rc = c.libssh2_sftp_rmdir_ex(sftp, path_z.ptr, @intCast(path_z.len));
         if (rc == 0) return c.JNI_TRUE;
         if (rc == c.LIBSSH2_ERROR_EAGAIN) {
-            switch (awaitSftpProgress(session, &idle_since_ms)) {
-                .retry => continue,
-                .no_socket, .stalled => {
-                    setError(session, "SFTP delete directory stalled (im lang qua {d}ms)", .{sftp_idle_limit_ms});
-                    return c.JNI_FALSE;
-                },
-            }
+            if (wait.retry(session, "SFTP delete directory")) continue;
+            resetSftpAfterFailure(session, "delete directory timeout");
+            return c.JNI_FALSE;
         }
         setLibssh2Error(session, "SFTP delete directory failed", @intCast(rc));
         return c.JNI_FALSE;
@@ -1746,19 +1786,15 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpMkdir(
     defer allocator.free(path_bytes);
     const path_z = dupSentinel(path_bytes) orelse return c.JNI_FALSE;
     defer allocator.free(path_z);
-    var idle_since_ms = nowMs();
+    var wait: SftpWait = .init();
     while (true) {
         // 0o755: thu muc nhan file upload, chu khong phai cho nguoi khac ghi vao.
         const rc = c.libssh2_sftp_mkdir_ex(sftp, path_z.ptr, @intCast(path_z.len), 0o755);
         if (rc == 0) return c.JNI_TRUE;
         if (rc == c.LIBSSH2_ERROR_EAGAIN) {
-            switch (awaitSftpProgress(session, &idle_since_ms)) {
-                .retry => continue,
-                .no_socket, .stalled => {
-                    setError(session, "SFTP mkdir stalled (im lang qua {d}ms)", .{sftp_idle_limit_ms});
-                    return c.JNI_FALSE;
-                },
-            }
+            if (wait.retry(session, "SFTP mkdir")) continue;
+            resetSftpAfterFailure(session, "mkdir timeout");
+            return c.JNI_FALSE;
         }
         // Thu muc da ton tai cung roi vao day — nguoi goi coi that bai la
         // "khong tao duoc", roi cu upload tiep; co san thi upload van chay.
@@ -1768,6 +1804,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpMkdir(
 }
 
 fn sftpOpenFile(session: *NativeSshSession, sftp: *c.LIBSSH2_SFTP, path_z: [:0]u8, flags: c_ulong, mode: c_long) ?*c.LIBSSH2_SFTP_HANDLE {
+    var wait: SftpWait = .init();
     while (true) {
         const file = c.libssh2_sftp_open(sftp, path_z.ptr, flags, mode);
         if (file != null) return file;
@@ -1776,8 +1813,8 @@ fn sftpOpenFile(session: *NativeSshSession, sftp: *c.LIBSSH2_SFTP, path_z: [:0]u
             setLibssh2Error(session, "SFTP open failed", rc);
             return null;
         }
-        if (!waitSocket(session, io_wait_timeout_ms)) {
-            setError(session, "SFTP open timed out", .{});
+        if (!wait.retry(session, "SFTP open")) {
+            resetSftpAfterFailure(session, "open timeout");
             return null;
         }
     }

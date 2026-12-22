@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -38,6 +39,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -137,18 +139,18 @@ fun KeyboardAccessoryBar(
                     )
                 }
             }
-            return
+            // Keep the return scoped to Column instead of exiting
+            // KeyboardAccessoryBar during composition.
+            return@Column
         }
 
-        FlowRow(
+        TwoRowAccessoryLayout(
+            entries = entries,
+            spacing = 6.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = horizontalPadding, vertical = verticalPadding),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            maxLines = 2,
-        ) {
-            entries.forEach { entry ->
+            key = { entry ->
                 RenderAccessoryItem(
                     entry = entry,
                     expandedGroupId = expandedGroupId,
@@ -167,7 +169,71 @@ fun KeyboardAccessoryBar(
                     buttonHeight = buttonHeight,
                     buttonPadding = buttonPadding,
                 )
+            },
+        )
+    }
+}
+
+/**
+ * Measures and arranges accessory entries while keeping overflow reachable.
+ *
+ * Passes entries directly to [key] rather than looking them up by index,
+ * avoiding stale positional access when the key list changes during
+ * recomposition.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TwoRowAccessoryLayout(
+    entries: List<ResolvedAccessoryEntry>,
+    spacing: Dp,
+    key: @Composable (ResolvedAccessoryEntry) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    SubcomposeLayout(modifier = modifier) { constraints ->
+        val spacingPx = spacing.roundToPx()
+        val unbounded = Constraints()
+        val keyCount = entries.size
+        val keyWidths = entries.mapIndexed { index, entry ->
+            subcompose("measure-key-$index") { key(entry) }.sumOf { it.measure(unbounded).width }
+        }
+        val fits = AccessoryBarRows.fitsInTwoLines(keyWidths, spacingPx, constraints.maxWidth)
+        val firstRowCount =
+            if (fits) keyCount
+            else AccessoryBarRows.firstRowKeyCount(keyWidths, trailingWidth = 0, spacing = spacingPx, maxWidth = constraints.maxWidth)
+
+        val placeables = subcompose("content") {
+            if (fits) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(spacing),
+                    verticalArrangement = Arrangement.spacedBy(spacing),
+                ) {
+                    entries.forEach { key(it) }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(spacing),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for (index in 0 until firstRowCount) key(entries[index])
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(spacing),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for (index in firstRowCount until keyCount) key(entries[index])
+                    }
+                }
             }
+        }.map { it.measure(constraints.copy(minHeight = 0)) }
+
+        val width = placeables.maxOfOrNull { it.width } ?: 0
+        val height = placeables.maxOfOrNull { it.height } ?: 0
+        layout(width, height) {
+            placeables.forEach { it.place(0, 0) }
         }
     }
 }

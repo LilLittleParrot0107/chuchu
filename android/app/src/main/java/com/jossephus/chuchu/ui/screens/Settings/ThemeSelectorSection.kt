@@ -171,9 +171,15 @@ private fun SingleThemePicker(
     // tại... để lựa lần lượt cho dễ") — 463 theme xếp A→Z, quay lại tìm rất mỏi.
     // Chỉ chạy lúc mở; gõ search thì giữ nguyên từ đầu kết quả như cũ.
     LaunchedEffect(expanded) {
-        if (!expanded) return@LaunchedEffect
+        if (!expanded || themeQuery.isNotBlank()) return@LaunchedEffect
         val index = filteredThemes.indexOf(currentTheme)
         if (index > 0) pickerListState.scrollToItem(index)
+    }
+
+    LaunchedEffect(themeQuery) {
+        if (themeQuery.isNotBlank()) {
+            pickerListState.scrollToItem(0)
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -205,7 +211,7 @@ private fun SingleThemePicker(
                 onQueryChange = { themeQuery = it },
                 filteredThemes = filteredThemes,
                 currentTheme = currentTheme,
-                onThemeSelected = { onThemeSelected(it); expanded = false },
+                onThemeSelected = onThemeSelected,
                 themeByName = themeByName,
                 listState = pickerListState,
             )

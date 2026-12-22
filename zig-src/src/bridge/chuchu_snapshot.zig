@@ -714,6 +714,13 @@ export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeDrainBe
     return chuchu_drain_bell_count(handle);
 }
 
+export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeRenderHoldActive(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) c.jboolean {
+    _ = env;
+    _ = thiz;
+    const terminal = chuchuFromHandle(handle) orelse return c.JNI_FALSE;
+    return if (terminal.terminal.modes.get(.synchronized_output)) c.JNI_TRUE else c.JNI_FALSE;
+}
+
 export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeSetColorScheme(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, scheme: c.jint) callconv(.c) void {
     _ = env;
     _ = thiz;

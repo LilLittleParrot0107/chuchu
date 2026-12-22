@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,6 +42,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -77,6 +79,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -365,9 +370,18 @@ fun TerminalScreen(
     val density = LocalDensity.current
     val colors = ChuColors.current
     val typography = ChuTypography.current
-    val screenInsetsModifier = modifier.windowInsetsPadding(WindowInsets.safeDrawing.exclude(WindowInsets.ime))
-    var lastSessionStatus by remember { mutableStateOf<SessionStatus?>(null) }
     val settingsRepo = remember(context) { SettingsRepository.getInstance(context) }
+    val hideStatusBar by settingsRepo.hideStatusBar.collectAsStateWithLifecycle()
+    val screenInsets =
+        if (hideStatusBar) {
+            WindowInsets.safeDrawing
+                .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+                .exclude(WindowInsets.ime)
+        } else {
+            WindowInsets.safeDrawing.exclude(WindowInsets.ime)
+        }
+    val screenInsetsModifier = modifier.windowInsetsPadding(screenInsets)
+    var lastSessionStatus by remember { mutableStateOf<SessionStatus?>(null) }
     val currentTheme by settingsRepo.themeName.collectAsStateWithLifecycle()
     val themeMode by settingsRepo.themeMode.collectAsStateWithLifecycle()
     val lightThemeName by settingsRepo.lightThemeName.collectAsStateWithLifecycle()
@@ -379,11 +393,27 @@ fun TerminalScreen(
     val tabMode by settingsRepo.terminalTabMode.collectAsStateWithLifecycle()
     val currentAccessoryLayoutIds by settingsRepo.accessoryLayoutIds.collectAsStateWithLifecycle()
     val useSingleRowAccessoryBar by settingsRepo.accessoryBarSingleRow.collectAsStateWithLifecycle()
+    val accessoryBarOnlyWithKeyboard by
+        settingsRepo.accessoryBarOnlyWithKeyboard.collectAsStateWithLifecycle()
     val currentTerminalCustomKeyGroups by
         settingsRepo.terminalCustomKeyGroups.collectAsStateWithLifecycle()
     val settingsFontSize by settingsRepo.terminalFontSize.collectAsStateWithLifecycle()
     val keepScreenAwake by settingsRepo.keepScreenAwake.collectAsStateWithLifecycle()
     val keepAwakeView = LocalView.current
+    DisposableEffect(hideStatusBar, keepAwakeView) {
+        val window = (keepAwakeView.context as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, keepAwakeView) }
+        if (hideStatusBar && controller != null) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        }
+        onDispose {
+            if (hideStatusBar) {
+                controller?.show(WindowInsetsCompat.Type.statusBars())
+            }
+        }
+    }
     DisposableEffect(keepScreenAwake, keepAwakeView) {
         val window = (keepAwakeView.context as? Activity)?.window
         if (keepScreenAwake) {
@@ -965,7 +995,6 @@ fun TerminalScreen(
                     }
 
                     val titleText = sessionState.title?.takeIf { it.isNotBlank() }
-                    val pwdText = sessionState.pwd?.takeIf { it.isNotBlank() }
                     val inputMethodManager = remember {
                         context.getSystemService(InputMethodManager::class.java)
                     }
@@ -1233,7 +1262,7 @@ fun TerminalScreen(
                         }
 
                         result.specialKey?.let { key ->
-                            vm.onSpecialKeyInput(key, currentModifierState.terminalMods())
+                            vm.onSpecialKeyInput(key, result.specialKeyMods)
                         }
 
                         result.text?.let { text -> vm.onTextInput(text) }
@@ -1593,13 +1622,6 @@ fun TerminalScreen(
                                                 "Reconnecting${sessionState.reconnectAttempt.takeIf { it > 0 }?.let { " ($it)" } ?: ""}",
                                             style = typography.labelSmall,
                                             color = colors.error,
-                                        )
-                                    }
-                                    if (pwdText != null) {
-                                        ChuText(
-                                            text = pwdText,
-                                            style = typography.labelSmall,
-                                            color = colors.textPrimary.copy(alpha = 0.7f),
                                         )
                                     }
                                 }
@@ -2148,28 +2170,30 @@ fun TerminalScreen(
                                             .semantics { liveRegion = LiveRegionMode.Polite },
                                 )
                             }
-                            KeyboardAccessoryBar(
-                                entries = accessoryLayout,
-                                modifierState = modifierState,
-                                onAction = ::dispatchAccessoryAction,
-                                onSettings = onOpenSettings,
-                                onChuchuKey = {
-                                    chuchuKeys.togglePrefix()
-                                    requestInputFocus()
-                                },
-                                chuchuKeyActive = chuchuKeys.isPrefixActive,
-                                onOpenFiles = {
-                                    if (filesSupported) {
-                                        vm.selectConnectionTab(ConnectionTab.Files)
-                                    } else {
-                                        showLocalShellFilesUnsupported()
-                                    }
-                                },
-                                onOpenQueue = onOpenQueue,
-                                onComposeBox = { showComposeBox = true },
-                                onSummonKeyboard = requestInputFocus,
-                                useSingleRow = useSingleRowAccessoryBar,
-                            )
+                            if (!accessoryBarOnlyWithKeyboard || imeVisibleNow) {
+                                KeyboardAccessoryBar(
+                                    entries = accessoryLayout,
+                                    modifierState = modifierState,
+                                    onAction = ::dispatchAccessoryAction,
+                                    onSettings = onOpenSettings,
+                                    onChuchuKey = {
+                                        chuchuKeys.togglePrefix()
+                                        requestInputFocus()
+                                    },
+                                    chuchuKeyActive = chuchuKeys.isPrefixActive,
+                                    onOpenFiles = {
+                                        if (filesSupported) {
+                                            vm.selectConnectionTab(ConnectionTab.Files)
+                                        } else {
+                                            showLocalShellFilesUnsupported()
+                                        }
+                                    },
+                                    onOpenQueue = onOpenQueue,
+                                    onComposeBox = { showComposeBox = true },
+                                    onSummonKeyboard = requestInputFocus,
+                                    useSingleRow = useSingleRowAccessoryBar,
+                                )
+                            }
                         }
                     }
                 }
@@ -2223,7 +2247,7 @@ fun TerminalScreen(
                                     result.specialKey?.let { key ->
                                         vm.onSpecialKeyInput(
                                             key,
-                                            preDispatchModifierState.terminalMods(),
+                                            result.specialKeyMods,
                                         )
                                     }
                                     result.text?.let { text ->
