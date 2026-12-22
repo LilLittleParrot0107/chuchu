@@ -1,6 +1,10 @@
 package com.jossephus.chuchu.service.hostwire
 
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
+import org.json.JSONArray
 import org.json.JSONObject
 
 data class HostFileStat(
@@ -25,6 +29,13 @@ data class HostSearchResult(
     val truncated: Boolean,
     val elapsedMs: Long,
     val skippedDirs: Int,
+)
+
+data class FileWatchEvent(
+    val path: String,
+    val exists: Boolean,
+    val size: Long = 0L,
+    val mtimeMs: Long = 0L,
 )
 
 class HostFilesService(
@@ -183,7 +194,103 @@ class HostFilesService(
         }
     }
 
+    suspend fun thumb(
+        path: String,
+        maxPx: Int = 256,
+        quality: Int = 70,
+    ): ByteArray? {
+        val args =
+            JSONObject()
+                .put("path", path)
+                .put("max_px", maxPx.coerceIn(32, 1024))
+                .put("quality", quality.coerceIn(30, 90))
+        val stream = link.openStream("fs", "thumb", args, zctx = false)
+        val out = ByteArrayOutputStream(16 * 1024)
+        var sawEnd = false
+        try {
+            for (event in stream.incoming) {
+                when (event) {
+                    is HostStreamEvent.Data -> out.write(event.bytes)
+                    is HostStreamEvent.End -> {
+                        sawEnd = true
+                        val err = HostLink.parseEndError(event.json)
+                        if (err != null) {
+                            if (err.code in THUMB_NULL_ERROR_CODES) return null
+                            throw err
+                        }
+                    }
+                    is HostStreamEvent.Msg, is HostStreamEvent.MsgArray -> Unit
+                }
+            }
+            if (!sawEnd) {
+                throw HostWireException("eof", "fs.thumb stream ended without END frame", retryable = true)
+            }
+            return out.toByteArray()
+        } finally {
+            if (!sawEnd) stream.close()
+        }
+    }
+
+    fun watch(paths: List<String>, intervalMs: Int = 1000): Flow<FileWatchEvent> {
+        if (paths.isEmpty()) return emptyFlow()
+        val args =
+            JSONObject()
+                .put("paths", JSONArray(paths.take(32)))
+                .put("interval_ms", intervalMs.coerceAtLeast(500))
+        return flow {
+            val stream = link.openStream("fs", "watch", args)
+            var sawEnd = false
+            try {
+                for (event in stream.incoming) {
+                    when (event) {
+                        is HostStreamEvent.Msg -> {
+                            val msg = event.json
+                            val arr = msg.optJSONArray("events")
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val obj = arr.optJSONObject(i) ?: continue
+                                    parseWatchEvent(obj)?.let { emit(it) }
+                                }
+                            } else {
+                                parseWatchEvent(msg)?.let { emit(it) }
+                            }
+                        }
+                        is HostStreamEvent.End -> {
+                            sawEnd = true
+                            HostLink.checkEndError(event.json)
+                        }
+                        is HostStreamEvent.Data, is HostStreamEvent.MsgArray -> Unit
+                    }
+                }
+                if (!sawEnd) {
+                    throw HostWireException("eof", "fs.watch stream ended without END frame", retryable = true)
+                }
+            } finally {
+                if (!sawEnd) stream.close()
+            }
+        }
+    }
+
+    private fun parseWatchEvent(msg: JSONObject): FileWatchEvent? {
+        val path = msg.optString("path", "")
+        if (path.isBlank()) return null
+        val hasSize = msg.has("size") && !msg.isNull("size")
+        val hasMtime = msg.has("mtime_ms") && !msg.isNull("mtime_ms")
+        val exists = if (msg.has("exists") && !msg.isNull("exists")) {
+            msg.optBoolean("exists", false)
+        } else {
+            hasSize || hasMtime
+        }
+        return FileWatchEvent(
+            path = path,
+            exists = exists,
+            size = if (hasSize) msg.optLong("size", 0L) else 0L,
+            mtimeMs = if (hasMtime) msg.optLong("mtime_ms", 0L) else 0L,
+        )
+    }
+
     companion object {
         const val DEFAULT_READ_LENGTH = 4 * 1024 * 1024
+        private val THUMB_NULL_ERROR_CODES = setOf("not_found", "not_a_file", "failed", "too_large")
     }
 }

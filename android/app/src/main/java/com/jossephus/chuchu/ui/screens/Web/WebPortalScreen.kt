@@ -3,12 +3,14 @@ package com.jossephus.chuchu.ui.screens.Web
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Environment
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.jossephus.chuchu.ui.components.KohiBackHandler
 import com.jossephus.chuchu.ui.components.noRippleClickable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +32,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -42,7 +48,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -86,6 +96,7 @@ private data class PortalEntry(
 private val VIDEO_EXT = setOf("mp4", "mkv", "webm", "mov", "avi", "m4v", "ts")
 private val AUDIO_EXT = setOf("mp3", "m4a", "flac", "ogg", "wav", "opus")
 private val IMAGE_EXT = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+private val THUMB_IMAGE_EXT = setOf("png", "jpg", "jpeg", "webp", "gif")
 private val DOC_EXT = setOf("md", "txt", "pdf", "doc", "docx", "xls", "xlsx", "csv", "json", "html")
 private val DAY_MONTH_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM", Locale.US)
 
@@ -144,6 +155,7 @@ fun WebPortalScreen(
     hostList: (suspend (String) -> List<HostFileEntry>?)? = null,
     hostSearch: (suspend (String, String, Int?) -> FileSearchResult?)? = null,
     hostRead: (suspend (String) -> ByteArray?)? = null,
+    hostThumb: (suspend (String, Int) -> ByteArray?)? = null,
     hostCacheKey: String = "",
 ) {
     val colors = ChuColors.current
@@ -177,6 +189,13 @@ fun WebPortalScreen(
     val hostListFn = rememberUpdatedState(hostList)
     val hostSearchFn = rememberUpdatedState(hostSearch)
     val hostReadFn = rememberUpdatedState(hostRead)
+    val hostThumbFn = rememberUpdatedState(hostThumb)
+    var photosMode by remember { mutableStateOf(false) }
+    val imageEntries = remember(entries) {
+        entries.filter { !it.isDir && it.name.substringAfterLast('.', "").lowercase() in THUMB_IMAGE_EXT }
+    }
+    val showPhotosToggle = hostThumb != null && imageEntries.isNotEmpty()
+    val showPhotosGrid = showPhotosToggle && photosMode
     val searchAvailable = onSearch != null || hostSearch != null
     LaunchedEffect(query, activeScope, modifiedFilterSec) {
         val q = query.trim()
@@ -451,6 +470,22 @@ fun WebPortalScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (showPhotosToggle) {
+                    ChuText(
+                        "PHOTOS",
+                        style = typography.labelSmall.copy(
+                            fontWeight = if (photosMode) FontWeight.Bold else FontWeight.Normal,
+                        ),
+                        color = if (photosMode) colors.accent else colors.textMuted,
+                        modifier = Modifier
+                            .background(
+                                if (photosMode) colors.accent.copy(alpha = 0.14f) else Color.Transparent,
+                                RoundedCornerShape(3.dp),
+                            )
+                            .noRippleClickable { photosMode = !photosMode }
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
                 if (hostSearch != null) {
                     listOf(3600 to "1H", 86400 to "TODAY").forEach { (sec, chipLabel) ->
                         val active = modifiedFilterSec == sec
@@ -496,6 +531,22 @@ fun WebPortalScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (showPhotosToggle) {
+                    ChuText(
+                        "PHOTOS",
+                        style = typography.labelSmall.copy(
+                            fontWeight = if (photosMode) FontWeight.Bold else FontWeight.Normal,
+                        ),
+                        color = if (photosMode) colors.accent else colors.textMuted,
+                        modifier = Modifier
+                            .background(
+                                if (photosMode) colors.accent.copy(alpha = 0.14f) else Color.Transparent,
+                                RoundedCornerShape(3.dp),
+                            )
+                            .noRippleClickable { photosMode = !photosMode }
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
                 ReloadButton(onReload = { reloadTick += 1 })
             }
         }
@@ -634,6 +685,25 @@ fun WebPortalScreen(
             error != null && entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 ChuText(error ?: "", style = typography.label, color = colors.textMuted)
             }
+            showPhotosGrid -> LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                gridItems(imageEntries, key = { it.name }) { entry ->
+                    val rel = if (path.isEmpty()) entry.name else "$path/${entry.name}"
+                    val hostPath = "~/$rel"
+                    PhotoThumbTile(
+                        name = entry.name,
+                        hostPath = hostPath,
+                        hostCacheKey = hostCacheKey,
+                        fetchThumb = { p -> hostThumbFn.value?.invoke(p, 256) },
+                        onClick = { openEntry(entry) },
+                    )
+                }
+            }
             else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                 items(entries, key = { it.name }) { entry ->
                     val glyph = glyphOf(entry.name, entry.isDir)
@@ -677,6 +747,72 @@ fun WebPortalScreen(
 }
 
 /** Nút tải lại listing — dùng chung hàng search và hàng path. */
+@Composable
+private fun PhotoThumbTile(
+    name: String,
+    hostPath: String,
+    hostCacheKey: String,
+    fetchThumb: suspend (String) -> ByteArray?,
+    onClick: () -> Unit,
+) {
+    val colors = ChuColors.current
+    val typography = ChuTypography.current
+    var bitmap by remember(hostCacheKey, hostPath) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(hostCacheKey, hostPath) { mutableStateOf(false) }
+    LaunchedEffect(hostCacheKey, hostPath) {
+        failed = false
+        val decoded = withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = fetchThumb(hostPath) ?: return@runCatching null
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
+        bitmap = decoded
+        failed = decoded == null
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(4.dp))
+            .background(colors.surfaceVariant)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        val img = bitmap
+        if (img != null) {
+            Image(
+                bitmap = img,
+                contentDescription = name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            ChuText(
+                if (failed) name.substringAfterLast('.', "").uppercase().ifBlank { "IMG" } else "…",
+                style = typography.labelSmall,
+                color = colors.textMuted,
+                maxLines = 1,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+        ) {
+            ChuText(
+                name,
+                style = typography.labelSmall,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 @Composable
 private fun ReloadButton(onReload: () -> Unit) {
     ChuButton(

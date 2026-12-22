@@ -1,6 +1,7 @@
 package com.jossephus.chuchu.ui.screens.Queue
 
 import android.app.Application
+import android.util.LruCache
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -10,6 +11,7 @@ import com.jossephus.chuchu.data.repository.HostRepository
 import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.model.HostProfile
 import com.jossephus.chuchu.model.Transport
+import com.jossephus.chuchu.service.acp.AcpCommand
 import com.jossephus.chuchu.service.acp.AcpConfigOption
 import com.jossephus.chuchu.service.acp.AcpElicitationRequest
 import com.jossephus.chuchu.service.acp.AcpPastSession
@@ -23,6 +25,7 @@ import com.jossephus.chuchu.service.acp.keeperIdFromPane
 import com.jossephus.chuchu.service.acp.toChatUiState
 import com.jossephus.chuchu.service.acp.toModelsUiState
 import com.jossephus.chuchu.service.acp.toQueueAgent
+import com.jossephus.chuchu.service.hostwire.FileWatchEvent
 import com.jossephus.chuchu.service.hostwire.HerdrPane
 import com.jossephus.chuchu.service.hostwire.HostFileEntry
 import com.jossephus.chuchu.service.hostwire.HostFilesService
@@ -42,12 +45,15 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import com.jossephus.chuchu.ui.screens.Files.MachineUiState
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.currentCoroutineContext
@@ -108,6 +114,7 @@ data class ChatUiState(
     val configOptions: List<AcpConfigOption> = emptyList(),
     val currentModeId: String = "",
     val supportsFork: Boolean = false,
+    val availableCommands: List<AcpCommand> = emptyList(),
 )
 
 data class QueueUiState(
@@ -166,7 +173,11 @@ class QueueViewModel(
     private var acpChatJob: Job? = null
     private var acpRefreshJob: Job? = null
     private var acpPollJob: Job? = null
+    private var forkJob: Job? = null
     private var acpMessageWindow = ACP_MESSAGE_WINDOW_STEP
+    private val hostThumbCache = object : LruCache<String, ByteArray>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size
+    }
 
     // ── Mạng + cache transcript (cand-2): snapshot + setOnline từ tầng UI ──────
     // VM KHÔNG nghe mạng trực tiếp (khác cand-1 giữ NetworkCallback trong VM):
@@ -472,11 +483,10 @@ class QueueViewModel(
         portsWatchJob = viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    mgr.withLink { link ->
-                        HostPortsService(link).watch(2000).collect { list ->
-                            _hostPorts.value = list.sortedBy { it.port }
-                            _portsLoading.value = false
-                        }
+                    val link = mgr.ensureConnected()
+                    HostPortsService(link).watch(2000).collect { list ->
+                        _hostPorts.value = list.sortedBy { it.port }
+                        _portsLoading.value = false
                     }
                 }
             } catch (e: CancellationException) {
@@ -588,6 +598,7 @@ class QueueViewModel(
         portsWatchJob?.cancel()
         portsWatchJob = null
         closeHerdrService()
+        hostThumbCache.evictAll()
         _herdrAgents.value = emptyList()
         _hostPorts.value = emptyList()
         _portProbeResults.value = emptyMap()
@@ -636,6 +647,65 @@ class QueueViewModel(
         val mgr = hostLinkManager ?: return null
         return withContext(Dispatchers.IO) {
             runCatching { mgr.withLink { link -> HostFilesService(link).read(path) } }.getOrNull()
+        }
+    }
+
+    suspend fun fetchHostThumb(path: String, maxPx: Int = 256): ByteArray? {
+        if (!settings.hostLinkEnabled.value) return null
+        val mgr = hostLinkManager ?: return null
+        val cacheKey = "${settings.hostLinkHostId.value}|$maxPx|$path"
+        hostThumbCache.get(cacheKey)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            runCatching { mgr.withLink { link -> HostFilesService(link).thumb(path, maxPx) } }
+                .getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+                ?.also { hostThumbCache.put(cacheKey, it) }
+        }
+    }
+
+    fun watchHostFile(path: String): Flow<FileWatchEvent> = flow {
+        if (!settings.hostLinkEnabled.value) return@flow
+        val link = hostLinkManager?.ensureConnected() ?: return@flow
+        HostFilesService(link).watch(listOf(path)).collect { emit(it) }
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun resolveChatFilePath(rawPath: String, cwd: String): List<String> {
+        if (!settings.hostLinkEnabled.value) return emptyList()
+        val mgr = hostLinkManager ?: return emptyList()
+        val cleaned = rawPath
+            .trim()
+            .trim('"', '\'', '`')
+            .replace(FILE_PATH_LINE_COL_SUFFIX, "")
+            .trim()
+        if (cleaned.isBlank()) return emptyList()
+        val candidates = buildList {
+            add(cleaned)
+            if (!cleaned.startsWith("/") && !cleaned.startsWith("~") && cwd.isNotBlank()) {
+                add("${cwd.trimEnd('/')}/$cleaned")
+            }
+        }.distinct()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                mgr.withLink { link ->
+                    val files = HostFilesService(link)
+                    val directHits = candidates.filter { candidate ->
+                        val st = runCatching { files.stat(candidate) }.getOrNull()
+                        st != null && st.kind != "dir" && st.kind != "directory"
+                    }
+                    if (directHits.isNotEmpty()) return@withLink directHits.distinct()
+                    val basename = cleaned.substringAfterLast('/')
+                    if (basename.isBlank()) return@withLink emptyList()
+                    val res = files.search(
+                        root = cwd.ifBlank { "~" },
+                        query = basename,
+                        kind = "file",
+                        maxResults = 10,
+                    )
+                    res.entries
+                        .mapNotNull { it.path.ifBlank { it.name }.takeIf(String::isNotBlank) }
+                        .distinct()
+                }
+            }.getOrDefault(emptyList())
         }
     }
 
@@ -805,6 +875,7 @@ class QueueViewModel(
     }
 
     fun forkAcpSession() {
+        if (forkJob?.isActive == true) return
         val pane = _chat.value.pane ?: return
         val keeperId = keeperIdFromPane(pane) ?: return
         val repo = acpRepo ?: return
@@ -823,7 +894,7 @@ class QueueViewModel(
             return
         }
         val cwd = _chat.value.cwd.ifBlank { keeper?.cwd.orEmpty() }
-        viewModelScope.launch {
+        forkJob = viewModelScope.launch {
             try {
                 val newKeeper = withContext(Dispatchers.IO) {
                     val newSid = client.forkSession(cwd)
@@ -2720,6 +2791,7 @@ class QueueViewModel(
         private const val HOSTLINK_FOREGROUND_GAP_MS = 5_000L
         private const val ACP_MESSAGE_WINDOW_STEP = 80
         private const val MAX_ACP_RECONNECT_ATTEMPTS = 5
+        private val FILE_PATH_LINE_COL_SUFFIX = Regex(":\\d+(?::\\d+)?$")
 
         fun factory(application: Application): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {

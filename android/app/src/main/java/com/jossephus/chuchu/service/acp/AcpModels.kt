@@ -269,6 +269,12 @@ data class AcpPlanEntry(
     val status: String = "pending",
 )
 
+data class AcpCommand(
+    val name: String,
+    val description: String = "",
+    val inputHint: String = "",
+)
+
 data class AcpUsage(
     val used: Long,
     val size: Long,
@@ -339,6 +345,7 @@ data class AcpSessionState(
     val configOptions: List<AcpConfigOption> = emptyList(),
     val currentModeId: String = "",
     val availableCommands: List<String> = emptyList(),
+    val availableCommandSpecs: List<AcpCommand> = emptyList(),
     val usage: AcpUsage? = null,
     val turnActive: Boolean = false,
     val pendingPermissions: List<AcpPermissionRequest> = emptyList(),
@@ -758,8 +765,12 @@ data class AcpSessionState(
     }
 
     private fun applyAvailableCommands(update: JSONObject, nowMs: Long): AcpSessionState {
-        val cmds = parseAvailableCommandsUpdate(update) ?: return this
-        return copy(availableCommands = cmds, lastActivityMs = nowMs)
+        val specs = parseAvailableCommandsUpdate(update) ?: return this
+        return copy(
+            availableCommands = specs.map { it.name },
+            availableCommandSpecs = specs,
+            lastActivityMs = nowMs,
+        )
     }
 }
 
@@ -776,6 +787,7 @@ internal class AcpTranscriptAccumulator(initial: AcpSessionState = AcpSessionSta
     var configOptions: List<AcpConfigOption> = initial.configOptions
     var currentModeId: String = initial.currentModeId
     var availableCommands: List<String> = initial.availableCommands
+    var availableCommandSpecs: List<AcpCommand> = initial.availableCommandSpecs
     var usage: AcpUsage? = initial.usage
     var turnActive: Boolean = initial.turnActive
     var replaying: Boolean = initial.replaying
@@ -821,6 +833,7 @@ internal class AcpTranscriptAccumulator(initial: AcpSessionState = AcpSessionSta
         configOptions = configOptions,
         currentModeId = currentModeId,
         availableCommands = availableCommands,
+        availableCommandSpecs = availableCommandSpecs,
         usage = usage,
         turnActive = turnActive,
         pendingPermissions = ArrayList(pendingPermissions),
@@ -868,8 +881,9 @@ internal class AcpTranscriptAccumulator(initial: AcpSessionState = AcpSessionSta
                 true
             }
             "available_commands_update" -> {
-                val cmds = parseAvailableCommandsUpdate(update) ?: return false
-                availableCommands = cmds
+                val specs = parseAvailableCommandsUpdate(update) ?: return false
+                availableCommands = specs.map { it.name }
+                availableCommandSpecs = specs
                 lastActivityMs = nowMs
                 true
             }
@@ -1465,17 +1479,23 @@ private fun parseUsageUpdate(update: JSONObject): AcpUsage? {
     return AcpUsage(used = used, size = size, costAmount = costAmount, costCurrency = costCurrency)
 }
 
-private fun parseAvailableCommandsUpdate(update: JSONObject): List<String>? {
+private fun parseAvailableCommandsUpdate(update: JSONObject): List<AcpCommand>? {
     val arr = update.optJSONArray("availableCommands") ?: return null
-    val cmds = ArrayList<String>(arr.length())
+    val specs = ArrayList<AcpCommand>(arr.length())
     for (i in 0 until arr.length()) {
         val entry = arr.opt(i)
         when (entry) {
-            is String -> if (entry.isNotBlank()) cmds.add(entry)
-            is JSONObject -> entry.optCleanString("name").takeIf { it.isNotBlank() }?.let(cmds::add)
+            is String -> if (entry.isNotBlank()) specs.add(AcpCommand(name = entry))
+            is JSONObject -> {
+                val name = entry.optCleanString("name").takeIf { it.isNotBlank() } ?: continue
+                val description = entry.optCleanString("description")
+                val inputHint = entry.optJSONObject("input")?.optCleanString("hint").orEmpty()
+                    .ifBlank { entry.optCleanString("inputHint") }
+                specs.add(AcpCommand(name = name, description = description, inputHint = inputHint))
+            }
         }
     }
-    return cmds
+    return specs
 }
 
 private fun String.isInFlightToolStatus(): Boolean =

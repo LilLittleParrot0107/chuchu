@@ -153,12 +153,13 @@ class NativeSshService(
                 }
             }
             AuthMethod.Key -> {
-                check(privateKeyPem.isNotBlank()) { "Missing in-app private key for key auth" }
+                val normalizedKey = normalizePemPrivateKey(privateKeyPem)
+                check(normalizedKey.isNotBlank()) { "Missing in-app private key for key auth" }
                 val ok =
                     bridge.nativeAuthenticatePublicKeyMemory(
                         handle,
                         publicKeyOpenSsh.ifBlank { null },
-                        privateKeyPem,
+                        normalizedKey,
                         null,
                     )
                 if (!ok) {
@@ -168,7 +169,8 @@ class NativeSshService(
                 }
             }
             AuthMethod.KeyWithPassphrase -> {
-                check(privateKeyPem.isNotBlank()) { "Missing in-app private key for key auth" }
+                val normalizedKey = normalizePemPrivateKey(privateKeyPem)
+                check(normalizedKey.isNotBlank()) { "Missing in-app private key for key auth" }
                 check(keyPassphrase.isNotBlank()) {
                     "Missing key passphrase for encrypted private key"
                 }
@@ -176,7 +178,7 @@ class NativeSshService(
                     bridge.nativeAuthenticatePublicKeyMemory(
                         handle,
                         publicKeyOpenSsh.ifBlank { null },
-                        privateKeyPem,
+                        normalizedKey,
                         keyPassphrase,
                     )
                 if (!ok) {

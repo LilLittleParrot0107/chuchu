@@ -5,6 +5,7 @@ import com.jossephus.chuchu.model.HostProfile
 import com.jossephus.chuchu.model.MultiplexerType
 import com.jossephus.chuchu.model.SshKey
 import com.jossephus.chuchu.model.Transport
+import com.jossephus.chuchu.service.ssh.normalizePemPrivateKey
 
 const val CHUCHU_BACKUP_EXTENSION = "chuchu-backup"
 const val CHUCHU_BACKUP_MIME_TYPE = "application/octet-stream"
@@ -31,7 +32,7 @@ data class BackupSshKey(
         id = idOverride,
         name = name,
         algorithm = algorithm,
-        privateKeyPem = privateKeyPem,
+        privateKeyPem = normalizePemPrivateKey(privateKeyPem),
         publicKeyOpenSsh = publicKeyOpenSsh,
         createdAtEpochMs = createdAtEpochMs,
     )

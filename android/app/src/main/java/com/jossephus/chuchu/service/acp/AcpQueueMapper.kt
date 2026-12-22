@@ -265,6 +265,7 @@ fun toChatUiState(
         plan = state.plan,
         configOptions = state.configOptions,
         currentModeId = state.currentModeId,
+        availableCommands = state.availableCommandSpecs,
         supportsFork = supportsFork,
     )
 }

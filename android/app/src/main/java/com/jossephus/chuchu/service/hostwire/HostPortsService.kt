@@ -46,6 +46,8 @@ private val NON_WEB_PROCESSES =
         "pulseaudio",
         "pipewire",
         "xorg",
+        "dockerd",
+        "containerd",
     )
 
 private val WEB_PROCESSES =
@@ -59,9 +61,12 @@ private val WEB_PROCESSES =
         "uvicorn",
         "gunicorn",
         "ruby",
+        "rails",
+        "puma",
         "go",
         "nginx",
         "caddy",
+        "traefik",
         "http",
         "flask",
         "django",

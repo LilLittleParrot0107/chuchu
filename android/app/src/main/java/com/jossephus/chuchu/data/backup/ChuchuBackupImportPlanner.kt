@@ -4,6 +4,7 @@ import com.jossephus.chuchu.model.AuthMethod
 import com.jossephus.chuchu.model.HostProfile
 import com.jossephus.chuchu.model.SshKey
 import com.jossephus.chuchu.model.Transport
+import com.jossephus.chuchu.service.ssh.normalizePemPrivateKey
 
 object ChuchuBackupImportPlanner {
     @Throws(BackupFormatException::class)
@@ -110,7 +111,7 @@ object ChuchuBackupImportPlanner {
     private fun SshKey.sameContentAs(backupKey: BackupSshKey): Boolean =
         name == backupKey.name &&
             algorithm == backupKey.algorithm &&
-            privateKeyPem == backupKey.privateKeyPem &&
+            normalizePemPrivateKey(privateKeyPem) == normalizePemPrivateKey(backupKey.privateKeyPem) &&
             publicKeyOpenSsh == backupKey.publicKeyOpenSsh &&
             createdAtEpochMs == backupKey.createdAtEpochMs
 

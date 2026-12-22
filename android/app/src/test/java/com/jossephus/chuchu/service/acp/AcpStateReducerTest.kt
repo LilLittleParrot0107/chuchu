@@ -270,7 +270,18 @@ class AcpStateReducerTest {
                 .put(
                     "availableCommands",
                     JSONArray()
-                        .put(JSONObject().put("name", "compact"))
+                        .put(
+                            JSONObject()
+                                .put("name", "compact")
+                                .put("description", "Compact conversation")
+                                .put("input", JSONObject().put("hint", "optional instructions")),
+                        )
+                        .put(
+                            JSONObject()
+                                .put("name", "search")
+                                .put("description", "Search files")
+                                .put("inputHint", "query"),
+                        )
                         .put("clear"),
                 ),
         )
@@ -285,7 +296,15 @@ class AcpStateReducerTest {
         assertEquals("USD", state.usage!!.costCurrency)
         assertEquals("plan", state.currentModeId)
         assertEquals("Refactor ACP", state.title)
-        assertEquals(listOf("compact", "clear"), state.availableCommands)
+        assertEquals(listOf("compact", "search", "clear"), state.availableCommands)
+        assertEquals(
+            listOf(
+                AcpCommand(name = "compact", description = "Compact conversation", inputHint = "optional instructions"),
+                AcpCommand(name = "search", description = "Search files", inputHint = "query"),
+                AcpCommand(name = "clear"),
+            ),
+            state.availableCommandSpecs,
+        )
     }
 
     @Test

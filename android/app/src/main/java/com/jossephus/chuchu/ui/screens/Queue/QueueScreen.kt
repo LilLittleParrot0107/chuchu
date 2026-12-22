@@ -20,13 +20,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.jossephus.chuchu.ui.components.KohiBackHandler
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +60,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -104,6 +110,7 @@ import kotlinx.coroutines.delay
  * Tab CHAT: command band, danh sách hội thoại agent | FILES, mở một hội thoại thì
  * transcript + ô gõ. Tin gửi đi gõ thẳng vào session — không có hàng đợi ở giữa.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun QueueScreen(
     ui: QueueUiState,
@@ -187,6 +194,7 @@ fun QueueScreen(
     onHostListFiles: (suspend (String) -> List<HostFileEntry>?)? = null,
     onHostSearchFiles: (suspend (String, String, Int?) -> FileSearchResult?)? = null,
     onHostReadFile: (suspend (String) -> ByteArray?)? = null,
+    onFetchHostThumb: (suspend (String, Int) -> ByteArray?)? = null,
     hostCacheKey: String = "",
     modifier: Modifier = Modifier,
 ) {
@@ -362,8 +370,7 @@ fun QueueScreen(
         }
     }
     val hasAcpOpts = chat.isAcp && (
-        chat.currentModeId.isNotBlank() ||
-            modeConfigOpt != null ||
+        modeConfigOpt != null ||
             nonModelConfigOpts.isNotEmpty()
         )
     if (optsSheet && chatOpen && hasAcpOpts) {
@@ -373,7 +380,6 @@ fun QueueScreen(
                 modeConfigOption = modeConfigOpt,
                 configOptions = nonModelConfigOpts,
                 supportsFork = chat.supportsFork,
-                onSetMode = onSetAcpMode,
                 onSetConfigOption = onSetAcpConfigOption,
                 onForkSession = if (chat.supportsFork && onForkAcpSession != null) {
                     {
@@ -419,6 +425,10 @@ fun QueueScreen(
         }
     }
     var prompt by rememberSaveable { mutableStateOf("") }
+    var voiceLang by rememberSaveable { mutableStateOf("vi-VN") }
+    var warnedUnknownCmd by remember(chat.pane) { mutableStateOf<String?>(null) }
+    val quickPhrases = remember(context) { QuickPhrasesStore(context) }
+    var learnedPhrases by remember { mutableStateOf(quickPhrases.topPhrases(3)) }
     // Đổi phiên chat (A→B): bỏ draft của phiên A — trước đây
     // chữ đang gõ dở theo sang phiên B và bấm SEND là gửi nhầm người nhận. Đóng
     // chat (pane → null) KHÔNG xoá draft.
@@ -432,6 +442,28 @@ fun QueueScreen(
     }
     val onUploadNow by rememberUpdatedState(onUploadToInbox)
     val onShowFeedbackNow by rememberUpdatedState(onShowFeedback)
+    val speechLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val spoken = result.data
+            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            ?.firstOrNull()
+            ?.trim()
+            .orEmpty()
+        if (spoken.isNotEmpty()) {
+            prompt = if (prompt.isBlank()) spoken else "${prompt.trimEnd()} $spoken"
+        }
+    }
+    val launchVoiceDictation: () -> Unit = {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLang)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, voiceLang)
+        }
+        runCatching { speechLauncher.launch(intent) }
+            .onFailure { onShowFeedbackNow("Voice input unavailable on this device", QueueFeedbackTone.Warning) }
+    }
     // ⊕ trong chat: chọn 1 hoặc nhiều file → tải lên ~/inbox qua dufs → dán đường dẫn vào ô gõ.
     val attachLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
@@ -706,9 +738,142 @@ fun QueueScreen(
                 ) {
                 MachineStrip(machine, preview = true, cells = stripCells)
                 val composerBusy = chat.sending || (chat.isAcp && chat.turnActive)
+                val acpCommands = if (chat.isAcp) chat.availableCommands else emptyList()
+                val slashAutocomplete = remember(acpCommands, prompt) {
+                    if (acpCommands.isEmpty() || !prompt.startsWith("/") || prompt.contains(' ') || prompt.contains('\n')) {
+                        emptyList()
+                    } else {
+                        val typed = prompt.removePrefix("/")
+                        acpCommands
+                            .filter { cmd ->
+                                typed.isEmpty() ||
+                                    cmd.name.contains(typed, ignoreCase = true) ||
+                                    cmd.description.contains(typed, ignoreCase = true)
+                            }
+                            .sortedBy { if (typed.isNotEmpty() && it.name.startsWith(typed, ignoreCase = true)) 0 else 1 }
+                    }
+                }
+                if (slashAutocomplete.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        slashAutocomplete.forEach { cmd ->
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(max = 220.dp)
+                                    .background(colors.surfaceVariant, BoxShape)
+                                    .border(1.dp, colors.accent.copy(alpha = 0.45f), BoxShape)
+                                    .noRippleClickable {
+                                        prompt = "/${cmd.name} "
+                                        warnedUnknownCmd = null
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    ChuText(
+                                        "/${cmd.name}",
+                                        style = ChuTypography.current.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.accent,
+                                        maxLines = 1,
+                                    )
+                                    if (cmd.inputHint.isNotBlank()) {
+                                        ChuText(
+                                            cmd.inputHint,
+                                            style = ChuTypography.current.labelSmall,
+                                            color = colors.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (cmd.description.isNotBlank()) {
+                                    ChuText(
+                                        cmd.description,
+                                        style = ChuTypography.current.labelSmall,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (prompt.isBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (acpCommands.isNotEmpty()) {
+                            ChuText(
+                                "/",
+                                style = ChuTypography.current.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = colors.accent,
+                                modifier = Modifier
+                                    .background(colors.surfaceVariant, BoxShape)
+                                    .border(1.dp, colors.accent.copy(alpha = 0.45f), BoxShape)
+                                    .noRippleClickable {
+                                        prompt = "/"
+                                        warnedUnknownCmd = null
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                        val voiceTag = if (voiceLang == "vi-VN") "VI" else "EN"
+                        ChuText(
+                            "MIC $voiceTag",
+                            style = ChuTypography.current.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textSecondary,
+                            modifier = Modifier
+                                .background(colors.surfaceVariant, BoxShape)
+                                .border(1.dp, colors.border.copy(alpha = CHU_HAIRLINE_ALPHA), BoxShape)
+                                .combinedClickable(
+                                    onClick = { launchVoiceDictation() },
+                                    onLongClick = {
+                                        voiceLang = if (voiceLang == "vi-VN") "en-US" else "vi-VN"
+                                        val label = if (voiceLang == "vi-VN") "VN (vi-VN)" else "EN (en-US)"
+                                        onShowFeedbackNow("Voice language: $label", QueueFeedbackTone.Info)
+                                    },
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                        learnedPhrases.forEach { phrase ->
+                            ChuText(
+                                phrase,
+                                style = ChuTypography.current.labelSmall,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .widthIn(max = 180.dp)
+                                    .background(colors.surfaceVariant, BoxShape)
+                                    .border(1.dp, colors.border.copy(alpha = CHU_HAIRLINE_ALPHA), BoxShape)
+                                    .noRippleClickable {
+                                        prompt = phrase
+                                        warnedUnknownCmd = null
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
                 QueueComposer(
                     value = prompt,
-                    onValueChange = { prompt = it },
+                    onValueChange = {
+                        prompt = it
+                        warnedUnknownCmd = null
+                    },
                     agent = chatAgent,
                     sending = composerBusy,
                     focusRequester = composerFocus,
@@ -745,6 +910,21 @@ fun QueueScreen(
                         if (composerBusy) return@QueueComposer
                         val text = prompt.trim()
                         if (text.isEmpty()) return@QueueComposer
+                        if (acpCommands.isNotEmpty() && text.startsWith("/")) {
+                            val cmdName = text.removePrefix("/").substringBefore(' ').substringBefore('\n').trim()
+                            val known = acpCommands.any { it.name.equals(cmdName, ignoreCase = true) }
+                            if (cmdName.isNotEmpty() && !known && warnedUnknownCmd != cmdName) {
+                                warnedUnknownCmd = cmdName
+                                onShowFeedback(
+                                    "Unknown command /$cmdName — tap Send again to send as text",
+                                    QueueFeedbackTone.Warning,
+                                )
+                                return@QueueComposer
+                            }
+                        }
+                        warnedUnknownCmd = null
+                        quickPhrases.record(text)
+                        learnedPhrases = quickPhrases.topPhrases(3)
                         onSendChat(text)
                         prompt = ""
                     },
@@ -882,6 +1062,7 @@ fun QueueScreen(
                             hostList = onHostListFiles,
                             hostSearch = onHostSearchFiles,
                             hostRead = onHostReadFile,
+                            hostThumb = onFetchHostThumb,
                             hostCacheKey = hostCacheKey,
                         )
                         // MACHINE (25/9): bảng usage/machine — tab xem, không ô gõ.
@@ -1040,10 +1221,12 @@ internal fun ChatThreadView(
             modifier = Modifier.fillMaxWidth().weight(1f),
         )
         if (chat.plan.isNotEmpty()) {
-            StickyPlanCard(
-                plan = chat.plan,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            )
+            key(chat.pane) {
+                StickyPlanCard(
+                    plan = chat.plan,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
         }
     }
 }
@@ -1193,33 +1376,6 @@ private fun resolveUploadItem(context: Context, uri: Uri, index: Int): InboxUplo
  * Dùng [shellQuotePath] để tên file có khoảng trắng không dính lẫn khi chèn nhiều file liền nhau;
  * tên sạch vẫn giữ nguyên không bọc nháy.
  */
-private val NON_WEB_PROCESSES = setOf(
-    "postgres", "mysqld", "mariadbd", "redis", "redis-server", "mongod",
-    "sshd", "systemd", "cupsd", "dnsmasq", "avahi", "avahi-daemon",
-    "rpcbind", "ntpd", "chronyd", "smbd", "nmbd", "dockerd", "containerd",
-)
-
-private val WEB_LIKELY_PORTS = setOf(
-    80, 443, 3000, 3001, 3030, 4000, 4173, 4200, 4321,
-    5000, 5173, 5174, 5500, 6006, 8000, 8008, 8080, 8081,
-    8090, 8443, 8787, 8888, 9000, 9090,
-)
-
-private val WEB_PROCESS_TOKENS = listOf(
-    "node", "next", "vite", "bun", "deno", "uvicorn", "gunicorn", "flask",
-    "django", "rails", "puma", "nginx", "caddy", "traefik", "httpd", "apache",
-    "python", "ruby", "php", "http", "webpack", "esbuild", "turbo", "astro",
-    "svelte", "nuxt", "remix", "streamlit", "gradio", "hugo", "jekyll",
-)
-
-private fun isWebLikelyPort(p: HostPortListener): Boolean {
-    val proc = p.process.lowercase()
-    if (NON_WEB_PROCESSES.any { proc == it || proc.startsWith("$it:") }) return false
-    if (p.port in WEB_LIKELY_PORTS) return true
-    if (proc.isNotBlank() && WEB_PROCESS_TOKENS.any { proc.contains(it) }) return true
-    return false
-}
-
 private fun isRiskyModeValue(value: String, label: String): Boolean {
     val hay = "$value $label".lowercase()
     return hay.contains("bypass") || hay.contains("yolo") || hay.contains("autopilot")
@@ -1279,7 +1435,6 @@ private fun AcpOptionsSheetContent(
     modeConfigOption: AcpConfigOption?,
     configOptions: List<AcpConfigOption>,
     supportsFork: Boolean,
-    onSetMode: ((String) -> Unit)?,
     onSetConfigOption: ((String, Any) -> Unit)?,
     onForkSession: (() -> Unit)?,
 ) {
@@ -1335,10 +1490,8 @@ private fun AcpOptionsSheetContent(
                             else -> colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)
                         }
                         val applyMode = {
-                            if (modeConfigOption != null && onSetConfigOption != null) {
-                                onSetConfigOption(modeConfigOption.id, value)
-                            } else {
-                                onSetMode?.invoke(value)
+                            if (modeConfigOption != null) {
+                                onSetConfigOption?.invoke(modeConfigOption.id, value)
                             }
                         }
                         val clickMod = if (risky && !selected) {
@@ -1488,7 +1641,7 @@ private fun HostPortsSheetContent(
     val type = ChuTypography.current
     val sortedPorts = remember(ports) {
         ports.sortedWith(
-            compareByDescending<HostPortListener> { isWebLikelyPort(it) }
+            compareByDescending<HostPortListener> { it.isWebLikely }
                 .thenBy { it.port },
         )
     }
@@ -1532,7 +1685,7 @@ private fun HostPortsSheetContent(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(sortedPorts, key = { "${it.addr}:${it.port}:${it.pid}" }) { listener ->
-                    val webLikely = isWebLikelyPort(listener)
+                    val webLikely = listener.isWebLikely
                     val probeOpen = probeResults[listener.port]
                     Row(
                         modifier = Modifier

@@ -777,6 +777,7 @@ private fun QueueDestination(
         onHostListFiles = sharedQueueVm::listHostFiles,
         onHostSearchFiles = sharedQueueVm::searchHostFiles,
         onHostReadFile = sharedQueueVm::readHostFile,
+        onFetchHostThumb = sharedQueueVm::fetchHostThumb,
         hostCacheKey = hostCacheKey,
         onBack = onBack,
     )

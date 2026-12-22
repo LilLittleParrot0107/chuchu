@@ -47,6 +47,7 @@ import com.jossephus.chuchu.service.acp.AcpPlanEntry
 import com.jossephus.chuchu.ui.components.ChuTextField
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
@@ -681,6 +682,12 @@ private fun BlockedCard(
     val colors = ChuColors.current
     val type = ChuTypography.current
     val locked = answering || answered != null
+    // 400ms tap-guard keyed by prompt.signature so accidental taps during transition never approve.
+    var armed by remember(prompt.signature) { mutableStateOf(false) }
+    LaunchedEffect(prompt.signature) {
+        delay(400L)
+        armed = true
+    }
     // Bộ ô đang tích (form chọn nhiều): khởi từ trạng thái terminal, đổi tại chỗ khi chạm.
     var picked by remember(prompt.signature) { mutableStateOf(prompt.options.filter { it.checked }.map { it.n }.toSet()) }
     Column(
@@ -711,6 +718,8 @@ private fun BlockedCard(
                     .fillMaxWidth()
                     .padding(top = 6.dp)
                     .background(colors.surfaceVariant, RoundedCornerShape(3.dp))
+                    .heightIn(max = 180.dp)
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }
@@ -722,16 +731,22 @@ private fun BlockedCard(
                 modifier = Modifier.padding(top = 6.dp),
             )
         }
-        Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(
+            Modifier
+                .padding(top = 8.dp)
+                .alpha(if (armed || locked) 1f else 0.55f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             prompt.options.forEach { opt ->
                 val box = prompt.multi && opt.checkbox
                 val writeIn = box && opt.opensComposer
                 BlockedOptionRow(
                     opt,
                     sent = if (box) answered == BLOCKED_MULTI_SENT && opt.n in picked else answered == opt.n,
-                    enabled = !locked && !writeIn,
+                    enabled = armed && !locked && !writeIn,
                     tick = if (box && !writeIn) opt.n in picked else null,
                     onClick = {
+                        if (!armed) return@BlockedOptionRow
                         if (box) picked = if (opt.n in picked) picked - opt.n else picked + opt.n
                         else onAnswer(opt)
                     },
@@ -739,7 +754,7 @@ private fun BlockedCard(
             }
         }
         if (prompt.multi) {
-            val can = picked.isNotEmpty() && !locked
+            val can = armed && picked.isNotEmpty() && !locked
             // qsrv nói nút này gửi luôn hay chỉ sang câu kế (form nhiều câu: Claude/opencode tới trang Review, agy → Next).
             val verb = if (prompt.submits) "✔ SUBMIT" else "NEXT ▸"
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
@@ -748,6 +763,7 @@ private fun BlockedCard(
                     style = type.label.copy(fontWeight = FontWeight.Bold),
                     color = if (can) colors.success else colors.textMuted,
                     modifier = Modifier
+                        .alpha(if (armed || locked) 1f else 0.55f)
                         .border(1.dp, if (can) colors.success else colors.border, BoxShape)
                         .noRippleClickable(enabled = can) { onSubmit(picked.sorted()) }
                         .padding(horizontal = 12.dp, vertical = 6.dp),

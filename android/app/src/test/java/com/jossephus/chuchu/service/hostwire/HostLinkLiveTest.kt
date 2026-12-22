@@ -107,6 +107,7 @@ class HostLinkLiveTest {
 
             val probePort = listeners.firstOrNull()?.port ?: 1
             val probeOk = portsService.probe(probePort)
+            if (listeners.isNotEmpty()) assertTrue("expected listening port $probePort to probe open", probeOk)
 
             // HostHerdrService over live link (also dump raw pane.list schema)
             val panes =

@@ -69,8 +69,13 @@ class AcpClient(
         get() = closed.get()
 
     val supportsFork: Boolean
-        get() = capabilities.optJSONObject("sessionCapabilities")?.has("fork") == true ||
-            capabilities.optJSONObject("session_capabilities")?.has("fork") == true
+        get() = capabilities.optJSONObject("sessionCapabilities").hasTruthyCapability("fork") ||
+            capabilities.optJSONObject("session_capabilities").hasTruthyCapability("fork")
+
+    private fun JSONObject?.hasTruthyCapability(key: String): Boolean {
+        if (this == null || !has(key) || isNull(key)) return false
+        return opt(key) != false
+    }
 
     private val readerJob: Job = scope.launch { runReadLoop() }
 
@@ -426,6 +431,7 @@ class AcpClient(
                     configOptions = liveAccumulator.configOptions,
                     currentModeId = liveAccumulator.currentModeId,
                     availableCommands = liveAccumulator.availableCommands,
+                    availableCommandSpecs = liveAccumulator.availableCommandSpecs,
                     usage = liveAccumulator.usage,
                     turnActive = liveAccumulator.turnActive,
                     pendingPermissions = liveAccumulator.pendingPermissionsSnapshot(),
@@ -494,9 +500,11 @@ class AcpClient(
         }
         val params = JSONObject()
             .put("sessionId", sid)
-            .put("cwd", cwd ?: current.cwd)
+            .put("cwd", cwd?.takeIf { it.isNotBlank() } ?: current.cwd)
         val result = sendRequest("session/fork", params, timeoutMs = SESSION_TIMEOUT_MS)
-        return result.optCleanString("sessionId")
+        val newSid = result.optCleanString("sessionId")
+        if (newSid.isBlank()) throw IOException("session/fork returned empty sessionId")
+        return newSid
     }
 
     private fun applySessionResponse(sessionId: String, cwd: String, result: JSONObject) {
