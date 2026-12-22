@@ -68,6 +68,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.offset
+import com.jossephus.chuchu.service.acp.AcpPastSession
+import com.jossephus.chuchu.service.hostwire.HostFileEntry
+import com.jossephus.chuchu.service.hostwire.HostLinkState
 import com.jossephus.chuchu.ui.components.KohiCommandBand
 import com.jossephus.chuchu.ui.components.KohiCompactAction
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
@@ -146,6 +149,14 @@ fun QueueScreen(
     onUploadToInbox: suspend (List<InboxUploadItem>) -> List<String> = { emptyList() },
     /** Cỡ chữ terminal (sp) để tin trong chat cùng cỡ với terminal. */
     chatFontSizeSp: Float = 0f,
+    onCancelAcpTurn: (() -> Unit)? = null,
+    acpRoutes: List<String> = emptyList(),
+    hostLinkState: HostLinkState = HostLinkState.Disconnected,
+    onStartAcpSession: (suspend (String, String) -> String?)? = null,
+    onLoadAcpHistory: (suspend (String, String?) -> List<AcpPastSession>)? = null,
+    onResumeAcpSession: (suspend (String, String, String) -> String?)? = null,
+    onHostListFiles: (suspend (String) -> List<HostFileEntry>?)? = null,
+    onHostSearchFiles: (suspend (String, String) -> FileSearchResult?)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
@@ -272,6 +283,11 @@ fun QueueScreen(
                 launchOpen = false
                 onLaunch(req)
             },
+            acpRoutes = acpRoutes,
+            hostLinkConnected = hostLinkState is HostLinkState.Connected,
+            onStartAcp = onStartAcpSession,
+            onLoadAcpHistory = onLoadAcpHistory,
+            onResumeAcp = onResumeAcpSession,
         )
     }
     if (modelSheet && chatOpen) {
@@ -341,10 +357,10 @@ fun QueueScreen(
     val selectedAgent = agents.firstOrNull { it.pane == pane }
     // Agent đang mở CHAT — tô màu tên/tin theo LOẠI agent (user chốt 16/9, 1B + 2B).
     val chatAgent = if (chatOpen) agents.firstOrNull { it.pane == chat.pane } else null
-    // Chip ◆ model chỉ có ở opencode/agy; agent của pane vừa launch có thể chưa lộ
-    // trong /state — lúc đó dùng agent mà qsrv /models vừa trả.
+    // Chip ◆ model chỉ có ở opencode/agy hoặc phiên ACP có configOption model.
     val chatModelCapable = chatAgent?.agent?.lowercase() in setOf("opencode", "agy") ||
-        chatModels?.agent?.lowercase() in setOf("opencode", "agy")
+        chatModels?.agent?.lowercase() in setOf("opencode", "agy") ||
+        (chat.isAcp && chatModels != null)
     // Dọn "response thừa" (user duyệt 17/9): một lượt assistant nhiều đoạn về BỌT một
     // bubble, think ẩn. Tính ở đây để dòng đếm, danh sách và chip dùng chung một nguồn.
     val chatMessages = remember(chat.messages) { collapseAssistantTurns(chat.messages) }
@@ -527,6 +543,7 @@ fun QueueScreen(
                         pending = chatPending,
                         onRetryPending = onRetryPending,
                         onDismissPending = onDismissPending,
+                        onCancelAcpTurn = onCancelAcpTurn,
                         diff = diffForHeader,
                         onOpenDiff = { diffOpen = true },
                         modelState = if (chatModelCapable) chatModels else null,
@@ -625,6 +642,8 @@ fun QueueScreen(
                             onClose = { goTo(QueueMode.Threads) },
                             embedded = true,
                             onSearch = onSearchFiles,
+                            hostList = onHostListFiles,
+                            hostSearch = onHostSearchFiles,
                         )
                         // MACHINE (25/9): bảng usage/machine — tab xem, không ô gõ.
                         QueueMode.Machine -> MachineStrip(
@@ -732,6 +751,7 @@ internal fun ChatThreadView(
     pending: List<PendingSend> = emptyList(),
     onRetryPending: (Long) -> Unit = {},
     onDismissPending: (Long) -> Unit = {},
+    onCancelAcpTurn: (() -> Unit)? = null,
     /** Diff thư mục của pane (6/11); null = không hiện pill (bubble không truyền). */
     diff: WorkspaceDiff? = null,
     onOpenDiff: () -> Unit = {},
@@ -763,6 +783,7 @@ internal fun ChatThreadView(
             pending = pending,
             onRetryPending = onRetryPending,
             onDismissPending = onDismissPending,
+            onCancelAcpTurn = onCancelAcpTurn,
             modifier = Modifier.fillMaxWidth().weight(1f),
         )
     }

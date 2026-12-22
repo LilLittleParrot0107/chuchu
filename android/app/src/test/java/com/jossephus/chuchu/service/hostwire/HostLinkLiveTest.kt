@@ -1,0 +1,99 @@
+package com.jossephus.chuchu.service.hostwire
+
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+
+class HostLinkLiveTest {
+    private val herdrHostBin = File("/home/a/.herdr-mobile/bin/herdr-host")
+
+    @Test
+    fun liveProtocolAgainstLocalHerdrHost() = runBlocking {
+        assumeTrue("herdr-host binary not present at ${herdrHostBin.absolutePath}", herdrHostBin.canExecute())
+
+        val transport = ProcessHostTransport(listOf(herdrHostBin.absolutePath, "serve"))
+        val link = HostLink(transport)
+        try {
+            link.connect()
+
+            val info = link.hostInfo
+            assertNotNull("hostInfo should be populated from HELLO", info)
+            assertTrue("host version blank", info!!.version.isNotBlank())
+            assertTrue("host home blank", info.home.isNotBlank())
+            assertTrue("expected fs service in ${link.services}", "fs" in link.services)
+            assertTrue("expected keeper service in ${link.services}", "keeper" in link.services)
+            assertTrue("expected herdrctl service in ${link.services}", "herdrctl" in link.services)
+
+            // keeper.list returns a JSON array (often zlib-compressed with flag 0x80)
+            val keepers = link.callArray("keeper", "list")
+            assertNotNull(keepers)
+
+            // herdrctl.status returns {running: bool, socket: string}
+            val status = link.call("herdrctl", "status")
+            assertTrue("herdrctl.status missing 'running'", status.has("running"))
+            assertTrue("herdrctl.status missing 'socket'", status.has("socket"))
+
+            // HostFilesService over live link
+            val files = HostFilesService(link)
+            val realHome = files.realPath("~")
+            assertEquals(info.home, realHome)
+
+            val homeStat = files.stat("~")
+            assertEquals("dir", homeStat.kind)
+
+            val entries = files.list("~")
+            assertTrue("expected home directory to be non-empty", entries.isNotEmpty())
+
+            // Verify END error surfaces cleanly as HostWireException
+            try {
+                files.stat("/definitely-missing-kohi-live-test-path-xyz")
+                fail("Expected HostWireException(not_found)")
+            } catch (e: HostWireException) {
+                assertEquals("not_found", e.code)
+            }
+
+            // Verify fs.read with zctx=true works end-to-end against real herdr-host
+            val bashrc = File(info.home, ".bashrc")
+            if (bashrc.isFile && bashrc.length() > 100) {
+                val readStream =
+                    link.openStream(
+                        "fs",
+                        "read",
+                        org.json.JSONObject()
+                            .put("path", bashrc.absolutePath)
+                            .put("offset", 0)
+                            .put("length", 2000)
+                            .put("z", true),
+                        zctx = true,
+                    )
+                val received = java.io.ByteArrayOutputStream()
+                for (event in readStream.incoming) {
+                    when (event) {
+                        is HostStreamEvent.Data -> received.write(event.bytes)
+                        is HostStreamEvent.End -> HostLink.checkEndError(event.json)
+                        else -> Unit
+                    }
+                }
+                assertTrue("expected zctx read bytes", received.size() > 0)
+                val expectedPrefix = bashrc.inputStream().use { it.readNBytes(received.size()) }
+                assertTrue(
+                    "zctx fs.read content mismatch",
+                    expectedPrefix.contentEquals(received.toByteArray()),
+                )
+            }
+
+            println(
+                "HostLinkLiveTest OK: host=${info.hostname} v=${info.version} " +
+                    "services=${link.services} keepers=${keepers.length()} " +
+                    "herdrRunning=${status.optBoolean("running")} home=$realHome entries=${entries.size}",
+            )
+        } finally {
+            link.close()
+        }
+    }
+}

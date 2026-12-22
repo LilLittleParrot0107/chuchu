@@ -609,6 +609,10 @@ data class BlockedOption(
     /** Ô tích của form chọn nhiều ("[ ] apple"); `checked` = đang tích trên terminal. */
     val checkbox: Boolean = false,
     val checked: Boolean = false,
+    /** ACP permission option requiring long-press confirmation (e.g. allow_always or destructive cmd). */
+    val risky: Boolean = false,
+    /** Exact ACP permission `optionId` (empty for qsrv TUI prompts). */
+    val optionId: String = "",
 ) {
     /**
      * Lựa chọn "gõ tiếp": gửi số xong, câu trả lời gõ ở ô dưới đi thẳng vào pane. Claude Code:

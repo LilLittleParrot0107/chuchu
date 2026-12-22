@@ -48,6 +48,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.jossephus.chuchu.service.hostwire.HostFileEntry
 import com.jossephus.chuchu.service.tailnet.TailnetHttp
 import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
@@ -134,6 +135,8 @@ fun WebPortalScreen(
      * Tham số: (query, scope) — scope rỗng = tìm toàn portal, khác rỗng = trong thư mục hiện tại.
      */
     onSearch: (suspend (String, String) -> FileSearchResult)? = null,
+    hostList: (suspend (String) -> List<HostFileEntry>?)? = null,
+    hostSearch: (suspend (String, String) -> FileSearchResult?)? = null,
 ) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
@@ -160,6 +163,9 @@ fun WebPortalScreen(
     var searchError by remember { mutableStateOf<String?>(null) }
     val activeScope = if (scopeToCurrent && path.isNotEmpty()) path else ""
     val searchFn = rememberUpdatedState(onSearch)
+    val hostListFn = rememberUpdatedState(hostList)
+    val hostSearchFn = rememberUpdatedState(hostSearch)
+    val searchAvailable = onSearch != null || hostSearch != null
     LaunchedEffect(query, activeScope) {
         val q = query.trim()
         if (q.isEmpty()) {
@@ -170,9 +176,12 @@ fun WebPortalScreen(
             return@LaunchedEffect
         }
         delay(180) // gõ nhanh chỉ tìm một lần cho cụm chữ cuối
-        val fn = searchFn.value ?: return@LaunchedEffect
+        val hSearch = hostSearchFn.value
+        val fn = searchFn.value
+        if (hSearch == null && fn == null) return@LaunchedEffect
         searchStat = "searching…"
-        val r = fn(q, activeScope)
+        val hostRoot = if (activeScope.isEmpty()) "~" else "~/$activeScope"
+        val r = hSearch?.invoke(hostRoot, q) ?: fn?.invoke(q, activeScope) ?: return@LaunchedEffect
         if (query.trim() != q) return@LaunchedEffect
         searchError = r.error
         searchHits = r.hits
@@ -195,6 +204,26 @@ fun WebPortalScreen(
             loading = true
         }
         error = null
+        val hostPath = if (path.isEmpty()) "~" else "~/$path"
+        val viaHost = hostListFn.value?.invoke(hostPath)
+        if (viaHost != null) {
+            val sorted = viaHost.map { entry ->
+                PortalEntry(
+                    name = entry.name,
+                    isDir = entry.kind == "dir" || entry.kind == "directory",
+                    size = entry.size,
+                    mtimeMs = entry.mtimeMs,
+                )
+            }.sortedWith(
+                compareByDescending<PortalEntry> { it.isDir }
+                    .thenBy { it.name.lowercase() },
+            )
+            entries = sorted
+            WebPortalCache.put(baseUrl, path, sorted)
+            error = null
+            loading = false
+            return@LaunchedEffect
+        }
         val listUrl = baseUrl + "/" + encodedPath(path) + "?json"
         val result = withContext(Dispatchers.IO) {
             runCatching {
@@ -306,7 +335,7 @@ fun WebPortalScreen(
         // FileBrowserScreen. Gõ → qsrv /files/search, thân màn thay bằng kết quả.
         // 30/9 (user chốt B): search lên CÙNG HÀNG refresh, path gọn thành dòng nhỏ.
         // Không search (WebPortal dùng ngoài Queue) thì giữ hàng path + refresh cũ.
-        if (onSearch != null) {
+        if (searchAvailable) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

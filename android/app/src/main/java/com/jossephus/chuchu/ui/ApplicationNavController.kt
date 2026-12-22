@@ -503,6 +503,10 @@ fun ApplicationNavController() {
             val terminalFontSize by settingsRepo.terminalFontSize.collectAsStateWithLifecycle()
             val lightThemeName by settingsRepo.lightThemeName.collectAsStateWithLifecycle()
             val startTabPref by settingsRepo.startTab.collectAsStateWithLifecycle()
+            val hostLinkEnabled by settingsRepo.hostLinkEnabled.collectAsStateWithLifecycle()
+            val hostLinkHostId by settingsRepo.hostLinkHostId.collectAsStateWithLifecycle()
+            val hostLinkState by sharedQueueVm.hostLinkState.collectAsStateWithLifecycle()
+            val availableHosts by sharedQueueVm.availableHosts.collectAsStateWithLifecycle()
             SettingsScreen(
                 currentTheme = themeName,
                 currentFont = fontName,
@@ -556,6 +560,13 @@ fun ApplicationNavController() {
                 currentTerminalFontSize = terminalFontSize,
                 onTerminalFontSizeChanged = settingsRepo::setTerminalFontSize,
                 onTerminalCustomActionsChanged = settingsRepo::setTerminalCustomKeyGroups,
+                hostLinkEnabled = hostLinkEnabled,
+                onHostLinkEnabledChanged = settingsRepo::setHostLinkEnabled,
+                hostLinkHostId = hostLinkHostId,
+                onHostLinkHostIdChanged = sharedQueueVm::setHostLinkHost,
+                hostLinkState = hostLinkState,
+                availableHosts = availableHosts,
+                onReconnectHostLink = sharedQueueVm::reconnectHostLink,
                 backupViewModel = backupViewModel,
                 onBack = {
                     val currentRoute = navController.currentBackStackEntry?.destination?.route
@@ -740,6 +751,14 @@ private fun QueueDestination(
         onSwitchModel = sharedQueueVm::switchChatModel,
         onUploadToInbox = sharedQueueVm::uploadToInbox,
         chatFontSizeSp = sharedQueueVm.terminalFontSize.collectAsStateWithLifecycle().value,
+        onCancelAcpTurn = sharedQueueVm::cancelActiveAcpTurn,
+        acpRoutes = sharedQueueVm.acpRoutes.collectAsStateWithLifecycle().value,
+        hostLinkState = sharedQueueVm.hostLinkState.collectAsStateWithLifecycle().value,
+        onStartAcpSession = sharedQueueVm::startAcpSession,
+        onLoadAcpHistory = sharedQueueVm::loadAcpHistory,
+        onResumeAcpSession = sharedQueueVm::resumeAcpSession,
+        onHostListFiles = sharedQueueVm::listHostFiles,
+        onHostSearchFiles = sharedQueueVm::searchHostFiles,
         onBack = onBack,
     )
 }

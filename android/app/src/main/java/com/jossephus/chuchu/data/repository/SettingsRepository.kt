@@ -181,6 +181,12 @@ class SettingsRepository(context: Context) {
     private val _bubbleWindowEnabled = MutableStateFlow(prefs.getBoolean(KEY_BUBBLE_WINDOW_ENABLED, true))
     val bubbleWindowEnabled: StateFlow<Boolean> = _bubbleWindowEnabled.asStateFlow()
 
+    private val _hostLinkEnabled = MutableStateFlow(prefs.getBoolean(KEY_HOST_LINK_ENABLED, true))
+    val hostLinkEnabled: StateFlow<Boolean> = _hostLinkEnabled.asStateFlow()
+
+    private val _hostLinkHostId = MutableStateFlow(prefs.getLong(KEY_HOST_LINK_HOST_ID, -1L))
+    val hostLinkHostId: StateFlow<Long> = _hostLinkHostId.asStateFlow()
+
     private val _terminalTabMode = MutableStateFlow(
         parseTabMode(prefs.getString(KEY_TAB_MODE, TerminalTabMode.Classic.name)),
     )
@@ -362,6 +368,16 @@ class SettingsRepository(context: Context) {
         _bubbleWindowEnabled.value = enabled
     }
 
+    fun setHostLinkEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HOST_LINK_ENABLED, enabled).apply()
+        _hostLinkEnabled.value = enabled
+    }
+
+    fun setHostLinkHostId(id: Long) {
+        prefs.edit().putLong(KEY_HOST_LINK_HOST_ID, id).apply()
+        _hostLinkHostId.value = id
+    }
+
     fun setThemeMode(mode: ThemeMode) {
         prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
         _themeMode.value = mode
@@ -461,6 +477,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_REMOTE_CLIPBOARD_WRITE_ENABLED = "remote_clipboard_write_enabled"
         private const val KEY_AGENT_ALERTS_ENABLED = "agent_alerts_enabled"
         private const val KEY_BUBBLE_WINDOW_ENABLED = "bubble_window_enabled"
+        private const val KEY_HOST_LINK_ENABLED = "host_link_enabled"
+        private const val KEY_HOST_LINK_HOST_ID = "host_link_host_id"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_LIGHT_THEME = "light_theme_name"
         private const val KEY_TERMINAL_FONT_SIZE = "terminal_font_size_sp"

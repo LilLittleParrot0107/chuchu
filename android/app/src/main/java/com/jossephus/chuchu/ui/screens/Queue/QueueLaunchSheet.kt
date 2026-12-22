@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -29,6 +30,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jossephus.chuchu.service.acp.AcpPastSession
+import com.jossephus.chuchu.service.acp.acpAgentRoutes
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.ChuTextField
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
@@ -41,9 +44,11 @@ import com.jossephus.chuchu.ui.theme.ChuTypography
 import com.jossephus.chuchu.ui.theme.rosterColor
 import java.time.Instant
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Năm con agent qsrv biết mở (POST /launch) — thứ tự như roster. */
 private val LAUNCH_AGENTS = listOf("claude", "opencode", "agy", "codex", "dsh")
+private val PRIMARY_ACP_IDS = listOf("antigravity_cli", "opencode", "claude", "codex")
 private val MODEL_AGENTS = setOf("opencode", "agy")
 
 /**
@@ -65,11 +70,27 @@ internal fun QueueLaunchSheet(
     onLoadModels: (agent: String, cwd: String) -> Unit = { _, _ -> },
     onLoadSessions: () -> Unit = {},
     onStart: (LaunchRequest) -> Unit,
+    acpRoutes: List<String> = emptyList(),
+    hostLinkConnected: Boolean = false,
+    onStartAcp: (suspend (agentId: String, cwd: String) -> String?)? = null,
+    onLoadAcpHistory: (suspend (agentId: String, cwd: String?) -> List<AcpPastSession>)? = null,
+    onResumeAcp: (suspend (agentId: String, cwd: String, sessionId: String) -> String?)? = null,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
+    val scope = rememberCoroutineScope()
     var mode by rememberSaveable { mutableStateOf("new") }
+    var useAcp by rememberSaveable { mutableStateOf(onStartAcp != null && hostLinkConnected) }
     var agent by rememberSaveable { mutableStateOf("claude") }
+    val acpOptions = remember(acpRoutes) {
+        val base = acpAgentRoutes.filter { it.id in PRIMARY_ACP_IDS }
+        if (acpRoutes.isEmpty()) base
+        else acpAgentRoutes.filter { it.id in acpRoutes }.ifEmpty { base }
+    }
+    var acpAgent by rememberSaveable { mutableStateOf(acpOptions.firstOrNull()?.id ?: "antigravity_cli") }
+    var acpHistory by remember { mutableStateOf<List<AcpPastSession>>(emptyList()) }
+    var acpHistoryLoading by remember { mutableStateOf(false) }
+    var acpBusy by remember { mutableStateOf(false) }
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
     var other by rememberSaveable { mutableStateOf("") }
     var text by rememberSaveable { mutableStateOf("") }
@@ -79,7 +100,7 @@ internal fun QueueLaunchSheet(
     var modelLabel by rememberSaveable { mutableStateOf("") }
     var pickerOpen by rememberSaveable { mutableStateOf(false) }
     val cwd = other.trim().ifBlank { picked ?: "" }
-    val modelCapable = agent in MODEL_AGENTS
+    val modelCapable = !useAcp && agent in MODEL_AGENTS
     val pickedModel = modelId.takeIf { it.isNotBlank() }?.let {
         AgentModelRef(
             providerID = modelProvider,
@@ -94,10 +115,18 @@ internal fun QueueLaunchSheet(
 
     // Nạp catalog model cho agent đã chọn (opencode/agy); gõ thư mục thì debounce
     // nhẹ để không bắn request mỗi phím.
-    LaunchedEffect(mode, agent, cwd) {
-        if (mode == "new" && agent in MODEL_AGENTS) {
+    LaunchedEffect(mode, useAcp, agent, cwd) {
+        if (mode == "new" && !useAcp && agent in MODEL_AGENTS) {
             delay(250)
             onLoadModels(agent, cwd)
+        }
+    }
+    LaunchedEffect(mode, useAcp, acpAgent, cwd, onLoadAcpHistory) {
+        if (mode == "new" && useAcp && onLoadAcpHistory != null) {
+            delay(200)
+            acpHistoryLoading = true
+            acpHistory = runCatching { onLoadAcpHistory(acpAgent, cwd.ifBlank { null }) }.getOrDefault(emptyList())
+            acpHistoryLoading = false
         }
     }
 
@@ -200,6 +229,12 @@ internal fun QueueLaunchSheet(
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 ChuText("NEW SESSION", style = type.title.copy(fontWeight = FontWeight.Bold), color = colors.accent)
                 Spacer(Modifier.weight(1f))
+                if (onStartAcp != null) {
+                    KohiCompactAction(
+                        label = if (useAcp) "ACP" else "PANE",
+                        onClick = { useAcp = !useAcp },
+                    )
+                }
                 KohiCompactAction("↺ RESUME", onClick = {
                     mode = "resume"
                     pickerOpen = false
@@ -209,25 +244,49 @@ internal fun QueueLaunchSheet(
             }
 
             SheetLabel("AGENT")
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                LAUNCH_AGENTS.forEach { kind ->
-                    val on = kind == agent
-                    val tone = AgentKind.of(kind).rosterColor()
-                    Row(
-                        modifier = Modifier
-                            .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, BoxShape)
-                            .border(1.dp, if (on) colors.accent else colors.border, BoxShape)
-                            .noRippleClickable {
-                                if (agent != kind) {
-                                    agent = kind
-                                    clearModel()
+            if (useAcp) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    acpOptions.forEach { route ->
+                        val on = route.id == acpAgent
+                        val badge = when (route.id) {
+                            "antigravity_cli" -> "agy"
+                            else -> route.id
+                        }
+                        val tone = AgentKind.of(badge).rosterColor()
+                        Row(
+                            modifier = Modifier
+                                .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, BoxShape)
+                                .border(1.dp, if (on) colors.accent else colors.border, BoxShape)
+                                .noRippleClickable { acpAgent = route.id }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ChuText("● ", style = type.labelSmall.copy(fontSize = 9.sp), color = tone)
+                            ChuText(route.label, style = type.label, color = if (on) colors.textPrimary else colors.textSecondary)
+                        }
+                    }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LAUNCH_AGENTS.forEach { kind ->
+                        val on = kind == agent
+                        val tone = AgentKind.of(kind).rosterColor()
+                        Row(
+                            modifier = Modifier
+                                .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, BoxShape)
+                                .border(1.dp, if (on) colors.accent else colors.border, BoxShape)
+                                .noRippleClickable {
+                                    if (agent != kind) {
+                                        agent = kind
+                                        clearModel()
+                                    }
                                 }
-                            }
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ChuText("● ", style = type.labelSmall.copy(fontSize = 9.sp), color = tone)
-                        ChuText(kind, style = type.label, color = if (on) colors.textPrimary else colors.textSecondary)
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ChuText("● ", style = type.labelSmall.copy(fontSize = 9.sp), color = tone)
+                            ChuText(kind, style = type.label, color = if (on) colors.textPrimary else colors.textSecondary)
+                        }
                     }
                 }
             }
@@ -307,33 +366,89 @@ internal fun QueueLaunchSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            SheetLabel("PROMPT · OPTIONAL")
-            ChuTextField(
-                value = text,
-                onValueChange = { text = it },
-                label = "",
-                placeholder = "what should it do first?",
-                singleLine = false,
-                showLabel = false,
-                autoFocus = false,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-            )
+            if (!useAcp) {
+                SheetLabel("PROMPT · OPTIONAL")
+                ChuTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = "",
+                    placeholder = "what should it do first?",
+                    singleLine = false,
+                    showLabel = false,
+                    autoFocus = false,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                )
+            } else if (onResumeAcp != null && (acpHistoryLoading || acpHistory.isNotEmpty())) {
+                SheetLabel("RESUME RECENT")
+                if (acpHistoryLoading && acpHistory.isEmpty()) {
+                    ChuText("loading history…", style = type.labelSmall, color = colors.textMuted)
+                } else {
+                    acpHistory.take(5).forEach { past ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .noRippleClickable(enabled = !acpBusy) {
+                                    val targetCwd = past.cwd.ifBlank { cwd.ifBlank { "~" } }
+                                    acpBusy = true
+                                    scope.launch {
+                                        val pane = onResumeAcp(acpAgent, targetCwd, past.sessionId)
+                                        acpBusy = false
+                                        if (pane != null) onDismiss()
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ChuText(
+                                past.title.ifBlank { past.sessionId.take(12) },
+                                style = type.label,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            val rel = shortSessionCwd(past.cwd)
+                            if (rel.isNotBlank()) {
+                                Spacer(Modifier.width(8.dp))
+                                ChuText(rel, style = type.labelSmall, color = colors.textMuted, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
 
             Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
-                KohiCompactAction(
-                    label = "▸ START $agent",
-                    enabled = cwd.isNotBlank(),
-                    onClick = {
-                        onStart(
-                            LaunchRequest(
-                                agent = agent,
-                                cwd = cwd,
-                                prompt = text.trim(),
-                                model = pickedModel?.takeIf { modelCapable },
-                            ),
-                        )
-                    },
-                )
+                if (useAcp && onStartAcp != null) {
+                    val effectiveCwd = cwd.ifBlank { "~" }
+                    val label = acpOptions.firstOrNull { it.id == acpAgent }?.label ?: acpAgent
+                    KohiCompactAction(
+                        label = if (acpBusy) "STARTING…" else "▸ START $label",
+                        enabled = !acpBusy,
+                        onClick = {
+                            acpBusy = true
+                            scope.launch {
+                                val pane = onStartAcp(acpAgent, effectiveCwd)
+                                acpBusy = false
+                                if (pane != null) onDismiss()
+                            }
+                        },
+                    )
+                } else {
+                    KohiCompactAction(
+                        label = "▸ START $agent",
+                        enabled = cwd.isNotBlank(),
+                        onClick = {
+                            onStart(
+                                LaunchRequest(
+                                    agent = agent,
+                                    cwd = cwd,
+                                    prompt = text.trim(),
+                                    model = pickedModel?.takeIf { modelCapable },
+                                ),
+                            )
+                        },
+                    )
+                }
             }
         }
     }

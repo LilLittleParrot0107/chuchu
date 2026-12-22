@@ -47,7 +47,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.jossephus.chuchu.model.HostProfile
 import com.jossephus.chuchu.service.agents.AgentNotifier
+import com.jossephus.chuchu.service.hostwire.HostLinkState
 import com.jossephus.chuchu.service.push.KohiFcm
 import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
@@ -113,6 +117,13 @@ fun SettingsScreen(
     currentTerminalFontSize: Float = 14f,
     onTerminalFontSizeChanged: (Float) -> Unit = {},
     onTerminalCustomActionsChanged: (List<TerminalCustomKeyGroup>) -> Unit,
+    hostLinkEnabled: Boolean = true,
+    onHostLinkEnabledChanged: (Boolean) -> Unit = {},
+    hostLinkHostId: Long = -1L,
+    onHostLinkHostIdChanged: (Long) -> Unit = {},
+    hostLinkState: HostLinkState = HostLinkState.Disconnected,
+    availableHosts: List<HostProfile> = emptyList(),
+    onReconnectHostLink: () -> Unit = {},
     backupViewModel: SettingsBackupViewModel? = null,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -230,6 +241,13 @@ fun SettingsScreen(
                                 onAgentAlertsEnabledChanged = onAgentAlertsEnabledChanged,
                                 bubbleWindowEnabled = bubbleWindowEnabled,
                                 onBubbleWindowEnabledChanged = onBubbleWindowEnabledChanged,
+                                hostLinkEnabled = hostLinkEnabled,
+                                onHostLinkEnabledChanged = onHostLinkEnabledChanged,
+                                hostLinkHostId = hostLinkHostId,
+                                onHostLinkHostIdChanged = onHostLinkHostIdChanged,
+                                hostLinkState = hostLinkState,
+                                availableHosts = availableHosts,
+                                onReconnectHostLink = onReconnectHostLink,
                                 onOpenBackup = { showBackupSheet = true },
                             )
                             SettingsCategory.Terminal -> TerminalSettings(
@@ -323,6 +341,13 @@ private fun GeneralSettings(
     onAgentAlertsEnabledChanged: (Boolean) -> Unit = {},
     bubbleWindowEnabled: Boolean = true,
     onBubbleWindowEnabledChanged: (Boolean) -> Unit = {},
+    hostLinkEnabled: Boolean = true,
+    onHostLinkEnabledChanged: (Boolean) -> Unit = {},
+    hostLinkHostId: Long = -1L,
+    onHostLinkHostIdChanged: (Long) -> Unit = {},
+    hostLinkState: HostLinkState = HostLinkState.Disconnected,
+    availableHosts: List<HostProfile> = emptyList(),
+    onReconnectHostLink: () -> Unit = {},
     onOpenBackup: () -> Unit = {},
 ) {
     val typography = ChuTypography.current
@@ -554,6 +579,79 @@ private fun GeneralSettings(
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
         ) {
             ChuText("send test bubble", style = typography.label, color = colors.textMuted)
+        }
+    }
+    Spacer(modifier = Modifier.height(16.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        ChuText("── ", style = typography.labelSmall, color = colors.textMuted)
+        ChuText("HOST LINK (herdr-host)", style = typography.labelSmall, color = colors.textMuted)
+        ChuText(" ", style = typography.labelSmall, color = colors.textMuted)
+        Box(modifier = Modifier.height(1.dp).background(colors.textMuted).fillMaxWidth())
+    }
+    Spacer(modifier = Modifier.height(12.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            ChuText("hostwire/1", style = typography.label)
+            val statusLabel = when (hostLinkState) {
+                is HostLinkState.Connected -> "connected · ${hostLinkState.hostLabel}"
+                is HostLinkState.Connecting -> "connecting · ${hostLinkState.hostLabel}"
+                is HostLinkState.Error -> "error · ${hostLinkState.message}"
+                HostLinkState.Disconnected -> "disconnected"
+            }
+            val statusColor = when (hostLinkState) {
+                is HostLinkState.Connected -> colors.success
+                is HostLinkState.Connecting -> colors.accent
+                is HostLinkState.Error -> colors.error
+                HostLinkState.Disconnected -> colors.textMuted
+            }
+            ChuText(statusLabel, style = typography.bodySmall, color = statusColor)
+        }
+        ChuSwitch(checked = hostLinkEnabled, onCheckedChange = onHostLinkEnabledChanged)
+    }
+    if (hostLinkEnabled) {
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val autoSelected = hostLinkHostId <= 0L
+            ChuButton(
+                onClick = { onHostLinkHostIdChanged(-1L) },
+                variant = ChuButtonVariant.Outlined,
+                borderColor = if (autoSelected) colors.accent else colors.border,
+                backgroundColor = if (autoSelected) colors.accent.copy(alpha = 0.12f) else null,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                ChuText("auto", style = typography.labelSmall, color = if (autoSelected) colors.accent else colors.textSecondary)
+            }
+            availableHosts.forEach { host ->
+                val selected = host.id == hostLinkHostId
+                ChuButton(
+                    onClick = { onHostLinkHostIdChanged(host.id) },
+                    variant = ChuButtonVariant.Outlined,
+                    borderColor = if (selected) colors.accent else colors.border,
+                    backgroundColor = if (selected) colors.accent.copy(alpha = 0.12f) else null,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    ChuText(host.name, style = typography.labelSmall, color = if (selected) colors.accent else colors.textSecondary)
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        ChuButton(
+            onClick = onReconnectHostLink,
+            variant = ChuButtonVariant.Outlined,
+            bracketed = true,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            ChuText("reconnect", style = typography.label)
         }
     }
     Spacer(modifier = Modifier.height(16.dp))

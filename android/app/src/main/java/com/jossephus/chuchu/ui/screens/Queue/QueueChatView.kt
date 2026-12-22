@@ -2,9 +2,11 @@ package com.jossephus.chuchu.ui.screens.Queue
 
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,7 +44,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import android.widget.Toast
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -127,6 +131,7 @@ internal fun QueueChatView(
     pending: List<PendingSend> = emptyList(),
     onRetryPending: (Long) -> Unit = {},
     onDismissPending: (Long) -> Unit = {},
+    onCancelAcpTurn: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
@@ -299,6 +304,19 @@ internal fun QueueChatView(
                         onSubmit = onSubmitBlocked,
                     )
                 }
+                if (chat.isAcp && chat.turnActive && onCancelAcpTurn != null) {
+                    item(key = "acp_turn_active") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ChuText("● running", style = type.labelSmall, color = colors.accent)
+                            Spacer(Modifier.width(8.dp))
+                            KohiCompactAction(label = "STOP", onClick = onCancelAcpTurn)
+                        }
+                    }
+                }
                 }
               }
 
@@ -420,6 +438,7 @@ private fun BlockedCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BlockedOptionRow(
     opt: BlockedOption,
@@ -431,10 +450,21 @@ private fun BlockedOptionRow(
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
+    val context = LocalContext.current
+    val isRisky = opt.risky && tick == null
     // Không tô ô con trỏ terminal đang đứng (opt.selected): trên máy thật viền vàng nhìn như
     // "đã chọn" dù chưa chạm (user 21/9). Chỉ ô ĐÃ GỬI mới đổi xanh; cờ selected vẫn giữ
     // trong model vì qsrv cần nó để điều hướng ←/→ ↑/↓.
-    val borderColor = if (sent) colors.success else colors.border
+    val borderColor = when {
+        sent -> colors.success
+        isRisky -> colors.warning.copy(alpha = 0.7f)
+        else -> colors.border
+    }
+    val bgColor = when {
+        sent -> colors.success.copy(alpha = 0.10f)
+        isRisky -> colors.warning.copy(alpha = 0.08f)
+        else -> colors.surfaceVariant
+    }
     val desc = opt.desc.ifBlank {
         when {
             opt.opensComposer && !enabled && opt.checkbox -> "type it on the terminal"
@@ -442,19 +472,34 @@ private fun BlockedOptionRow(
             else -> ""
         }
     }
+    val interactionModifier = if (isRisky) {
+        Modifier.combinedClickable(
+            enabled = enabled,
+            onClick = {
+                Toast.makeText(context, "Hold to confirm", Toast.LENGTH_SHORT).show()
+            },
+            onLongClick = onClick,
+        )
+    } else {
+        Modifier.noRippleClickable(enabled = enabled, onClick = onClick)
+    }
     Row(
         Modifier
             .fillMaxWidth()
-            .background(if (sent) colors.success.copy(alpha = 0.10f) else colors.surfaceVariant, BoxShape)
+            .background(bgColor, BoxShape)
             .then(if (opt.opensComposer && !sent) Modifier.dashedBorder(borderColor) else Modifier.border(1.dp, borderColor, BoxShape))
-            .noRippleClickable(enabled = enabled, onClick = onClick)
+            .then(interactionModifier)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.Top,
     ) {
         ChuText(
             "${opt.n}",
             style = type.label.copy(fontWeight = FontWeight.Bold),
-            color = if (sent) colors.success else colors.accent,
+            color = when {
+                sent -> colors.success
+                isRisky -> colors.warning
+                else -> colors.accent
+            },
             modifier = Modifier.width(18.dp),
         )
         BasicText(
@@ -472,6 +517,10 @@ private fun BlockedOptionRow(
             style = type.body.copy(color = colors.textPrimary),
             modifier = Modifier.weight(1f),
         )
+        if (isRisky && !sent) {
+            Spacer(Modifier.width(6.dp))
+            ChuText("hold", style = type.labelSmall, color = colors.warning)
+        }
     }
 }
 
