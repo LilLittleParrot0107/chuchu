@@ -32,11 +32,14 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import com.jossephus.chuchu.service.acp.AcpElicitationRequest
+import com.jossephus.chuchu.ui.components.ChuTextField
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -132,6 +135,9 @@ internal fun QueueChatView(
     onRetryPending: (Long) -> Unit = {},
     onDismissPending: (Long) -> Unit = {},
     onCancelAcpTurn: (() -> Unit)? = null,
+    activeElicitation: AcpElicitationRequest? = null,
+    onSubmitElicitation: (Map<String, Any>) -> Unit = {},
+    onElicitationAction: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
@@ -139,6 +145,10 @@ internal fun QueueChatView(
     val tone = remember(kind) { kind.chatTone() }
     val sessionColor = kind.sessionColor(chat.name)
     val blocked = chat.blocked
+    val elicitationFields = remember(activeElicitation?.rpcId) {
+        parseSimpleElicitationFields(activeElicitation)
+    }
+    val hasElicitationForm = activeElicitation != null && elicitationFields.isNotEmpty()
     val textSize = if (fontSizeSp > 0f) fontSizeSp.sp else type.body.fontSize
     // Như terminal: cỡ chữ Settings, dãn dòng tự nhiên của font, không thêm leading.
     val bodyStyle = type.body.copy(fontSize = textSize, lineHeight = TextUnit.Unspecified)
@@ -294,7 +304,16 @@ internal fun QueueChatView(
                 items(pending, key = { "pending:${it.id}" }) { p ->
                     PendingRow(p, bodyStyle, onRetry = { onRetryPending(p.id) }, onDismiss = { onDismissPending(p.id) })
                 }
-                if (blocked != null) item(key = "blocked") {
+                if (hasElicitationForm) item(key = "elicitation_form") {
+                    ElicitationFormCard(
+                        elicitation = activeElicitation!!,
+                        fields = elicitationFields,
+                        textSize = textSize,
+                        onSubmit = onSubmitElicitation,
+                        onDecline = { onElicitationAction("decline") },
+                        onCancel = { onElicitationAction("cancel") },
+                    )
+                } else if (blocked != null) item(key = "blocked") {
                     BlockedCard(
                         prompt = blocked,
                         answered = chat.answered,
@@ -321,6 +340,140 @@ internal fun QueueChatView(
               }
 
             }
+        }
+    }
+}
+
+private data class SimpleElicitationField(
+    val key: String,
+    val label: String,
+    val description: String,
+    val isBoolean: Boolean,
+    val defaultString: String = "",
+    val defaultBoolean: Boolean = false,
+)
+
+private fun parseSimpleElicitationFields(req: AcpElicitationRequest?): List<SimpleElicitationField> {
+    val props = req?.schemaJson?.optJSONObject("properties") ?: return emptyList()
+    val out = ArrayList<SimpleElicitationField>()
+    val keys = props.keys()
+    while (keys.hasNext()) {
+        val key = keys.next()
+        val spec = props.optJSONObject(key) ?: continue
+        val type = spec.optString("type", "")
+        if (type != "string" && type != "boolean") continue
+        val label = spec.optString("title", "").ifBlank { key }
+        val desc = spec.optString("description", "")
+        out.add(
+            SimpleElicitationField(
+                key = key,
+                label = label,
+                description = desc,
+                isBoolean = type == "boolean",
+                defaultString = if (type == "string" && !spec.isNull("default")) spec.optString("default", "") else "",
+                defaultBoolean = if (type == "boolean" && !spec.isNull("default")) spec.optBoolean("default", false) else false,
+            ),
+        )
+    }
+    return out
+}
+
+@Composable
+private fun ElicitationFormCard(
+    elicitation: AcpElicitationRequest,
+    fields: List<SimpleElicitationField>,
+    textSize: TextUnit,
+    onSubmit: (Map<String, Any>) -> Unit,
+    onDecline: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    val stringValues = remember(elicitation.rpcId) {
+        mutableStateMapOf<String, String>().apply {
+            fields.filter { !it.isBoolean }.forEach { put(it.key, it.defaultString) }
+        }
+    }
+    val boolValues = remember(elicitation.rpcId) {
+        mutableStateMapOf<String, Boolean>().apply {
+            fields.filter { it.isBoolean }.forEach { put(it.key, it.defaultBoolean) }
+        }
+    }
+    Column(
+        Modifier
+            .fillMaxWidth(0.96f)
+            .background(colors.error.copy(alpha = 0.07f), BoxShape)
+            .border(1.dp, colors.error.copy(alpha = 0.55f), BoxShape)
+            .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ChuText("● INPUT REQUESTED", style = type.labelSmall.copy(fontWeight = FontWeight.Bold), color = colors.error)
+        }
+        if (elicitation.message.isNotBlank()) {
+            ChuText(
+                elicitation.message,
+                style = type.body.copy(fontSize = textSize, lineHeight = TextUnit.Unspecified),
+                color = colors.textPrimary,
+            )
+        }
+        fields.forEach { field ->
+            if (field.isBoolean) {
+                val checked = boolValues[field.key] == true
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surfaceVariant, BoxShape)
+                        .border(1.dp, if (checked) colors.accent else colors.border, BoxShape)
+                        .noRippleClickable { boolValues[field.key] = !checked }
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChuText(
+                        if (checked) "[✔]" else "[ ]",
+                        style = type.label.copy(fontWeight = FontWeight.Bold),
+                        color = if (checked) colors.success else colors.textMuted,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        ChuText(field.label, style = type.label, color = colors.textPrimary)
+                        if (field.description.isNotBlank()) {
+                            ChuText(field.description, style = type.labelSmall, color = colors.textMuted)
+                        }
+                    }
+                }
+            } else {
+                ChuTextField(
+                    value = stringValues[field.key].orEmpty(),
+                    onValueChange = { stringValues[field.key] = it },
+                    label = field.label.uppercase(),
+                    placeholder = field.description.ifBlank { field.key },
+                    singleLine = true,
+                    autoFocus = false,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            KohiCompactAction(label = "CANCEL", onClick = onCancel)
+            KohiCompactAction(label = "DECLINE", onClick = onDecline)
+            KohiCompactAction(
+                label = "SUBMIT",
+                onClick = {
+                    val values = LinkedHashMap<String, Any>()
+                    fields.forEach { f ->
+                        values[f.key] = if (f.isBoolean) {
+                            boolValues[f.key] == true
+                        } else {
+                            stringValues[f.key].orEmpty()
+                        }
+                    }
+                    onSubmit(values)
+                },
+            )
         }
     }
 }

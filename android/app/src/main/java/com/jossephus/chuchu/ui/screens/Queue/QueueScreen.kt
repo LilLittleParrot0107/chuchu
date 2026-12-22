@@ -39,7 +39,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.border
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
@@ -68,9 +74,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.offset
+import com.jossephus.chuchu.service.acp.AcpElicitationRequest
 import com.jossephus.chuchu.service.acp.AcpPastSession
 import com.jossephus.chuchu.service.hostwire.HostFileEntry
 import com.jossephus.chuchu.service.hostwire.HostLinkState
+import com.jossephus.chuchu.service.hostwire.HostPortListener
+import com.jossephus.chuchu.ui.components.ChuDialog
+import com.jossephus.chuchu.ui.components.noRippleClickable
 import com.jossephus.chuchu.ui.components.KohiCommandBand
 import com.jossephus.chuchu.ui.components.KohiCompactAction
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
@@ -150,8 +160,15 @@ fun QueueScreen(
     /** Cỡ chữ terminal (sp) để tin trong chat cùng cỡ với terminal. */
     chatFontSizeSp: Float = 0f,
     onCancelAcpTurn: (() -> Unit)? = null,
+    onKillAcpSession: ((String) -> Unit)? = null,
+    activeElicitation: AcpElicitationRequest? = null,
+    onSubmitElicitation: (Map<String, Any>) -> Unit = {},
+    onElicitationAction: (String) -> Unit = {},
     acpRoutes: List<String> = emptyList(),
     hostLinkState: HostLinkState = HostLinkState.Disconnected,
+    hostPorts: List<HostPortListener> = emptyList(),
+    portsLoading: Boolean = false,
+    onRefreshPorts: () -> Unit = {},
     onStartAcpSession: (suspend (String, String) -> String?)? = null,
     onLoadAcpHistory: (suspend (String, String?) -> List<AcpPastSession>)? = null,
     onResumeAcpSession: (suspend (String, String, String) -> String?)? = null,
@@ -226,6 +243,10 @@ fun QueueScreen(
     // Tấm chọn model của pane đang chat.
     var modelSheet by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(chat.pane) { modelSheet = false }
+    var portsOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(portsOpen) { if (portsOpen) onRefreshPorts() }
+    var killKeeperId by remember { mutableStateOf<String?>(null) }
+    val clipboard = LocalClipboardManager.current
 
     // HorizontalPager: vuốt trái/phải giữa HỘI THOẠI (0) ↔ FILES (1) ↔ MACHINE (2).
     // Trang pager LÀ chế độ màn — nguồn sự thật duy nhất (21/9). Trước đây còn biến `mode`
@@ -299,6 +320,38 @@ fun QueueScreen(
                 title = cleanSessionName(ui.state.agents.firstOrNull { it.pane == chat.pane }?.name ?: chat.name),
                 onReload = onLoadChatModels,
                 onPick = { providerID, id, variant -> onSwitchModel(providerID, id, variant) },
+            )
+        }
+    }
+    if (portsOpen) {
+        KohiBottomSheet(onDismiss = { portsOpen = false }) {
+            HostPortsSheetContent(
+                ports = hostPorts,
+                loading = portsLoading,
+                onRefresh = onRefreshPorts,
+                onCopy = { port ->
+                    val url = "http://127.0.0.1:$port"
+                    clipboard.setText(AnnotatedString(url))
+                    onShowFeedback("Copied $url", QueueFeedbackTone.Success)
+                },
+            )
+        }
+    }
+    killKeeperId?.let { keeperId ->
+        ChuDialog(
+            title = "Stop this ACP session?",
+            confirmLabel = "STOP",
+            dismissLabel = "CANCEL",
+            onConfirm = {
+                killKeeperId = null
+                onKillAcpSession?.invoke(keeperId)
+            },
+            onDismiss = { killKeeperId = null },
+        ) {
+            ChuText(
+                "acp:$keeperId",
+                style = ChuTypography.current.labelSmall,
+                color = colors.textMuted,
             )
         }
     }
@@ -461,6 +514,9 @@ fun QueueScreen(
                         chatScope.launch { if (bottomIdx >= 0) chatListState.scrollToBottom(bottomIdx) }
                     })
                 }
+                if (!chatOpen && hostLinkState is HostLinkState.Connected) {
+                    KohiCompactAction(label = "PORTS", onClick = { portsOpen = true })
+                }
                 if (!chatOpen) KohiCompactAction(label = "SYNC", onClick = onRefresh)
                 if (!chatOpen) KohiCompactAction(label = "CFG", onClick = { configOpen = true })
             }
@@ -546,6 +602,9 @@ fun QueueScreen(
                         onRetryPending = onRetryPending,
                         onDismissPending = onDismissPending,
                         onCancelAcpTurn = onCancelAcpTurn,
+                        activeElicitation = activeElicitation,
+                        onSubmitElicitation = onSubmitElicitation,
+                        onElicitationAction = onElicitationAction,
                         diff = diffForHeader,
                         onOpenDiff = { diffOpen = true },
                         modelState = if (chatModelCapable) chatModels else null,
@@ -636,6 +695,7 @@ fun QueueScreen(
                             },
                             onSelect = { p -> selectedPane = p },
                             onNewSession = { launchOpen = true },
+                            onKillAcpSession = if (onKillAcpSession != null) { id -> killKeeperId = id } else null,
                         )
                         // FILES = file portal dufs (trước là tab riêng ở thanh dưới; user gộp 23/9).
                         // BackHandler của nó đứng trong trang này nên back = lên thư mục cha, ở gốc thì về HỘI THOẠI.
@@ -756,6 +816,9 @@ internal fun ChatThreadView(
     onRetryPending: (Long) -> Unit = {},
     onDismissPending: (Long) -> Unit = {},
     onCancelAcpTurn: (() -> Unit)? = null,
+    activeElicitation: AcpElicitationRequest? = null,
+    onSubmitElicitation: (Map<String, Any>) -> Unit = {},
+    onElicitationAction: (String) -> Unit = {},
     /** Diff thư mục của pane (6/11); null = không hiện pill (bubble không truyền). */
     diff: WorkspaceDiff? = null,
     onOpenDiff: () -> Unit = {},
@@ -788,6 +851,9 @@ internal fun ChatThreadView(
             onRetryPending = onRetryPending,
             onDismissPending = onDismissPending,
             onCancelAcpTurn = onCancelAcpTurn,
+            activeElicitation = activeElicitation,
+            onSubmitElicitation = onSubmitElicitation,
+            onElicitationAction = onElicitationAction,
             modifier = Modifier.fillMaxWidth().weight(1f),
         )
     }
@@ -938,6 +1004,96 @@ private fun resolveUploadItem(context: Context, uri: Uri, index: Int): InboxUplo
  * Dùng [shellQuotePath] để tên file có khoảng trắng không dính lẫn khi chèn nhiều file liền nhau;
  * tên sạch vẫn giữ nguyên không bọc nháy.
  */
+@Composable
+private fun HostPortsSheetContent(
+    ports: List<HostPortListener>,
+    loading: Boolean,
+    onRefresh: () -> Unit,
+    onCopy: (Int) -> Unit,
+) {
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ChuText("▌", style = type.labelSmall, color = colors.accent)
+            Spacer(Modifier.width(6.dp))
+            ChuText(
+                "LISTENING PORTS",
+                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = colors.textSecondary,
+                modifier = Modifier.weight(1f),
+            )
+            KohiCompactAction(label = "SYNC", onClick = onRefresh)
+        }
+        when {
+            loading && ports.isEmpty() -> ChuText(
+                "Loading ports…",
+                style = type.labelSmall,
+                color = colors.textMuted,
+                modifier = Modifier.padding(vertical = 12.dp),
+            )
+            ports.isEmpty() -> ChuText(
+                "No listening ports",
+                style = type.labelSmall,
+                color = colors.textMuted,
+                modifier = Modifier.padding(vertical = 12.dp),
+            )
+            else -> LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(ports, key = { "${it.addr}:${it.port}:${it.pid}" }) { listener ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surfaceVariant, BoxShape)
+                            .border(1.dp, colors.border.copy(alpha = CHU_HAIRLINE_ALPHA), BoxShape)
+                            .noRippleClickable { onCopy(listener.port) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            ChuText(
+                                listener.process.ifBlank { "—" },
+                                style = type.label.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            ChuText(
+                                "${listener.addr}:${listener.port}",
+                                style = type.labelSmall,
+                                color = colors.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (listener.pid > 0) {
+                            Spacer(Modifier.width(8.dp))
+                            ChuText(
+                                "pid ${listener.pid}",
+                                style = type.labelSmall,
+                                color = colors.textMuted,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 internal fun appendUploadedPaths(prompt: String, paths: List<String>): String {
     if (paths.isEmpty()) return prompt
     val joined = paths.joinToString(" ") { shellQuotePath(it) }

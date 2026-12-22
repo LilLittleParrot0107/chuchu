@@ -87,10 +87,48 @@ class HostLinkLiveTest {
                 )
             }
 
+            // HostPortsService over live link
+            val portsService = HostPortsService(link)
+            val listeners = portsService.list()
+            assertNotNull("ports.list should return non-null list", listeners)
+
+            // HostHerdrService over live link (also dump raw pane.list schema)
+            val panes =
+                if (status.optBoolean("running")) {
+                    HostHerdrService(link).use { herdr ->
+                        val rawPaneList = herdr.rpc("pane.list", org.json.JSONObject())
+                        val rawResult = rawPaneList.opt("result")
+                        val rawKeys = rawPaneList.keys().asSequence().toList()
+                        val resultDesc =
+                            when (rawResult) {
+                                is org.json.JSONObject -> {
+                                    val rKeys = rawResult.keys().asSequence().toList()
+                                    val sampleArr = rawResult.optJSONArray("panes")
+                                    val sampleKeys =
+                                        sampleArr?.optJSONObject(0)?.keys()?.asSequence()?.toList()
+                                    "JSONObject(keys=$rKeys, samplePaneKeys=$sampleKeys)"
+                                }
+                                is org.json.JSONArray -> {
+                                    val sampleKeys =
+                                        rawResult.optJSONObject(0)?.keys()?.asSequence()?.toList()
+                                    "JSONArray(len=${rawResult.length()}, samplePaneKeys=$sampleKeys)"
+                                }
+                                else -> "${rawResult?.javaClass?.simpleName}($rawResult)"
+                            }
+                        println("pane.list raw keys=$rawKeys result=$resultDesc")
+                        herdr.listPanes()
+                    }
+                } else {
+                    println("herdr not running; skipping pane.list live assertion")
+                    emptyList()
+                }
+            assertNotNull("pane.list should return non-null list", panes)
+
             println(
                 "HostLinkLiveTest OK: host=${info.hostname} v=${info.version} " +
                     "services=${link.services} keepers=${keepers.length()} " +
-                    "herdrRunning=${status.optBoolean("running")} home=$realHome entries=${entries.size}",
+                    "herdrRunning=${status.optBoolean("running")} home=$realHome " +
+                    "entries=${entries.size} listeners=${listeners.size} panes=${panes.size}",
             )
         } finally {
             link.close()

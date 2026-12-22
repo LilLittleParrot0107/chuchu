@@ -53,7 +53,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jossephus.chuchu.service.acp.keeperIdFromPane
 import com.jossephus.chuchu.ui.components.ChuButton
+import com.jossephus.chuchu.service.acp.keeperIdFromPane
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.noRippleClickable
@@ -202,6 +204,7 @@ internal fun QueueConversationList(
     onSelect: (String) -> Unit,
     /** Dải "+ NEW SESSION" đầu danh sách (23/9): mở tấm trượt chọn agent · thư mục · lệnh. */
     onNewSession: () -> Unit = {},
+    onKillAcpSession: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
@@ -249,7 +252,16 @@ internal fun QueueConversationList(
                 if (agents.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { empty() }
                 items(agents, key = QueueAgent::pane) { agent ->
                     val hasNew = agent.chatRev != null && agent.chatRev != chatSeen[agent.pane]
-                    ConversationItem(agent, hasNew, onClick = { onTap(agent) }, modifier = Modifier.fillMaxHeight())
+                    val keeperId = keeperIdFromPane(agent.pane)
+                    ConversationItem(
+                        agent = agent,
+                        hasNew = hasNew,
+                        onClick = { onTap(agent) },
+                        onKill = if (keeperId != null && onKillAcpSession != null) {
+                            { onKillAcpSession(keeperId) }
+                        } else null,
+                        modifier = Modifier.fillMaxHeight(),
+                    )
                 }
             }
         } else {
@@ -262,7 +274,15 @@ internal fun QueueConversationList(
                 if (agents.isEmpty()) item(key = "empty") { empty() }
                 items(agents, key = QueueAgent::pane) { agent ->
                     val hasNew = agent.chatRev != null && agent.chatRev != chatSeen[agent.pane]
-                    ConversationItem(agent, hasNew, onClick = { onTap(agent) })
+                    val keeperId = keeperIdFromPane(agent.pane)
+                    ConversationItem(
+                        agent = agent,
+                        hasNew = hasNew,
+                        onClick = { onTap(agent) },
+                        onKill = if (keeperId != null && onKillAcpSession != null) {
+                            { onKillAcpSession(keeperId) }
+                        } else null,
+                    )
                 }
             }
         }
@@ -275,6 +295,7 @@ private fun ConversationItem(
     agent: QueueAgent,
     hasNew: Boolean,
     onClick: () -> Unit,
+    onKill: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
@@ -338,6 +359,18 @@ private fun ConversationItem(
                             color = colors.textSecondary,
                             maxLines = 1,
                         )
+                        if (onKill != null) {
+                            Spacer(Modifier.width(6.dp))
+                            ChuText(
+                                "×",
+                                style = type.label.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .noRippleClickable(onClick = onKill)
+                                    .padding(horizontal = 4.dp),
+                            )
+                        }
                     }
                 }.map { it.measure(loose) }
                 val lines = 3 - titleLines

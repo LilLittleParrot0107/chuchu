@@ -10,6 +10,7 @@ import com.jossephus.chuchu.data.repository.HostRepository
 import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.model.HostProfile
 import com.jossephus.chuchu.model.Transport
+import com.jossephus.chuchu.service.acp.AcpElicitationRequest
 import com.jossephus.chuchu.service.acp.AcpPastSession
 import com.jossephus.chuchu.service.acp.AcpRepository
 import com.jossephus.chuchu.service.acp.AcpSessionState
@@ -20,11 +21,17 @@ import com.jossephus.chuchu.service.acp.keeperIdFromPane
 import com.jossephus.chuchu.service.acp.toChatUiState
 import com.jossephus.chuchu.service.acp.toModelsUiState
 import com.jossephus.chuchu.service.acp.toQueueAgent
+import com.jossephus.chuchu.service.hostwire.HerdrPane
 import com.jossephus.chuchu.service.hostwire.HostFileEntry
 import com.jossephus.chuchu.service.hostwire.HostFilesService
+import com.jossephus.chuchu.service.hostwire.HostHerdrService
+import com.jossephus.chuchu.service.hostwire.HostLink
 import com.jossephus.chuchu.service.hostwire.HostLinkManager
 import com.jossephus.chuchu.service.hostwire.HostLinkState
+import com.jossephus.chuchu.service.hostwire.HostPortListener
+import com.jossephus.chuchu.service.hostwire.HostPortsService
 import com.jossephus.chuchu.service.hostwire.HostTransferService
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -132,6 +139,16 @@ class QueueViewModel(
     val hostLinkHostId: StateFlow<Long> = settings.hostLinkHostId
 
     private val _qsrvAgents = MutableStateFlow<List<QueueAgent>>(emptyList())
+    private val _herdrAgents = MutableStateFlow<List<QueueAgent>>(emptyList())
+    private val _hostPorts = MutableStateFlow<List<HostPortListener>>(emptyList())
+    val hostPorts: StateFlow<List<HostPortListener>> = _hostPorts.asStateFlow()
+    private val _portsLoading = MutableStateFlow(false)
+    val portsLoading: StateFlow<Boolean> = _portsLoading.asStateFlow()
+    private val _activeElicitation = MutableStateFlow<AcpElicitationRequest?>(null)
+    val activeElicitation: StateFlow<AcpElicitationRequest?> = _activeElicitation.asStateFlow()
+    private var herdrLink: HostLink? = null
+    private var herdrService: HostHerdrService? = null
+    private var herdrRefreshJob: Job? = null
     private var acpChatJob: Job? = null
     private var acpRefreshJob: Job? = null
 
@@ -271,6 +288,11 @@ class QueueViewModel(
                     wasEnabled = enabled
                     if (!enabled) {
                         acpChatJob?.cancel(); acpChatJob = null
+                        herdrRefreshJob?.cancel(); herdrRefreshJob = null
+                        closeHerdrService()
+                        _herdrAgents.value = emptyList()
+                        _hostPorts.value = emptyList()
+                        _activeElicitation.value = null
                         acpRepo?.detachAll()
                         hostLinkManager?.disconnect()
                         rebuildMergedAgents()
@@ -307,6 +329,133 @@ class QueueViewModel(
         }
     }
 
+    @Synchronized
+    private fun herdrServiceFor(link: HostLink?): HostHerdrService? {
+        if (link == null || link.isClosed) {
+            closeHerdrService()
+            return null
+        }
+        if (herdrLink !== link || herdrService == null) {
+            herdrService?.let { runCatching { it.close() } }
+            herdrLink = link
+            herdrService = HostHerdrService(link)
+        }
+        return herdrService
+    }
+
+    @Synchronized
+    private fun closeHerdrService() {
+        herdrService?.let { runCatching { it.close() } }
+        herdrService = null
+        herdrLink = null
+    }
+
+    private fun mapHerdrPane(pane: HerdrPane): QueueAgent {
+        val status = pane.status.trim().lowercase()
+        val label: String
+        val tone: QueueTone
+        val glyph: String
+        val word: String
+        when {
+            status.contains("block") || status.contains("approv") || status.contains("wait") -> {
+                label = "Needs approval"
+                tone = QueueTone.Warn
+                glyph = "!"
+                word = "approve"
+            }
+            status.contains("work") || status.contains("busy") -> {
+                label = "Working"
+                tone = QueueTone.Accent
+                glyph = "●"
+                word = "working"
+            }
+            status.contains("done") -> {
+                label = "Done"
+                tone = QueueTone.Ok
+                glyph = "✓"
+                word = "done"
+            }
+            else -> {
+                label = "Idle"
+                tone = QueueTone.Dim
+                glyph = "○"
+                word = ""
+            }
+        }
+        return QueueAgent(
+            pane = pane.paneId,
+            name = pane.title.ifBlank { pane.paneId },
+            glyph = glyph,
+            tone = tone,
+            label = label,
+            word = word,
+            chatRev = "herdr:${pane.paneId}",
+            agent = pane.agent.takeIf { it.isNotBlank() },
+            cwd = pane.cwd,
+        )
+    }
+
+    private fun refreshHerdrPanesAsync() {
+        if (!settings.hostLinkEnabled.value) return
+        val link = hostLinkManager?.currentLink() ?: return
+        if (herdrRefreshJob?.isActive == true) return
+        herdrRefreshJob = viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val svc = herdrServiceFor(link) ?: return@runCatching
+                val panes = svc.listPanes()
+                _herdrAgents.value = panes.filter { it.paneId.isNotBlank() }.map(::mapHerdrPane)
+                rebuildMergedAgents()
+            }
+        }
+    }
+
+    fun refreshHostPorts() {
+        if (!settings.hostLinkEnabled.value) {
+            _hostPorts.value = emptyList()
+            return
+        }
+        val link = hostLinkManager?.currentLink() ?: run {
+            _hostPorts.value = emptyList()
+            return
+        }
+        if (_portsLoading.value) return
+        _portsLoading.value = true
+        viewModelScope.launch {
+            try {
+                val list = withContext(Dispatchers.IO) { HostPortsService(link).list() }
+                _hostPorts.value = list.sortedBy { it.port }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                postFeedback(t.message.orEmpty(), "Ports fetch failed", QueueFeedbackTone.Error)
+            } finally {
+                _portsLoading.value = false
+            }
+        }
+    }
+
+    fun submitElicitation(values: Map<String, Any>) {
+        val keeperId = keeperIdFromPane(_chat.value.pane) ?: return
+        val client = acpRepo?.clientFor(keeperId) ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { client.respondElicitation("accept", JSONObject(values)) }
+                .onFailure { t ->
+                    postFeedback(t.message.orEmpty(), "Submit failed", QueueFeedbackTone.Error)
+                }
+        }
+    }
+
+    fun respondElicitationAction(action: String) {
+        val keeperId = keeperIdFromPane(_chat.value.pane) ?: return
+        val client = acpRepo?.clientFor(keeperId) ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { client.respondElicitation(action) }
+                .onFailure { t ->
+                    postFeedback(t.message.orEmpty(), "Elicitation failed", QueueFeedbackTone.Error)
+                }
+        }
+    }
+
     private fun rebuildMergedAgents(
         keepers: List<KeeperSummary> = acpRepo?.keepers?.value.orEmpty(),
         sessions: Map<String, AcpSessionState> = acpRepo?.activeSessions?.value.orEmpty(),
@@ -316,7 +465,8 @@ class QueueViewModel(
         } else {
             emptyList()
         }
-        val merged = (_qsrvAgents.value + acpAgents)
+        val baseAgents = _qsrvAgents.value.ifEmpty { _herdrAgents.value }
+        val merged = (baseAgents + acpAgents)
             .distinctBy(QueueAgent::pane)
             .byPriority()
         _ui.update { cur ->
@@ -333,6 +483,12 @@ class QueueViewModel(
     fun setHostLinkHost(hostId: Long) {
         acpChatJob?.cancel()
         acpChatJob = null
+        herdrRefreshJob?.cancel()
+        herdrRefreshJob = null
+        closeHerdrService()
+        _herdrAgents.value = emptyList()
+        _hostPorts.value = emptyList()
+        _activeElicitation.value = null
         if (keeperIdFromPane(_chat.value.pane) != null) {
             closeChat()
         }
@@ -994,6 +1150,7 @@ class QueueViewModel(
                         if (_chat.value.pane != pane) return@collect
                         val k = repo.keepers.value.firstOrNull { it.id == keeperId } ?: fallbackKeeper
                         val uiState = toChatUiState(k, state)
+                        _activeElicitation.value = state.pendingElicitation
                         _chat.value = uiState
                         _chatModels.value = toModelsUiState(k, state)
                         if (uiState.rev.isNotBlank()) {
@@ -1018,6 +1175,7 @@ class QueueViewModel(
         }
 
         acpChatJob?.cancel(); acpChatJob = null
+        _activeElicitation.value = null
         if (_chat.value.pane != pane) {
             // Đổi phiên ngay trong chat (dải agent 28/9): job poll cũ còn sống sẽ chặn
             // job mới ở guard isActive trong sync*Polling, còn chính nó thì tự thoát vì
@@ -1062,6 +1220,7 @@ class QueueViewModel(
         chatJob?.cancel(); chatJob = null
         blockedJob?.cancel(); blockedJob = null
         chatRefreshSeq.incrementAndGet()
+        _activeElicitation.value = null
         _chatModels.value = null
         chatModelsSeq.incrementAndGet()
         _chat.value = ChatUiState()
@@ -1244,8 +1403,37 @@ class QueueViewModel(
     }
 
     /** true nếu hỏng. Trang mới về thì GHÉP với tin cũ hơn đã tải (offset là vị trí byte, ổn định). */
+    private suspend fun readHerdrPanePreview(pane: String): Boolean {
+        if (!settings.hostLinkEnabled.value) return false
+        val link = hostLinkManager?.currentLink() ?: return false
+        val text = withContext(Dispatchers.IO) {
+            runCatching { herdrServiceFor(link)?.readPane(pane) }.getOrNull()
+        } ?: return false
+        if (_chat.value.pane != pane) return false
+        val msg = ChatMessage(
+            role = "assistant",
+            uuid = "herdr:$pane",
+            ts = "",
+            text = text.ifBlank { "(empty pane)" },
+            offset = 0L,
+        )
+        _chat.update { cur ->
+            cur.copy(
+                messages = listOf(msg),
+                rev = "herdr:${text.hashCode()}",
+                loading = false,
+                error = null,
+            )
+        }
+        return true
+    }
+
     private suspend fun chatRefreshOnce(pane: String, waitSec: Int): Boolean {
-        val c = client() ?: run { _chat.update { it.copy(loading = false, error = "qsrv is not configured yet") }; return true }
+        val c = client() ?: run {
+            if (readHerdrPanePreview(pane)) return false
+            _chat.update { it.copy(loading = false, error = "qsrv is not configured yet") }
+            return true
+        }
         val cur0 = _chat.value
         val since = cur0.rev.takeIf { it.isNotBlank() }
         // OpenCode: hội thoại dài/chạy nền thì xin "mọi tin sau mốc" thay vì trang mới
@@ -1335,6 +1523,7 @@ class QueueViewModel(
             }
             QueueClient.ChatFetch.Unchanged -> { _chat.update { it.copy(loading = false, error = null) }; false }
             is QueueClient.ChatFetch.Failed -> {
+                if (readHerdrPanePreview(pane)) return false
                 _chat.update { it.copy(loading = false, error = r.message) }
                 if (r.needsAuth) _ui.update { it.copy(needsSetup = true) }
                 true
@@ -1523,6 +1712,7 @@ class QueueViewModel(
         viewModelScope.launch {
             try {
                 val c = client() ?: run {
+                    if (sendHerdrFallback(pane, text.trim(), pend.id, agent, fromChat)) return@launch
                     postFeedback("", "No qsrv URL in Settings", QueueFeedbackTone.Error)
                     return@launch
                 }
@@ -1545,6 +1735,7 @@ class QueueViewModel(
                         postFeedback("", "Send again", QueueFeedbackTone.Warning)
                     }
                     is QueueClient.Act.Failed -> {
+                        if (sendHerdrFallback(pane, text.trim(), pend.id, agent, fromChat)) return@launch
                         setPendingState(pane, pend.id, PendingState.Failed)
                         if (r.needsAuth) _ui.update { it.copy(needsSetup = true) }
                         postFeedback(r.message, "Send failed", QueueFeedbackTone.Error)
@@ -1559,6 +1750,32 @@ class QueueViewModel(
                 if (fromChat && _chat.value.pane == pane) _chat.update { it.copy(sending = false) }
             }
         }
+    }
+
+    private suspend fun sendHerdrFallback(
+        pane: String,
+        text: String,
+        pendingId: Long,
+        agent: QueueAgent?,
+        fromChat: Boolean,
+    ): Boolean {
+        if (!settings.hostLinkEnabled.value) return false
+        val link = hostLinkManager?.currentLink() ?: return false
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                val svc = herdrServiceFor(link) ?: return@runCatching false
+                svc.sendKeys(pane, text)
+                true
+            }.getOrDefault(false)
+        }
+        if (!ok) return false
+        dismissPending(pane, pendingId)
+        val name = agent?.name?.takeIf { it.isNotBlank() } ?: pane
+        if (!fromChat) postFeedback("", "Sent to $name", QueueFeedbackTone.Success)
+        if (_chat.value.pane == pane) {
+            viewModelScope.launch { readHerdrPanePreview(pane) }
+        }
+        return true
     }
 
     private fun sendAcpChat(
@@ -1708,6 +1925,7 @@ class QueueViewModel(
 
     private fun applyStateLocked(state: QueueState) {
         _qsrvAgents.value = state.agents
+        _herdrAgents.value = emptyList()
         val acpAgents = if (settings.hostLinkEnabled.value) {
             val repo = acpRepo
             if (repo != null) {
@@ -1807,6 +2025,7 @@ class QueueViewModel(
         refreshAcpKeepersAsync()
         val gen = configGen.get()
         val c = client() ?: run {
+            refreshHerdrPanesAsync()
             refreshMutex.withLock {
                 if (configGen.get() == gen) {
                     val keepWithoutQsrv = hasHostLinkOrSshHost() || acpRepo?.keepers?.value?.isNotEmpty() == true
@@ -1848,11 +2067,15 @@ class QueueViewModel(
                     false
                 }
                 is QueueClient.Fetch.Failed -> {
+                    _qsrvAgents.value = emptyList()
+                    refreshHerdrPanesAsync()
+                    val hasHostLinkFallback = hasHostLinkOrSshHost() && hostLinkManager?.currentLink() != null
                     val keepWithoutQsrv = hasHostLinkOrSshHost() || acpRepo?.keepers?.value?.isNotEmpty() == true
                     _ui.update {
                         it.copy(
                             loading = false,
-                            error = r.message,
+                            error = if (hasHostLinkFallback) null else r.message,
+                            everLoaded = it.everLoaded || hasHostLinkFallback,
                             needsSetup = if (keepWithoutQsrv) false else r.needsAuth,
                         )
                     }
@@ -1941,6 +2164,8 @@ class QueueViewModel(
         blockedJob?.cancel(); blockedJob = null
         acpChatJob?.cancel(); acpChatJob = null
         acpRefreshJob?.cancel(); acpRefreshJob = null
+        herdrRefreshJob?.cancel(); herdrRefreshJob = null
+        closeHerdrService()
         // Không có callback mạng nào trong VM (cand-2 nghe ở tầng UI) nên không cần unregister.
         super.onCleared()
     }
