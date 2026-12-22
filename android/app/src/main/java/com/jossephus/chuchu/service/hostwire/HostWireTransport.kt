@@ -191,7 +191,7 @@ class SshExecHostTransport(
 
     companion object {
         const val SERVE_COMMAND: String =
-            "sh -c 'export HERDR_KEEPER_STALL_MS=3600000; " +
+            "sh -c 'export HERDR_KEEPER_STALL_MS=3600000 HERDR_KEEPER_IDLE_MS=86400000; " +
                 "b=\"\$HOME/.herdr-mobile/bin/herdr-host\"; " +
                 "[ -x \"\$b\" ] || b=\"\$HOME/.local/bin/herdr-host\"; " +
                 "[ -x \"\$b\" ] || { echo \"herdr-host not installed\" >&2; exit 65; }; " +

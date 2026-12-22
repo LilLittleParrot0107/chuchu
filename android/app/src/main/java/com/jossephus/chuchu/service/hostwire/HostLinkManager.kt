@@ -8,15 +8,20 @@ import com.jossephus.chuchu.model.HostProfile
 import com.jossephus.chuchu.model.Transport
 import com.jossephus.chuchu.service.tailnet.TailnetManager
 import com.jossephus.chuchu.service.tailnet.TailnetPhase
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -40,6 +45,7 @@ class HostLinkManager private constructor(
 
     @Volatile private var activeLink: HostLink? = null
     @Volatile private var preferredHostId: Long = -1L
+    @Volatile private var keepaliveJob: Job? = null
 
     init {
         scope.launch {
@@ -81,13 +87,27 @@ class HostLinkManager private constructor(
             try {
                 val sshKey = profile.keyId?.let { sshKeyRepository.getById(it) }
                 val transport = SshExecHostTransport.open(context, profile, sshKey)
-                val link = HostLink(transport)
+                lateinit var link: HostLink
+                link = HostLink(
+                    transport = transport,
+                    onClosed = {
+                        if (activeLink === link) {
+                            activeLink = null
+                            keepaliveJob?.cancel()
+                            keepaliveJob = null
+                            if (_state.value is HostLinkState.Connected) {
+                                _state.value = HostLinkState.Disconnected
+                            }
+                        }
+                    },
+                )
                 link.connect()
                 val info =
                     link.hostInfo
                         ?: throw HostWireException("protocol", "Host HELLO missing host info")
                 activeLink = link
                 _state.value = HostLinkState.Connected(profile.name, info)
+                startKeepalive(link)
                 link
             } catch (t: Throwable) {
                 activeLink = null
@@ -97,7 +117,39 @@ class HostLinkManager private constructor(
         }
     }
 
+    suspend fun <T> withLink(block: suspend (HostLink) -> T): T {
+        val link = ensureConnected()
+        return try {
+            block(link)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            val transient = link.isClosed ||
+                (t is HostWireException && (t.retryable || t.code == "eof" || t.code == "closed")) ||
+                t is IOException
+            if (!transient) throw t
+            if (activeLink === link) {
+                disconnect()
+            }
+            val fresh = ensureConnected()
+            block(fresh)
+        }
+    }
+
+    private fun startKeepalive(link: HostLink) {
+        keepaliveJob?.cancel()
+        keepaliveJob = scope.launch {
+            while (isActive && !link.isClosed && activeLink === link) {
+                delay(KEEPALIVE_INTERVAL_MS)
+                if (link.isClosed || activeLink !== link) break
+                runCatching { link.callArray("keeper", "list") }
+            }
+        }
+    }
+
     fun disconnect() {
+        keepaliveJob?.cancel()
+        keepaliveJob = null
         val old = activeLink
         activeLink = null
         old?.close()
@@ -124,6 +176,8 @@ class HostLinkManager private constructor(
     }
 
     companion object {
+        private const val KEEPALIVE_INTERVAL_MS = 30_000L
+
         @Volatile private var instance: HostLinkManager? = null
 
         fun getInstance(context: Context): HostLinkManager =

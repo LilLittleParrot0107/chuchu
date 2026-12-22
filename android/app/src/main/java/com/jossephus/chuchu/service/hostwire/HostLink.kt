@@ -248,6 +248,7 @@ class HostLink(
     private val transport: HostWireTransport,
     private val clientName: String = "kohi",
     private val clientVersion: String = "1.62",
+    private val onClosed: ((Throwable) -> Unit)? = null,
     private val herdrSession: String = "default",
     private val herdrSocket: String? = null,
 ) : Closeable {
@@ -604,6 +605,8 @@ class HostLink(
         stream.channel.close(ex)
     }
 
+    private val closeNotified = AtomicBoolean(false)
+
     private fun closeInternal(cause: Throwable) {
         closed.set(true)
         if (!helloDeferred.isCompleted) {
@@ -620,6 +623,9 @@ class HostLink(
         ioScope.cancel()
         if (ioJob == null) {
             dispatcher.close()
+        }
+        if (closeNotified.compareAndSet(false, true)) {
+            runCatching { onClosed?.invoke(cause) }
         }
     }
 

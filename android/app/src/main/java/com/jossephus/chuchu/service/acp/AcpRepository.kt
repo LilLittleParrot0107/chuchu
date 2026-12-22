@@ -35,27 +35,24 @@ class AcpRepository private constructor(
     val activeSessions: StateFlow<Map<String, AcpSessionState>> = _activeSessions.asStateFlow()
 
     suspend fun refreshKeepers(): List<KeeperSummary> {
-        val link = linkManager.ensureConnected()
-        val arr = link.callArray("keeper", "list")
+        val arr = linkManager.withLink { it.callArray("keeper", "list") }
         val list = parseKeepers(arr)
         _keepers.value = list
         return list
     }
 
     suspend fun probeRoutes(): List<String> {
-        val link = linkManager.ensureConnected()
-        val resp = link.call("keeper", "probe")
+        val resp = linkManager.withLink { it.call("keeper", "probe") }
         val routes = parseProbedRoutes(resp)
         _availableRoutes.value = routes
         return routes
     }
 
     suspend fun startSession(agentId: String, cwd: String): KeeperSummary {
-        val link = linkManager.ensureConnected()
         val args = JSONObject()
             .put("agent", agentId)
             .put("cwd", cwd)
-        val resp = link.call("keeper", "start", args)
+        val resp = linkManager.withLink { it.call("keeper", "start", args) }
         val keeper = parseKeeper(resp)
         _keepers.update { cur ->
             val rest = cur.filterNot { it.id == keeper.id }
@@ -65,17 +62,15 @@ class AcpRepository private constructor(
     }
 
     suspend fun listHistory(agentId: String, cwd: String? = null): List<AcpPastSession> {
-        val link = linkManager.ensureConnected()
         val args = JSONObject().put("agent", agentId)
         if (!cwd.isNullOrBlank()) args.put("cwd", cwd)
-        val resp = link.call("keeper", "history", args)
+        val resp = linkManager.withLink { it.call("keeper", "history", args) }
         return parsePastSessions(resp)
     }
 
     suspend fun killKeeper(keeperId: String) {
         detachKeeper(keeperId)
-        val link = linkManager.ensureConnected()
-        link.call("keeper", "kill", JSONObject().put("id", keeperId))
+        linkManager.withLink { it.call("keeper", "kill", JSONObject().put("id", keeperId)) }
         _keepers.update { list -> list.filterNot { it.id == keeperId } }
     }
 
@@ -100,8 +95,9 @@ class AcpRepository private constructor(
                 ?: refreshKeepers().firstOrNull { it.id == keeperId }
                 ?: KeeperSummary(id = keeperId, agent = "", cwd = "", state = "unknown")
 
-            val link = linkManager.ensureConnected()
-            val client = AcpClient.attach(link, keeper, sessionIdOverride = sessionIdOverride)
+            val client = linkManager.withLink { link ->
+                AcpClient.attach(link, keeper, sessionIdOverride = sessionIdOverride)
+            }
             synchronized(clients) {
                 clients[keeperId] = client
                 _activeSessions.update { it + (keeperId to client.state.value) }

@@ -1144,31 +1144,44 @@ class QueueViewModel(
             }
 
             acpChatJob = viewModelScope.launch {
-                try {
-                    val client = withContext(Dispatchers.IO) { repo.attachKeeper(keeperId) }
-                    client.state.collect { state ->
-                        if (_chat.value.pane != pane) return@collect
-                        val k = repo.keepers.value.firstOrNull { it.id == keeperId } ?: fallbackKeeper
-                        val uiState = toChatUiState(k, state)
-                        _activeElicitation.value = state.pendingElicitation
-                        _chat.value = uiState
-                        _chatModels.value = toModelsUiState(k, state)
-                        if (uiState.rev.isNotBlank()) {
-                            markChatSeen(pane, uiState.rev)
+                var attempt = 0
+                while (_chat.value.pane == pane) {
+                    try {
+                        val client = withContext(Dispatchers.IO) { repo.attachKeeper(keeperId) }
+                        attempt = 0
+                        client.state.collect { state ->
+                            if (_chat.value.pane != pane) return@collect
+                            val k = repo.keepers.value.firstOrNull { it.id == keeperId } ?: fallbackKeeper
+                            val uiState = toChatUiState(k, state)
+                            _activeElicitation.value = state.pendingElicitation
+                            _chat.value = uiState
+                            _chatModels.value = toModelsUiState(k, state)
+                            if (uiState.rev.isNotBlank()) {
+                                markChatSeen(pane, uiState.rev)
+                            }
+                        }
+                        if (_chat.value.pane != pane) break
+                        // Stream ended unexpectedly; detach stale client and retry if still viewing.
+                        repo.detachKeeper(keeperId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        attempt++
+                        if (attempt >= 5 || _chat.value.pane != pane) {
+                            if (_chat.value.pane == pane) {
+                                _chat.update {
+                                    it.copy(
+                                        loading = false,
+                                        error = t.message ?: "ACP attach failed",
+                                        isAcp = true,
+                                    )
+                                }
+                            }
+                            break
                         }
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    if (_chat.value.pane == pane) {
-                        _chat.update {
-                            it.copy(
-                                loading = false,
-                                error = t.message ?: "ACP attach failed",
-                                isAcp = true,
-                            )
-                        }
-                    }
+                    val backoffMs = (1000L shl (attempt.coerceAtMost(4) - 1).coerceAtLeast(0)).coerceAtMost(8000L)
+                    delay(backoffMs)
                 }
             }
             return
