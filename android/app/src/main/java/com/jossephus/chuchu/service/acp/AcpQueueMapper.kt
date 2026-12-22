@@ -192,27 +192,45 @@ fun toChatUiState(keeper: KeeperSummary, state: AcpSessionState): ChatUiState {
     }
 
     val context = state.usage?.takeIf { it.size > 0L }?.let { ChatContext(it.used, it.size) }
-    val blocked = state.pendingPermission?.let { req ->
-        if (req.options.isEmpty()) {
-            null
-        } else {
+    val blocked = when {
+        state.pendingPermission != null -> {
+            val req = state.pendingPermission
+            if (req.options.isEmpty()) {
+                null
+            } else {
+                BlockedPrompt(
+                    kind = "permission",
+                    title = req.title.ifBlank { "Permission required" },
+                    question = req.commandPreview,
+                    detail = req.detail,
+                    options = req.options.mapIndexed { idx, opt ->
+                        BlockedOption(
+                            n = idx + 1,
+                            label = opt.name,
+                            desc = opt.kind,
+                            risky = opt.risky,
+                            optionId = opt.optionId,
+                        )
+                    },
+                    hint = "Hold risky options to confirm",
+                )
+            }
+        }
+        state.pendingElicitation != null -> {
+            val elicitation = state.pendingElicitation
             BlockedPrompt(
-                kind = "permission",
-                title = req.title.ifBlank { "Permission required" },
-                question = req.commandPreview,
-                detail = req.detail,
-                options = req.options.mapIndexed { idx, opt ->
-                    BlockedOption(
-                        n = idx + 1,
-                        label = opt.name,
-                        desc = opt.kind,
-                        risky = opt.risky,
-                        optionId = opt.optionId,
-                    )
-                },
-                hint = "Hold risky options to confirm",
+                kind = "elicitation",
+                title = "Input requested",
+                question = "",
+                detail = listOf(elicitation.message),
+                options = listOf(
+                    BlockedOption(1, "Decline", "decline", optionId = "elicit:decline"),
+                    BlockedOption(2, "Cancel", "cancel", optionId = "elicit:cancel"),
+                ),
+                hint = "",
             )
         }
+        else -> null
     }
 
     val cwd = state.cwd.ifBlank { keeper.cwd }

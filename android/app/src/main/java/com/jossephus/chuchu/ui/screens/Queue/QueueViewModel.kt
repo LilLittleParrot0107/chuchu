@@ -265,12 +265,17 @@ class QueueViewModel(
                 }
             }
             viewModelScope.launch {
+                var wasEnabled: Boolean? = null
                 settings.hostLinkEnabled.collect { enabled ->
+                    val prev = wasEnabled
+                    wasEnabled = enabled
                     if (!enabled) {
                         acpChatJob?.cancel(); acpChatJob = null
                         acpRepo?.detachAll()
                         hostLinkManager?.disconnect()
                         rebuildMergedAgents()
+                    } else if (prev == false) {
+                        reconnectHostLink()
                     }
                 }
             }
@@ -326,6 +331,12 @@ class QueueViewModel(
     }
 
     fun setHostLinkHost(hostId: Long) {
+        acpChatJob?.cancel()
+        acpChatJob = null
+        if (keeperIdFromPane(_chat.value.pane) != null) {
+            closeChat()
+        }
+        acpRepo?.resetForHostSwitch()
         settings.setHostLinkHostId(hostId)
         val mgr = hostLinkManager ?: return
         mgr.setPreferredHostId(hostId)
@@ -1141,8 +1152,13 @@ class QueueViewModel(
             viewModelScope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        if (opt.optionId.isBlank()) client.cancelPermission()
-                        else client.respondPermission(opt.optionId)
+                        when {
+                            opt.optionId.startsWith("elicit:") -> {
+                                client.respondElicitation(if (opt.optionId == "elicit:decline") "decline" else "cancel")
+                            }
+                            opt.optionId.isBlank() -> client.cancelPermission()
+                            else -> client.respondPermission(opt.optionId)
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e

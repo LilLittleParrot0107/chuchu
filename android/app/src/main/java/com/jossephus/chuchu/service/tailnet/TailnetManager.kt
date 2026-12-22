@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class TailnetPhase { Stopped, Starting, NeedsLogin, Running, Failed }
 
@@ -66,8 +67,12 @@ class TailnetManager private constructor(context: Context) {
         if (current.phase == TailnetPhase.Running) return true
         if (!current.signedIn) return false
         start()
-        val settled = runBlocking { state.first { it.phase != TailnetPhase.Starting } }
-        return settled.phase == TailnetPhase.Running
+        val settled = runBlocking {
+            withTimeoutOrNull(START_TIMEOUT_MS) {
+                state.first { it.phase != TailnetPhase.Starting }
+            }
+        }
+        return settled?.phase == TailnetPhase.Running
     }
 
     private fun followChanges() {
@@ -92,6 +97,7 @@ class TailnetManager private constructor(context: Context) {
 
     companion object {
         private const val WAKE_INTERVAL_MS = 60_000L
+        private const val START_TIMEOUT_MS = 35_000L
 
         @Volatile private var instance: TailnetManager? = null
 

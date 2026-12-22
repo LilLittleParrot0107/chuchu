@@ -81,6 +81,7 @@ private class OkHttpUrlConnection(
     private var bodyOut: ByteArrayOutputStream? = null
     @Volatile private var call: Call? = null
     @Volatile private var response: Response? = null
+    @Volatile private var disconnected = false
     private var executed = false
 
     override fun setRequestProperty(key: String, value: String?) {
@@ -106,6 +107,7 @@ private class OkHttpUrlConnection(
     @Synchronized
     private fun execute(): Response {
         response?.let { return it }
+        if (disconnected) throw IOException("Disconnected")
         if (executed) throw IOException("Request already executed or disconnected")
         executed = true
 
@@ -138,7 +140,16 @@ private class OkHttpUrlConnection(
 
         val newCall = client.newCall(req)
         call = newCall
-        return newCall.execute().also { response = it }
+        if (disconnected) {
+            newCall.cancel()
+            throw IOException("Disconnected")
+        }
+        val r = newCall.execute()
+        if (r.code == 304 || r.code == 204) {
+            r.body?.close()
+        }
+        response = r
+        return r
     }
 
     override fun connect() {
@@ -195,6 +206,7 @@ private class OkHttpUrlConnection(
     }
 
     override fun disconnect() {
+        disconnected = true
         call?.cancel()
         response?.close()
     }

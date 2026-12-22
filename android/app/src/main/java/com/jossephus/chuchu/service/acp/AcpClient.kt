@@ -42,6 +42,9 @@ class AcpClient(
     private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private val closed = AtomicBoolean(false)
 
+    @Volatile
+    private var cancelling = false
+
     private val _state = MutableStateFlow(initialState)
     val state: StateFlow<AcpSessionState> = _state.asStateFlow()
 
@@ -137,6 +140,27 @@ class AcpClient(
             "session/update" -> {
                 val update = params.optJSONObject("update") ?: params
                 _state.update { it.applyUpdate(update) }
+            }
+            "$/cancel_request", "_herdr/resolved" -> {
+                val id = if (params.has("id") && !params.isNull("id")) params.opt("id") else null
+                if (id != null) {
+                    _state.update { it.withRequestResolved(id) }
+                }
+            }
+            "_herdr/state" -> {
+                _state.update { it.applyStateUpdate(params) }
+            }
+            "_herdr/agent_exited" -> {
+                val reason = params.optCleanString("reason")
+                    .ifBlank { params.optCleanString("message") }
+                    .ifBlank {
+                        if (params.has("code") && !params.isNull("code")) {
+                            "Agent exited (code ${params.opt("code")})"
+                        } else {
+                            "Agent exited"
+                        }
+                    }
+                _state.update { it.withAgentExited(reason) }
             }
             "_herdr/replay" -> {
                 when {
@@ -305,6 +329,7 @@ class AcpClient(
     }
 
     suspend fun prompt(text: String): String {
+        cancelling = false
         val sid = _state.value.sessionId
         val before = _state.value
         _state.update { it.withUserEcho(text).withTurnStarted() }
@@ -324,6 +349,10 @@ class AcpClient(
             _state.update { it.withTurnEnded(stopReason) }
             stopReason
         } catch (e: AcpRpcException) {
+            if (cancelling) {
+                _state.update { it.withTurnEnded("cancelled") }
+                return "cancelled"
+            }
             if (e.code == BUSY_ERROR_CODE) {
                 _state.value = before
             } else {
@@ -333,10 +362,13 @@ class AcpClient(
         } catch (t: Throwable) {
             _state.update { it.withTurnEnded("error", error = t.message ?: "Prompt failed") }
             throw t
+        } finally {
+            cancelling = false
         }
     }
 
     suspend fun cancel() {
+        cancelling = true
         val sid = _state.value.sessionId
         val pendingPerm = _state.value.pendingPermission
         val pendingElic = _state.value.pendingElicitation
@@ -358,21 +390,25 @@ class AcpClient(
         }
     }
 
-    suspend fun setConfigOption(configId: String, value: String) {
+    suspend fun setConfigOption(configId: String, value: Any) {
         val sid = _state.value.sessionId
         val params = JSONObject()
             .put("sessionId", sid)
             .put("configId", configId)
             .put("value", value)
+        if (value is Boolean) {
+            params.put("type", "boolean")
+        }
         val result = sendRequest("session/set_config_option", params)
         if (result.has("configOptions")) {
             val parsed = parseConfigOptions(result.optJSONArray("configOptions"))
             _state.update { it.copy(configOptions = parsed) }
         } else {
+            val valueStr = value.toString()
             _state.update { cur ->
                 cur.copy(
                     configOptions = cur.configOptions.map { opt ->
-                        if (opt.id == configId) opt.copy(currentValue = value) else opt
+                        if (opt.id == configId) opt.copy(currentValue = valueStr) else opt
                     },
                 )
             }

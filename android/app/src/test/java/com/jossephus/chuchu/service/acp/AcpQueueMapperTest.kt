@@ -193,4 +193,47 @@ class AcpQueueMapperTest {
         assertNull(keeperIdFromPane("acp:"))
         assertNull(keeperIdFromPane("%42"))
     }
+
+    @Test
+    fun elicitationMapsToBlockedPromptWhenNoPendingPermission() {
+        val elic = AcpElicitationRequest(
+            rpcId = 12,
+            sessionId = "s1",
+            message = "Provide deployment environment",
+            schemaJson = JSONObject().put("type", "object"),
+        )
+        val chat = toChatUiState(keeper(), AcpSessionState(sessionId = "s1", pendingElicitation = elic))
+        val prompt = chat.blocked
+        assertNotNull(prompt)
+        assertEquals("Input requested", prompt!!.title)
+        assertEquals("", prompt.question)
+        assertEquals(listOf("Provide deployment environment"), prompt.detail)
+        assertEquals(2, prompt.options.size)
+        assertEquals(1, prompt.options[0].n)
+        assertEquals("Decline", prompt.options[0].label)
+        assertEquals("decline", prompt.options[0].desc)
+        assertEquals("elicit:decline", prompt.options[0].optionId)
+        assertEquals(2, prompt.options[1].n)
+        assertEquals("Cancel", prompt.options[1].label)
+        assertEquals("cancel", prompt.options[1].desc)
+        assertEquals("elicit:cancel", prompt.options[1].optionId)
+
+        // When both permission and elicitation are present, permission takes precedence.
+        val perm = AcpPermissionRequest(
+            rpcId = 13,
+            sessionId = "s1",
+            toolCallId = "tc1",
+            title = "Run shell",
+            kind = "execute",
+            commandPreview = "ls",
+            detail = listOf("ls"),
+            options = listOf(AcpPermissionOption("once", "Allow once", "allow_once", risky = false)),
+        )
+        val both = toChatUiState(
+            keeper(),
+            AcpSessionState(sessionId = "s1", pendingPermission = perm, pendingElicitation = elic),
+        )
+        assertEquals("permission", both.blocked?.kind)
+        assertEquals("Run shell", both.blocked?.title)
+    }
 }

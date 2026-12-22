@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import com.jossephus.chuchu.ui.components.KohiBackHandler
 import com.jossephus.chuchu.ui.components.noRippleClickable
 import androidx.compose.foundation.background
@@ -37,6 +38,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,8 +63,10 @@ import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.Normalizer
@@ -112,9 +116,11 @@ private fun formatFileDayMonth(mtimeMs: Long): String {
 private object WebPortalCache {
     private val cache = android.util.LruCache<String, List<PortalEntry>>(50)
 
-    fun get(url: String, path: String): List<PortalEntry>? = cache.get("$url:$path")
-    fun put(url: String, path: String, entries: List<PortalEntry>) {
-        cache.put("$url:$path", entries)
+    fun get(hostCacheKey: String, url: String, path: String): List<PortalEntry>? =
+        cache.get("$hostCacheKey:$url:$path")
+
+    fun put(hostCacheKey: String, url: String, path: String, entries: List<PortalEntry>) {
+        cache.put("$hostCacheKey:$url:$path", entries)
     }
 }
 
@@ -137,18 +143,22 @@ fun WebPortalScreen(
     onSearch: (suspend (String, String) -> FileSearchResult)? = null,
     hostList: (suspend (String) -> List<HostFileEntry>?)? = null,
     hostSearch: (suspend (String, String) -> FileSearchResult?)? = null,
+    hostRead: (suspend (String) -> ByteArray?)? = null,
+    hostCacheKey: String = "",
 ) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val baseUrl = remember(url) { url.trimEnd('/') }
 
     var path by remember { mutableStateOf("") } // "" = root, else "a/b"
-    var entries by remember(baseUrl, path) {
-        mutableStateOf(WebPortalCache.get(baseUrl, path) ?: emptyList())
+    var usedHostLink by remember { mutableStateOf(false) }
+    var entries by remember(hostCacheKey, baseUrl, path) {
+        mutableStateOf(WebPortalCache.get(hostCacheKey, baseUrl, path) ?: emptyList())
     }
     var error by remember { mutableStateOf<String?>(null) }
-    var loading by remember(baseUrl, path) {
+    var loading by remember(hostCacheKey, baseUrl, path) {
         mutableStateOf(entries.isEmpty())
     }
     var reloadTick by remember { mutableIntStateOf(0) }
@@ -165,6 +175,7 @@ fun WebPortalScreen(
     val searchFn = rememberUpdatedState(onSearch)
     val hostListFn = rememberUpdatedState(hostList)
     val hostSearchFn = rememberUpdatedState(hostSearch)
+    val hostReadFn = rememberUpdatedState(hostRead)
     val searchAvailable = onSearch != null || hostSearch != null
     LaunchedEffect(query, activeScope) {
         val q = query.trim()
@@ -193,8 +204,8 @@ fun WebPortalScreen(
         p.split('/').filter { it.isNotEmpty() }.joinToString("/") { Uri.encode(it) }
 
     // 30/9 review: effect key thiếu baseUrl — đổi URL portal không fetch lại.
-    LaunchedEffect(baseUrl, path, reloadTick) {
-        val cached = WebPortalCache.get(baseUrl, path)
+    LaunchedEffect(hostCacheKey, baseUrl, path, reloadTick) {
+        val cached = WebPortalCache.get(hostCacheKey, baseUrl, path)
         // 30/9 review: thư mục rỗng đã cache cũng dùng (bản cũ isNotEmpty nên vào
         // lại dir rỗng là fetch thừa + chớp loading).
         if (cached != null) {
@@ -218,12 +229,14 @@ fun WebPortalScreen(
                 compareByDescending<PortalEntry> { it.isDir }
                     .thenBy { it.name.lowercase() },
             )
+            usedHostLink = true
             entries = sorted
-            WebPortalCache.put(baseUrl, path, sorted)
+            WebPortalCache.put(hostCacheKey, baseUrl, path, sorted)
             error = null
             loading = false
             return@LaunchedEffect
         }
+        usedHostLink = false
         val listUrl = baseUrl + "/" + encodedPath(path) + "?json"
         val result = withContext(Dispatchers.IO) {
             runCatching {
@@ -257,7 +270,7 @@ fun WebPortalScreen(
                             .thenBy { it.name.lowercase() },
                     )
                     entries = sorted
-                    WebPortalCache.put(baseUrl, path, sorted)
+                    WebPortalCache.put(hostCacheKey, baseUrl, path, sorted)
                     error = null
                 }.onFailure {
                     if (entries.isEmpty()) {
@@ -288,8 +301,51 @@ fun WebPortalScreen(
 
     /** Mở FILE theo đường dẫn tương đối trong vùng portal — dùng chung listing và kết quả search. */
     fun openFileAt(rel: String, name: String) {
-        val fileUrl = baseUrl + "/" + encodedPath(rel)
         val ext = name.substringAfterLast('.', "").lowercase()
+        val readFn = hostReadFn.value
+        if (readFn != null && (usedHostLink || baseUrl.isBlank())) {
+            val hostPath = if (rel.isEmpty()) "~" else "~/$rel"
+            val mime = mimeTypeForExt(ext)
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bytes = readFn(hostPath) ?: return@runCatching null
+                        val dir = File(context.cacheDir, "host-files")
+                        dir.mkdirs()
+                        val outFile = File(dir, name.replace('/', '_'))
+                        outFile.writeBytes(bytes)
+                        outFile
+                    }
+                }
+                res.fold(
+                    onSuccess = { outFile ->
+                        if (outFile == null) {
+                            Toast.makeText(context, "failed to read $name", Toast.LENGTH_LONG).show()
+                            return@fold
+                        }
+                        runCatching {
+                            val uri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                outFile,
+                            )
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, mime)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(Intent.createChooser(intent, null))
+                        }.onFailure {
+                            Toast.makeText(context, "open failed: ${it.message}", Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    onFailure = {
+                        Toast.makeText(context, "read failed: ${it.message}", Toast.LENGTH_LONG).show()
+                    },
+                )
+            }
+            return
+        }
+        val fileUrl = baseUrl + "/" + encodedPath(rel)
         when {
             ext == "apk" -> {
                 runCatching {
@@ -648,6 +704,16 @@ internal fun highlightName(name: String, query: String, accent: Color): Annotate
             start = end
         }
     }
+}
+
+private fun mimeTypeForExt(ext: String): String = when {
+    ext == "apk" -> "application/vnd.android.package-archive"
+    ext in VIDEO_EXT -> "video/*"
+    ext in AUDIO_EXT -> "audio/*"
+    ext in IMAGE_EXT -> "image/*"
+    ext == "pdf" -> "application/pdf"
+    ext == "txt" || ext == "md" || ext == "csv" || ext == "json" || ext == "html" -> "text/*"
+    else -> "*/*"
 }
 
 private fun viewUrl(context: Context, url: String, mime: String?) {

@@ -160,4 +160,60 @@ class HostWireCodecTest {
         assertNull(HostWireCodec.decodeFrame(full, full.size - 1))
         assertNull(HostWireCodec.decodeFrame(full, 4))
     }
+
+    @Test
+    fun wirePayloadLenTracksCompressedAndRawWireSize() {
+        val rawPayload = """{"ping":true}""".toByteArray(Charsets.UTF_8)
+        val rawEncoded = HostWireCodec.encode(FrameKind.MSG, 1, rawPayload, allowDeflate = false)
+        val rawFrame = HostWireCodec.decodeFrame(rawEncoded)!!.first
+        assertEquals(rawPayload.size, rawFrame.wirePayloadLen)
+        assertEquals(rawEncoded.size - HostWireCodec.HEADER_BYTES, rawFrame.wirePayloadLen)
+
+        val largePayload = "compressible-data-".repeat(120).toByteArray(Charsets.UTF_8)
+        val deflatedEncoded = HostWireCodec.encode(FrameKind.MSG, 2, largePayload, allowDeflate = true)
+        val deflatedFrame = HostWireCodec.decodeFrame(deflatedEncoded)!!.first
+        assertEquals(HostWireCodec.FLAG_DEFLATE, deflatedFrame.flags)
+        assertEquals(deflatedEncoded.size - HostWireCodec.HEADER_BYTES, deflatedFrame.wirePayloadLen)
+        assertTrue(deflatedFrame.wirePayloadLen < largePayload.size)
+
+        val sender = StreamZlibContext()
+        val receiver = StreamZlibContext()
+        try {
+            val zctxEncoded = HostWireCodec.encode(FrameKind.DATA, 3, largePayload, zctx = sender)
+            val zctxFrame = HostWireCodec.decodeFrame(zctxEncoded) { if (it == 3) receiver else null }!!.first
+            assertEquals(HostWireCodec.FLAG_DEFLATE_CTX, zctxFrame.flags)
+            assertEquals(zctxEncoded.size - HostWireCodec.HEADER_BYTES, zctxFrame.wirePayloadLen)
+            assertTrue(zctxFrame.wirePayloadLen < largePayload.size)
+        } finally {
+            sender.close()
+            receiver.close()
+        }
+    }
+
+    @Test
+    fun dataFrameEnforcesMaxDataAndMaxDataZctx() {
+        val okRaw = HostWireCodec.encode(FrameKind.DATA, 1, ByteArray(HostWireCodec.MAX_DATA), allowDeflate = false)
+        assertEquals(HostWireCodec.HEADER_BYTES + HostWireCodec.MAX_DATA, okRaw.size)
+
+        try {
+            HostWireCodec.encode(FrameKind.DATA, 1, ByteArray(HostWireCodec.MAX_DATA + 1), allowDeflate = false)
+            fail("Expected HostWireException for DATA exceeding MAX_DATA")
+        } catch (e: HostWireException) {
+            assertEquals("too_large", e.code)
+        }
+
+        val zctx = StreamZlibContext()
+        try {
+            val okZctx = HostWireCodec.encode(FrameKind.DATA, 2, ByteArray(HostWireCodec.MAX_DATA_ZCTX), zctx = zctx)
+            assertTrue(okZctx.size > HostWireCodec.HEADER_BYTES)
+            try {
+                HostWireCodec.encode(FrameKind.DATA, 2, ByteArray(HostWireCodec.MAX_DATA_ZCTX + 1), zctx = zctx)
+                fail("Expected HostWireException for zctx DATA exceeding MAX_DATA_ZCTX")
+            } catch (e: HostWireException) {
+                assertEquals("too_large", e.code)
+            }
+        } finally {
+            zctx.close()
+        }
+    }
 }

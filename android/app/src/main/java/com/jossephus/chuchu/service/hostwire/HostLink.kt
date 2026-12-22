@@ -64,6 +64,8 @@ class HostStream internal constructor(
     internal val sendZctx: StreamZlibContext? = if (zctx) StreamZlibContext() else null
     internal val recvZctx: StreamZlibContext? = if (zctx) StreamZlibContext() else null
 
+    private val sendLock = Any()
+    private var sendClosed = false
     private val creditLock = Any()
     private var sendCredit = initialSendCredit
     private val creditWaiters = ArrayDeque<CompletableDeferred<Int>>()
@@ -83,6 +85,13 @@ class HostStream internal constructor(
         }
         for (waiter in toWake) {
             waiter.complete(sendCredit)
+        }
+    }
+
+    private fun adjustSendCredit(delta: Int) {
+        when {
+            delta > 0 -> onCredit(delta)
+            delta < 0 -> synchronized(creditLock) { sendCredit += delta }
         }
     }
 
@@ -110,16 +119,27 @@ class HostStream internal constructor(
     }
 
     internal fun closeZctx() {
-        sendZctx?.close()
+        synchronized(sendLock) {
+            sendClosed = true
+            sendZctx?.close()
+        }
         recvZctx?.close()
     }
 
-    fun sendMsg(json: JSONObject) {
-        if (closedFlag.get()) {
+    suspend fun sendMsg(json: JSONObject) {
+        if (closedFlag.get() || link.isClosed) {
             throw HostWireException("closed", "Stream $id is closed")
         }
         val payload = json.toString().toByteArray(Charsets.UTF_8)
-        link.enqueueFrame(FrameKind.MSG, id, payload, sendZctx)
+        val grant = awaitSendCredit(maxOf(1, payload.size))
+        val wirePayloadLen =
+            try {
+                encodeAndEnqueue(FrameKind.MSG, payload, useZctx = true, allowDeflate = true)
+            } catch (t: Throwable) {
+                onCredit(grant)
+                throw t
+            }
+        adjustSendCredit(grant - wirePayloadLen)
     }
 
     suspend fun sendData(bytes: ByteArray) {
@@ -131,9 +151,34 @@ class HostStream internal constructor(
             val grant = awaitSendCredit(minOf(maxData, bytes.size - offset))
             val end = offset + grant
             val chunk = if (offset == 0 && end == bytes.size) bytes else bytes.copyOfRange(offset, end)
-            link.enqueueFrame(FrameKind.DATA, id, chunk, sendZctx)
+            val wirePayloadLen =
+                try {
+                    encodeAndEnqueue(FrameKind.DATA, chunk, useZctx = true, allowDeflate = true)
+                } catch (t: Throwable) {
+                    onCredit(grant)
+                    throw t
+                }
+            adjustSendCredit(grant - wirePayloadLen)
             offset = end
         }
+    }
+
+    private fun encodeAndEnqueue(
+        kind: FrameKind,
+        payload: ByteArray,
+        useZctx: Boolean,
+        allowDeflate: Boolean,
+    ): Int {
+        val frame: ByteArray
+        synchronized(sendLock) {
+            if (sendClosed || link.isClosed) {
+                throw HostWireException("closed", "Stream $id is closed")
+            }
+            val ctx = if (useZctx) sendZctx else null
+            frame = HostWireCodec.encode(kind, id, payload, zctx = ctx, allowDeflate = allowDeflate)
+            link.enqueueEncoded(frame)
+        }
+        return frame.size - HostWireCodec.HEADER_BYTES
     }
 
     private suspend fun awaitSendCredit(want: Int): Int {
@@ -155,7 +200,14 @@ class HostStream internal constructor(
     fun end(json: JSONObject = JSONObject()) {
         if (!closedFlag.compareAndSet(false, true)) return
         val payload = json.toString().toByteArray(Charsets.UTF_8)
-        link.enqueueFrame(FrameKind.END, id, payload, sendZctx)
+        synchronized(sendLock) {
+            if (!sendClosed && !link.isClosed) {
+                val frame = HostWireCodec.encode(FrameKind.END, id, payload, zctx = sendZctx, allowDeflate = true)
+                link.enqueueEncoded(frame)
+            }
+            sendClosed = true
+            sendZctx?.close()
+        }
     }
 
     fun reset(code: String = "cancelled", message: String = "stream reset") {
@@ -166,7 +218,14 @@ class HostStream internal constructor(
                 .put("message", message)
                 .toString()
                 .toByteArray(Charsets.UTF_8)
-        link.enqueueFrame(FrameKind.RESET, id, payload, zctx = null, allowDeflate = false)
+        synchronized(sendLock) {
+            sendClosed = true
+            sendZctx?.close()
+            if (!link.isClosed) {
+                val frame = HostWireCodec.encode(FrameKind.RESET, id, payload, zctx = null, allowDeflate = false)
+                link.enqueueEncoded(frame)
+            }
+        }
         val err = HostWireException(code, message)
         failWaiters(err)
         channel.close(err)
@@ -317,9 +376,9 @@ class HostLink(
         transport.wake()
     }
 
-    private fun enqueueRaw(encoded: ByteArray) {
+    internal fun enqueueEncoded(frame: ByteArray) {
         if (closed.get()) return
-        writeQueue.add(encoded)
+        writeQueue.add(frame)
         transport.wake()
     }
 
@@ -422,14 +481,14 @@ class HostLink(
                 )
                 .put("herdr", herdrObj)
         val encoded = HostWireCodec.encode(FrameKind.HELLO, 0, hello.toString().toByteArray(Charsets.UTF_8), allowDeflate = false)
-        enqueueRaw(encoded)
+        enqueueEncoded(encoded)
     }
 
     private fun handleFrame(frame: HostFrame) {
         when (frame.kind) {
             FrameKind.HELLO -> handleHello(frame.payload)
-            FrameKind.MSG -> handleMsg(frame.streamId, frame.payload)
-            FrameKind.DATA -> handleData(frame.streamId, frame.payload)
+            FrameKind.MSG -> handleMsg(frame.streamId, frame.payload, frame.wirePayloadLen)
+            FrameKind.DATA -> handleData(frame.streamId, frame.payload, frame.wirePayloadLen)
             FrameKind.CREDIT -> {
                 val delta = HostWireCodec.decodeCredit(frame.payload)
                 streams[frame.streamId]?.onCredit(delta)
@@ -487,23 +546,28 @@ class HostLink(
         helloDeferred.complete(Unit)
     }
 
-    private fun handleMsg(streamId: Int, payload: ByteArray) {
+    private fun handleMsg(streamId: Int, payload: ByteArray, wirePayloadLen: Int) {
         val stream = streams[streamId] ?: return
         val text = payload.toString(Charsets.UTF_8).trim()
-        if (text.isEmpty()) return
-        val value = JSONTokener(text).nextValue()
-        when (value) {
-            is JSONObject -> stream.channel.trySend(HostStreamEvent.Msg(value))
-            is JSONArray -> stream.channel.trySend(HostStreamEvent.MsgArray(value))
+        if (text.isNotEmpty()) {
+            val value = JSONTokener(text).nextValue()
+            when (value) {
+                is JSONObject -> stream.channel.trySend(HostStreamEvent.Msg(value))
+                is JSONArray -> stream.channel.trySend(HostStreamEvent.MsgArray(value))
+            }
+        }
+        val grant = stream.consumeRecvBytes(wirePayloadLen, limits.window)
+        if (grant > 0) {
+            enqueueEncoded(HostWireCodec.encodeCredit(streamId, grant))
         }
     }
 
-    private fun handleData(streamId: Int, payload: ByteArray) {
+    private fun handleData(streamId: Int, payload: ByteArray, wirePayloadLen: Int) {
         val stream = streams[streamId] ?: return
         stream.channel.trySend(HostStreamEvent.Data(payload))
-        val grant = stream.consumeRecvBytes(payload.size, limits.window)
+        val grant = stream.consumeRecvBytes(wirePayloadLen, limits.window)
         if (grant > 0) {
-            enqueueRaw(HostWireCodec.encodeCredit(streamId, grant))
+            enqueueEncoded(HostWireCodec.encodeCredit(streamId, grant))
         }
     }
 

@@ -37,6 +37,7 @@ data class HostFrame(
     val flags: Int,
     val streamId: Int,
     val payload: ByteArray,
+    val wirePayloadLen: Int = payload.size,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -44,6 +45,7 @@ data class HostFrame(
         return kind == other.kind &&
             flags == other.flags &&
             streamId == other.streamId &&
+            wirePayloadLen == other.wirePayloadLen &&
             payload.contentEquals(other.payload)
     }
 
@@ -51,6 +53,7 @@ data class HostFrame(
         var result = kind.hashCode()
         result = 31 * result + flags
         result = 31 * result + streamId
+        result = 31 * result + wirePayloadLen
         result = 31 * result + payload.contentHashCode()
         return result
     }
@@ -181,6 +184,13 @@ object HostWireCodec {
         zctx: StreamZlibContext? = null,
         allowDeflate: Boolean = true,
     ): ByteArray {
+        if (kind == FrameKind.DATA) {
+            val maxDataLen = if (zctx != null) MAX_DATA_ZCTX else MAX_DATA
+            if (payload.size > maxDataLen) {
+                throw HostWireException("too_large", "DATA payload exceeds $maxDataLen bytes (${payload.size})")
+            }
+        }
+
         val wireFlags: Int
         val wirePayload: ByteArray
 
@@ -289,7 +299,7 @@ object HostWireCodec {
                 else -> throw HostWireException("protocol", "Unsupported compression flags: 0x${flags.toString(16)}")
             }
 
-        return HostFrame(kind, flags, streamId, payload) to totalBytes
+        return HostFrame(kind, flags, streamId, payload, wirePayloadLen = payloadLen) to totalBytes
     }
 
     fun deflateStandalone(input: ByteArray): ByteArray {

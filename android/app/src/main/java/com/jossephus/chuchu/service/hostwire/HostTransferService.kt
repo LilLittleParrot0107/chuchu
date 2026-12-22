@@ -3,6 +3,7 @@ package com.jossephus.chuchu.service.hostwire
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 import org.json.JSONObject
@@ -115,7 +116,10 @@ class HostTransferService(
             val buf = ByteArray(chunkSize)
             while (sent < totalSize) {
                 val n = fis.read(buf, 0, minOf(buf.size.toLong(), totalSize - sent).toInt())
-                if (n <= 0) break
+                if (n <= 0) {
+                    stream.reset("changed", "File size changed during upload")
+                    throw IOException("File size changed during upload")
+                }
                 val payload = if (n == buf.size) buf else buf.copyOfRange(0, n)
                 stream.sendData(payload)
                 sent += n

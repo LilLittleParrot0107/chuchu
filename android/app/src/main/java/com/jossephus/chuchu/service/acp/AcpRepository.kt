@@ -132,6 +132,13 @@ class AcpRepository private constructor(
         }
     }
 
+    fun resetForHostSwitch() {
+        detachAll()
+        _keepers.value = emptyList()
+        _availableRoutes.value = emptyList()
+        _activeSessions.value = emptyMap()
+    }
+
     private fun removeLocked(keeperId: String) {
         collectorJobs.remove(keeperId)?.cancel()
         clients.remove(keeperId)?.close()

@@ -195,6 +195,7 @@ class SshExecHostTransport(
                 "b=\"\$HOME/.herdr-mobile/bin/herdr-host\"; " +
                 "[ -x \"\$b\" ] || b=\"\$HOME/.local/bin/herdr-host\"; " +
                 "[ -x \"\$b\" ] || { echo \"herdr-host not installed\" >&2; exit 65; }; " +
+                "mkdir -p \"\$HOME/.herdr-mobile\" 2>/dev/null; " +
                 "exec \"\$b\" serve 2>>\"\$HOME/.herdr-mobile/kohi-serve.log\"'"
 
         suspend fun open(
@@ -222,7 +223,11 @@ class SshExecHostTransport(
             val nonBlockingPolicy = HostKeyPolicy { host, port, algorithm, keyBytes ->
                 when (hostKeyStore.check(host, port, algorithm, keyBytes)) {
                     HostKeyCheck.Match -> true
-                    is HostKeyCheck.Unknown -> false
+                    is HostKeyCheck.Unknown ->
+                        throw HostWireException(
+                            "host_key_unknown",
+                            "Host key for $host:$port is not trusted yet — open this host once in the Terminal tab to verify and save its fingerprint",
+                        )
                     is HostKeyCheck.Changed -> false
                 }
             }

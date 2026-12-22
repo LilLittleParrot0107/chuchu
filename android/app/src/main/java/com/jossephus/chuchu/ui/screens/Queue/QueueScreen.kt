@@ -157,6 +157,8 @@ fun QueueScreen(
     onResumeAcpSession: (suspend (String, String, String) -> String?)? = null,
     onHostListFiles: (suspend (String) -> List<HostFileEntry>?)? = null,
     onHostSearchFiles: (suspend (String, String) -> FileSearchResult?)? = null,
+    onHostReadFile: (suspend (String) -> ByteArray?)? = null,
+    hostCacheKey: String = "",
     modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
@@ -644,6 +646,8 @@ fun QueueScreen(
                             onSearch = onSearchFiles,
                             hostList = onHostListFiles,
                             hostSearch = onHostSearchFiles,
+                            hostRead = onHostReadFile,
+                            hostCacheKey = hostCacheKey,
                         )
                         // MACHINE (25/9): bảng usage/machine — tab xem, không ô gõ.
                         QueueMode.Machine -> MachineStrip(

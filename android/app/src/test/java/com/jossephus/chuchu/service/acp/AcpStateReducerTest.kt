@@ -1,5 +1,6 @@
 package com.jossephus.chuchu.service.acp
 
+import java.time.Instant
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -325,5 +326,121 @@ class AcpStateReducerTest {
         // Sending the exact same message a second time appends a new item
         exact = exact.withUserEcho("ping", nowMs = 12L)
         assertEquals(2, exact.items.size)
+    }
+
+    @Test
+    fun requestResolvedClearsMatchingPendingPermissionOrElicitation() {
+        val perm = AcpPermissionRequest(
+            rpcId = 7,
+            sessionId = "s1",
+            toolCallId = "tc-1",
+            title = "Shell",
+            kind = "execute",
+            commandPreview = "ls",
+            detail = listOf("ls"),
+            options = emptyList(),
+        )
+        val elic = AcpElicitationRequest(
+            rpcId = "el-9",
+            sessionId = "s1",
+            message = "Need input",
+            schemaJson = null,
+        )
+        val state = AcpSessionState(sessionId = "s1")
+            .withPendingPermission(perm)
+            .withPendingElicitation(elic)
+
+        // Non-matching ID leaves both intact
+        val unchanged = state.withRequestResolved(99)
+        assertNotNull(unchanged.pendingPermission)
+        assertNotNull(unchanged.pendingElicitation)
+
+        // Numeric/string ID match clears permission (covers $/cancel_request and _herdr/resolved)
+        val permCleared = state.withRequestResolved("7")
+        assertNull(permCleared.pendingPermission)
+        assertNotNull(permCleared.pendingElicitation)
+
+        val bothCleared = permCleared.withRequestResolved("el-9")
+        assertNull(bothCleared.pendingPermission)
+        assertNull(bothCleared.pendingElicitation)
+    }
+
+    @Test
+    fun stateUpdateUpdatesTurnActiveAndStopReason() {
+        var state = AcpSessionState(turnActive = false, stopReason = "end_turn")
+        state = state.applyUpdate(
+            JSONObject()
+                .put("sessionUpdate", "state_update")
+                .put("turnActive", true)
+                .put("stopReason", JSONObject.NULL),
+            nowMs = 100L,
+        )
+        assertTrue(state.turnActive)
+        assertNull(state.stopReason)
+        assertEquals(100L, state.lastActivityMs)
+
+        state = state.applyStateUpdate(
+            JSONObject()
+                .put("turn_active", false)
+                .put("stop_reason", "max_tokens"),
+            nowMs = 200L,
+        )
+        assertFalse(state.turnActive)
+        assertEquals("max_tokens", state.stopReason)
+        assertEquals(200L, state.lastActivityMs)
+    }
+
+    @Test
+    fun agentExitedEndsActiveTurnWithErrorStopNote() {
+        val perm = AcpPermissionRequest(
+            rpcId = 3,
+            sessionId = "s1",
+            toolCallId = "tc-1",
+            title = "Shell",
+            kind = "execute",
+            commandPreview = "echo hi",
+            detail = listOf("echo hi"),
+            options = emptyList(),
+        )
+        val active = AcpSessionState(sessionId = "s1", turnActive = true)
+            .withPendingPermission(perm)
+        val exited = active.withAgentExited("Agent exited (code 1)", nowMs = 300L)
+        assertFalse(exited.turnActive)
+        assertNull(exited.pendingPermission)
+        assertEquals("agent_exited", exited.stopReason)
+        assertEquals("Agent exited (code 1)", exited.error)
+        assertEquals(1, exited.items.size)
+        val note = exited.items[0] as AcpTranscriptItem.StopNote
+        assertTrue(note.isError)
+        assertEquals("agent_exited", note.stopReason)
+        assertEquals("Agent exited (code 1)", note.message)
+
+        val idle = AcpSessionState(sessionId = "s1", turnActive = false)
+        val idleExited = idle.withAgentExited("Process terminated", nowMs = 400L)
+        assertFalse(idleExited.turnActive)
+        assertEquals("agent_exited", idleExited.stopReason)
+        assertEquals("Process terminated", idleExited.error)
+        assertTrue(idleExited.items.isEmpty())
+    }
+
+    @Test
+    fun parsePastSessionsHandlesIso8601AndNumericUpdatedAt() {
+        val iso = "2026-12-22T10:15:30.250Z"
+        val expectedIsoMs = Instant.parse(iso).toEpochMilli()
+        val parsed = parsePastSessions(
+            JSONObject().put(
+                "sessions",
+                JSONArray()
+                    .put(JSONObject().put("sessionId", "s-iso").put("cwd", "/a").put("title", "ISO").put("updatedAt", iso))
+                    .put(JSONObject().put("session_id", "s-num").put("cwd", "/b").put("title", "Num").put("updated_at", 1_700_000_000_000L))
+                    .put(JSONObject().put("id", "s-str").put("cwd", "/c").put("title", "StrNum").put("updatedAt", "1700000001234"))
+                    .put(JSONObject().put("sessionId", "s-bad").put("cwd", "/d").put("title", "Bad").put("updatedAt", "not-a-date")),
+            ),
+        )
+        assertEquals(4, parsed.size)
+        assertEquals(expectedIsoMs, parsed[0].updatedAt)
+        assertEquals(1_700_000_000_000L, parsed[1].updatedAt)
+        assertEquals(1_700_000_001_234L, parsed[2].updatedAt)
+        assertEquals(0L, parsed[3].updatedAt)
     }
 }

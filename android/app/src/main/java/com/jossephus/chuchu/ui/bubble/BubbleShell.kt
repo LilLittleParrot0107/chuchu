@@ -410,7 +410,8 @@ internal fun BubbleChatLayout(
     var modelSheet by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(chat.pane) { modelSheet = false }
     val modelCapable = chatAgent?.agent?.lowercase() in setOf("opencode", "agy") ||
-        chatModels?.agent?.lowercase() in setOf("opencode", "agy")
+        chatModels?.agent?.lowercase() in setOf("opencode", "agy") ||
+        (chat.isAcp && chatModels != null)
     Box(modifier) {
         Column(Modifier.fillMaxSize()) {
             if (chat.pane != null) {

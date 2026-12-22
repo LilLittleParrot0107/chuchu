@@ -690,7 +690,11 @@ private fun QueueDestination(
     val ui by sharedQueueVm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     // FILES trong Queue (23/9): file portal dufs, URL từ Settings như tab Files cũ.
-    val portalUrl by SettingsRepository.getInstance(context.applicationContext as Application).webPortalUrl.collectAsStateWithLifecycle()
+    val settingsRepo = SettingsRepository.getInstance(context.applicationContext as Application)
+    val portalUrl by settingsRepo.webPortalUrl.collectAsStateWithLifecycle()
+    val hostLinkHostId by settingsRepo.hostLinkHostId.collectAsStateWithLifecycle()
+    val hostLinkState by sharedQueueVm.hostLinkState.collectAsStateWithLifecycle()
+    val hostCacheKey = "${hostLinkHostId}:${(hostLinkState as? com.jossephus.chuchu.service.hostwire.HostLinkState.Connected)?.hostLabel.orEmpty()}"
     val qUrl by sharedQueueVm.queueUrl.collectAsStateWithLifecycle()
     val qToken by sharedQueueVm.queueToken.collectAsStateWithLifecycle()
     // Reconnect khôn: nghe mạng ở tầng UI rồi đẩy vào VM. Dùng chung với bubble.
@@ -753,12 +757,14 @@ private fun QueueDestination(
         chatFontSizeSp = sharedQueueVm.terminalFontSize.collectAsStateWithLifecycle().value,
         onCancelAcpTurn = sharedQueueVm::cancelActiveAcpTurn,
         acpRoutes = sharedQueueVm.acpRoutes.collectAsStateWithLifecycle().value,
-        hostLinkState = sharedQueueVm.hostLinkState.collectAsStateWithLifecycle().value,
+        hostLinkState = hostLinkState,
         onStartAcpSession = sharedQueueVm::startAcpSession,
         onLoadAcpHistory = sharedQueueVm::loadAcpHistory,
         onResumeAcpSession = sharedQueueVm::resumeAcpSession,
         onHostListFiles = sharedQueueVm::listHostFiles,
         onHostSearchFiles = sharedQueueVm::searchHostFiles,
+        onHostReadFile = sharedQueueVm::readHostFile,
+        hostCacheKey = hostCacheKey,
         onBack = onBack,
     )
 }

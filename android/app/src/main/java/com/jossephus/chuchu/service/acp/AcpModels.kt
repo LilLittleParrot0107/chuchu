@@ -1,5 +1,6 @@
 package com.jossephus.chuchu.service.acp
 
+import java.time.Instant
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -105,11 +106,27 @@ fun parsePastSessions(json: JSONObject): List<AcpPastSession> {
                 sessionId = sid,
                 cwd = o.optCleanString("cwd"),
                 title = o.optCleanString("title"),
-                updatedAt = o.optLong("updatedAt", o.optLong("updated_at", o.optLong("updated", 0L))),
+                updatedAt = parseUpdatedAt(o),
             ),
         )
     }
     return out
+}
+
+private fun parseUpdatedAt(o: JSONObject): Long {
+    for (key in listOf("updatedAt", "updated_at", "updated")) {
+        if (!o.has(key) || o.isNull(key)) continue
+        when (val raw = o.opt(key)) {
+            is Number -> return raw.toLong()
+            is String -> {
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty()) continue
+                runCatching { return Instant.parse(trimmed).toEpochMilli() }
+                trimmed.toLongOrNull()?.let { return it }
+            }
+        }
+    }
+    return 0L
 }
 
 private val riskyPatterns: List<Regex> = listOf(
@@ -360,7 +377,50 @@ data class AcpSessionState(
             )
             "usage_update" -> applyUsage(update, nowMs)
             "available_commands_update" -> applyAvailableCommands(update, nowMs)
+            "state_update" -> applyStateUpdate(update, nowMs)
             else -> this
+        }
+    }
+
+    fun applyStateUpdate(params: JSONObject, nowMs: Long = System.currentTimeMillis()): AcpSessionState {
+        val nextTurnActive = when {
+            params.has("turnActive") && !params.isNull("turnActive") -> params.optBoolean("turnActive")
+            params.has("turn_active") && !params.isNull("turn_active") -> params.optBoolean("turn_active")
+            params.has("active") && !params.isNull("active") -> params.optBoolean("active")
+            else -> turnActive
+        }
+        val nextStopReason = when {
+            params.has("stopReason") -> params.optNullableString("stopReason")
+            params.has("stop_reason") -> params.optNullableString("stop_reason")
+            else -> stopReason
+        }
+        return copy(
+            turnActive = nextTurnActive,
+            stopReason = nextStopReason,
+            lastActivityMs = nowMs,
+        )
+    }
+
+    fun withRequestResolved(rpcId: Any): AcpSessionState {
+        val target = rpcId.toString()
+        val clearPerm = pendingPermission?.rpcId?.toString() == target
+        val clearElic = pendingElicitation?.rpcId?.toString() == target
+        if (!clearPerm && !clearElic) return this
+        return copy(
+            pendingPermission = if (clearPerm) null else pendingPermission,
+            pendingElicitation = if (clearElic) null else pendingElicitation,
+        )
+    }
+
+    fun withAgentExited(
+        message: String = "Agent exited",
+        nowMs: Long = System.currentTimeMillis(),
+    ): AcpSessionState {
+        val base = copy(pendingPermission = null, pendingElicitation = null)
+        return if (turnActive) {
+            base.withTurnEnded("agent_exited", error = message, nowMs = nowMs)
+        } else {
+            base.copy(stopReason = "agent_exited", error = message, lastActivityMs = nowMs)
         }
     }
 
