@@ -2,6 +2,7 @@ package com.jossephus.chuchu.ui.screens.Queue
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -90,7 +91,17 @@ internal fun QueueLaunchSheet(
     var acpAgent by rememberSaveable { mutableStateOf(acpOptions.firstOrNull()?.id ?: "antigravity_cli") }
     var acpHistory by remember { mutableStateOf<List<AcpPastSession>>(emptyList()) }
     var acpHistoryLoading by remember { mutableStateOf(false) }
+    var acpHistoryError by remember { mutableStateOf<String?>(null) }
+    var acpHistoryReloadSeq by remember { mutableStateOf(0) }
     var acpBusy by remember { mutableStateOf(false) }
+    var lastHistoryAgent by remember { mutableStateOf(acpAgent) }
+    LaunchedEffect(acpOptions) {
+        if (acpOptions.isNotEmpty() && acpOptions.none { it.id == acpAgent }) {
+            acpAgent = acpOptions.first().id
+            acpHistory = emptyList()
+            acpHistoryError = null
+        }
+    }
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
     var other by rememberSaveable { mutableStateOf("") }
     var text by rememberSaveable { mutableStateOf("") }
@@ -101,6 +112,9 @@ internal fun QueueLaunchSheet(
     var pickerOpen by rememberSaveable { mutableStateOf(false) }
     val cwd = other.trim().ifBlank { picked ?: "" }
     val modelCapable = !useAcp && agent in MODEL_AGENTS
+    val resumeAcp = onLoadAcpHistory != null && onResumeAcp != null && (
+        useAcp || (hostLinkConnected && sessions.sessions.isEmpty() && sessions.error != null)
+    )
     val pickedModel = modelId.takeIf { it.isNotBlank() }?.let {
         AgentModelRef(
             providerID = modelProvider,
@@ -112,6 +126,14 @@ internal fun QueueLaunchSheet(
     fun clearModel() {
         modelProvider = ""; modelId = ""; modelVariant = ""; modelLabel = ""
     }
+    fun selectAcpAgent(id: String) {
+        if (acpAgent != id) {
+            acpAgent = id
+            acpHistory = emptyList()
+            acpHistoryError = null
+            lastHistoryAgent = id
+        }
+    }
 
     // Nạp catalog model cho agent đã chọn (opencode/agy); gõ thư mục thì debounce
     // nhẹ để không bắn request mỗi phím.
@@ -121,13 +143,26 @@ internal fun QueueLaunchSheet(
             onLoadModels(agent, cwd)
         }
     }
-    LaunchedEffect(mode, useAcp, acpAgent, cwd, onLoadAcpHistory) {
-        if (mode == "new" && useAcp && onLoadAcpHistory != null) {
-            delay(200)
-            acpHistoryLoading = true
-            acpHistory = runCatching { onLoadAcpHistory(acpAgent, cwd.ifBlank { null }) }.getOrDefault(emptyList())
-            acpHistoryLoading = false
+    LaunchedEffect(mode, useAcp, resumeAcp, acpAgent, cwd, onLoadAcpHistory, acpHistoryReloadSeq) {
+        val wantAcpHistory = onLoadAcpHistory != null && ((mode == "new" && useAcp) || (mode == "resume" && resumeAcp))
+        if (!wantAcpHistory) return@LaunchedEffect
+        if (lastHistoryAgent != acpAgent) {
+            acpHistory = emptyList()
+            acpHistoryError = null
+            lastHistoryAgent = acpAgent
         }
+        delay(200)
+        acpHistoryLoading = true
+        acpHistoryError = null
+        val res = runCatching { onLoadAcpHistory!!(acpAgent, cwd.ifBlank { null }) }
+        res.onSuccess { list ->
+            acpHistory = list
+            acpHistoryError = null
+        }.onFailure { err ->
+            acpHistory = emptyList()
+            acpHistoryError = err.message?.takeIf { it.isNotBlank() } ?: "Failed to load ACP history"
+        }
+        acpHistoryLoading = false
     }
 
     if (pickerOpen && modelCapable) {
@@ -170,7 +205,10 @@ internal fun QueueLaunchSheet(
     }
 
     if (mode == "resume") {
-        KohiBottomSheet(onDismiss = onDismiss) {
+        KohiBottomSheet(
+            onDismiss = { if (!acpBusy) onDismiss() },
+            dismissible = !acpBusy,
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -182,31 +220,118 @@ internal fun QueueLaunchSheet(
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     ChuText("RESUME", style = type.title.copy(fontWeight = FontWeight.Bold), color = colors.accent)
                     Spacer(Modifier.width(8.dp))
-                    if (sessions.sessions.isNotEmpty()) {
-                        ChuText("· ${sessions.sessions.size}", style = type.labelSmall, color = colors.textMuted)
+                    val shownCount = if (resumeAcp) acpHistory.size else sessions.sessions.size
+                    if (shownCount > 0) {
+                        ChuText("· $shownCount", style = type.labelSmall, color = colors.textMuted)
                     }
                     Spacer(Modifier.weight(1f))
-                    KohiCompactAction("SYNC", onClick = onLoadSessions)
-                    KohiCompactAction("+ NEW", onClick = { mode = "new" })
-                    KohiCompactAction("CLOSE", onClick = onDismiss)
+                    KohiCompactAction("SYNC", enabled = !acpBusy, onClick = {
+                        if (resumeAcp) acpHistoryReloadSeq++ else onLoadSessions()
+                    })
+                    KohiCompactAction("+ NEW", enabled = !acpBusy, onClick = { mode = "new" })
+                    KohiCompactAction("CLOSE", enabled = !acpBusy, onClick = { if (!acpBusy) onDismiss() })
                 }
-                when {
-                    sessions.loading && sessions.sessions.isEmpty() ->
-                        ChuText("loading sessions…", style = type.bodySmall, color = colors.textMuted)
-                    sessions.error != null && sessions.sessions.isEmpty() ->
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            ChuText(sessions.error, style = type.bodySmall, color = colors.error)
-                            KohiCompactAction("RETRY", onClick = onLoadSessions)
-                        }
-                    sessions.sessions.isEmpty() ->
-                        ChuText("no saved sessions yet", style = type.bodySmall, color = colors.textMuted)
-                    else -> LazyColumn(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                if (resumeAcp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        items(sessions.sessions, key = { it.agent + ":" + it.id }) { s ->
-                            SessionHistoryRow(s) {
-                                onStart(LaunchRequest(agent = s.agent, cwd = s.cwd, sessionId = s.id))
+                        acpOptions.forEach { route ->
+                            val on = route.id == acpAgent
+                            val badge = when (route.id) {
+                                "antigravity_cli" -> "agy"
+                                else -> route.id
+                            }
+                            val tone = AgentKind.of(badge).rosterColor()
+                            Row(
+                                modifier = Modifier
+                                    .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, BoxShape)
+                                    .border(1.dp, if (on) colors.accent else colors.border, BoxShape)
+                                    .noRippleClickable(enabled = !acpBusy) { selectAcpAgent(route.id) }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ChuText("● ", style = type.labelSmall.copy(fontSize = 9.sp), color = tone)
+                                ChuText(route.label, style = type.label, color = if (on) colors.textPrimary else colors.textSecondary)
+                            }
+                        }
+                    }
+                    if (!hostLinkConnected) {
+                        ChuText(
+                            "HostLink offline — will connect on start",
+                            style = type.labelSmall,
+                            color = colors.warning,
+                        )
+                    }
+                    when {
+                        acpHistoryLoading && acpHistory.isEmpty() ->
+                            ChuText("loading sessions…", style = type.bodySmall, color = colors.textMuted)
+                        acpHistoryError != null && acpHistory.isEmpty() ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                ChuText(acpHistoryError!!, style = type.bodySmall, color = colors.error)
+                                KohiCompactAction("RETRY", enabled = !acpBusy, onClick = { acpHistoryReloadSeq++ })
+                            }
+                        acpHistory.isEmpty() ->
+                            ChuText("no saved sessions yet", style = type.bodySmall, color = colors.textMuted)
+                        else -> LazyColumn(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            items(acpHistory, key = { "${acpAgent}:${it.sessionId}" }) { past ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .noRippleClickable(enabled = !acpBusy) {
+                                            val targetCwd = past.cwd.ifBlank { cwd.ifBlank { "~" } }
+                                            acpBusy = true
+                                            scope.launch {
+                                                val pane = try {
+                                                    onResumeAcp!!(acpAgent, targetCwd, past.sessionId)
+                                                } finally {
+                                                    acpBusy = false
+                                                }
+                                                if (pane != null) onDismiss()
+                                            }
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ChuText(
+                                        past.title.ifBlank { past.sessionId.take(12) },
+                                        style = type.label.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.textPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    val rel = shortSessionCwd(past.cwd)
+                                    if (rel.isNotBlank()) {
+                                        Spacer(Modifier.width(8.dp))
+                                        ChuText(rel, style = type.labelSmall, color = colors.textMuted, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    when {
+                        sessions.loading && sessions.sessions.isEmpty() ->
+                            ChuText("loading sessions…", style = type.bodySmall, color = colors.textMuted)
+                        sessions.error != null && sessions.sessions.isEmpty() ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                ChuText(sessions.error, style = type.bodySmall, color = colors.error)
+                                KohiCompactAction("RETRY", onClick = onLoadSessions)
+                            }
+                        sessions.sessions.isEmpty() ->
+                            ChuText("no saved sessions yet", style = type.bodySmall, color = colors.textMuted)
+                        else -> LazyColumn(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            items(sessions.sessions, key = { it.agent + ":" + it.id }) { s ->
+                                SessionHistoryRow(s) {
+                                    onStart(LaunchRequest(agent = s.agent, cwd = s.cwd, sessionId = s.id))
+                                }
                             }
                         }
                     }
@@ -216,7 +341,10 @@ internal fun QueueLaunchSheet(
         return
     }
 
-    KohiBottomSheet(onDismiss = onDismiss) {
+    KohiBottomSheet(
+        onDismiss = { if (!acpBusy) onDismiss() },
+        dismissible = !acpBusy,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -232,20 +360,32 @@ internal fun QueueLaunchSheet(
                 if (onStartAcp != null) {
                     KohiCompactAction(
                         label = if (useAcp) "ACP" else "PANE",
+                        enabled = !acpBusy,
                         onClick = { useAcp = !useAcp },
                     )
                 }
-                KohiCompactAction("↺ RESUME", onClick = {
+                KohiCompactAction("↺ RESUME", enabled = !acpBusy, onClick = {
                     mode = "resume"
                     pickerOpen = false
-                    onLoadSessions()
+                    if (!useAcp) onLoadSessions()
                 })
-                KohiCompactAction("CLOSE", onClick = onDismiss)
+                KohiCompactAction("CLOSE", enabled = !acpBusy, onClick = { if (!acpBusy) onDismiss() })
+            }
+
+            if (useAcp && !hostLinkConnected) {
+                ChuText(
+                    "HostLink offline — will connect on start",
+                    style = type.labelSmall,
+                    color = colors.warning,
+                )
             }
 
             SheetLabel("AGENT")
             if (useAcp) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     acpOptions.forEach { route ->
                         val on = route.id == acpAgent
                         val badge = when (route.id) {
@@ -257,7 +397,7 @@ internal fun QueueLaunchSheet(
                             modifier = Modifier
                                 .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, BoxShape)
                                 .border(1.dp, if (on) colors.accent else colors.border, BoxShape)
-                                .noRippleClickable { acpAgent = route.id }
+                                .noRippleClickable(enabled = !acpBusy) { selectAcpAgent(route.id) }
                                 .padding(horizontal = 9.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -267,7 +407,10 @@ internal fun QueueLaunchSheet(
                     }
                 }
             } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     LAUNCH_AGENTS.forEach { kind ->
                         val on = kind == agent
                         val tone = AgentKind.of(kind).rosterColor()
@@ -378,10 +521,26 @@ internal fun QueueLaunchSheet(
                     autoFocus = false,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                 )
-            } else if (onResumeAcp != null && (acpHistoryLoading || acpHistory.isNotEmpty())) {
+            } else if (onResumeAcp != null && (acpHistoryLoading || acpHistory.isNotEmpty() || acpHistoryError != null)) {
                 SheetLabel("RESUME RECENT")
                 if (acpHistoryLoading && acpHistory.isEmpty()) {
                     ChuText("loading history…", style = type.labelSmall, color = colors.textMuted)
+                } else if (acpHistoryError != null && acpHistory.isEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ChuText(
+                            acpHistoryError!!,
+                            style = type.labelSmall,
+                            color = colors.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        KohiCompactAction("RETRY", enabled = !acpBusy, onClick = { acpHistoryReloadSeq++ })
+                    }
                 } else {
                     acpHistory.take(5).forEach { past ->
                         Row(
@@ -391,8 +550,11 @@ internal fun QueueLaunchSheet(
                                     val targetCwd = past.cwd.ifBlank { cwd.ifBlank { "~" } }
                                     acpBusy = true
                                     scope.launch {
-                                        val pane = onResumeAcp(acpAgent, targetCwd, past.sessionId)
-                                        acpBusy = false
+                                        val pane = try {
+                                            onResumeAcp(acpAgent, targetCwd, past.sessionId)
+                                        } finally {
+                                            acpBusy = false
+                                        }
                                         if (pane != null) onDismiss()
                                     }
                                 }
@@ -414,6 +576,16 @@ internal fun QueueLaunchSheet(
                             }
                         }
                     }
+                    if (acpHistory.size > 5) {
+                        ChuText(
+                            "ALL ${acpHistory.size} SESSIONS ›",
+                            style = type.labelSmall,
+                            color = colors.accent,
+                            modifier = Modifier
+                                .noRippleClickable(enabled = !acpBusy) { mode = "resume" }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
 
@@ -427,8 +599,11 @@ internal fun QueueLaunchSheet(
                         onClick = {
                             acpBusy = true
                             scope.launch {
-                                val pane = onStartAcp(acpAgent, effectiveCwd)
-                                acpBusy = false
+                                val pane = try {
+                                    onStartAcp(acpAgent, effectiveCwd)
+                                } finally {
+                                    acpBusy = false
+                                }
                                 if (pane != null) onDismiss()
                             }
                         },

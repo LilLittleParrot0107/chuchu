@@ -56,6 +56,7 @@ private const val SHEET_OUT_MS = 220
 @Composable
 fun KohiBottomSheet(
     onDismiss: () -> Unit,
+    dismissible: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val baseColors = ChuColors.current
@@ -64,11 +65,13 @@ fun KohiBottomSheet(
     val colors = if (LocalInDashboard.current) baseColors else baseColors.tintedForDashboard()
     val navBottom = rememberRootNavBottomDp()
     val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val currentDismissible by rememberUpdatedState(dismissible)
 
     val visible = remember { MutableTransitionState(false) }
     val dismissing = remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { visible.targetState = true }
     fun startDismiss() {
+        if (!currentDismissible) return
         dismissing.value = true
         visible.targetState = false
     }
@@ -79,7 +82,12 @@ fun KohiBottomSheet(
 
     Dialog(
         onDismissRequest = { startDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        properties = DialogProperties(
+            dismissOnBackPress = dismissible,
+            dismissOnClickOutside = dismissible,
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
         // Cua so Dialog mac dinh WRAP_CONTENT + gravity CENTER — WindowManager
         // cua OEM (OriginOS) co the dat no lech xuong so voi day man that, la

@@ -55,7 +55,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jossephus.chuchu.service.acp.keeperIdFromPane
 import com.jossephus.chuchu.ui.components.ChuButton
-import com.jossephus.chuchu.service.acp.keeperIdFromPane
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.noRippleClickable
@@ -232,8 +231,8 @@ internal fun QueueConversationList(
         }
     }
     val onTap: (QueueAgent) -> Unit = { agent ->
-        // Có transcript thì chạm là mở thread; chưa có thì chỉ chọn (ô gõ nhắm vào nó).
-        if (agent.chatRev != null) onOpenChat(agent.pane) else onSelect(agent.pane)
+        // Có transcript hoặc là phiên ACP keeper thì chạm là mở thread; chưa có thì chỉ chọn.
+        if (agent.chatRev != null || keeperIdFromPane(agent.pane) != null) onOpenChat(agent.pane) else onSelect(agent.pane)
     }
     BoxWithConstraints(modifier.fillMaxSize()) {
         // 27/10 (foldable, user chọn PA B): màn trong 676dp mỗi thẻ phiên kéo 600dp mà

@@ -443,4 +443,144 @@ class AcpStateReducerTest {
         assertEquals(1_700_000_001_234L, parsed[2].updatedAt)
         assertEquals(0L, parsed[3].updatedAt)
     }
+
+    @Test
+    fun fifoPendingPermissionAndElicitationQueuesAndTurnEndClear() {
+        val p1 = AcpPermissionRequest(1, "s1", "tc1", "Cmd 1", "execute", "ls", listOf("ls"), emptyList())
+        val p2 = AcpPermissionRequest(2, "s1", "tc2", "Cmd 2", "execute", "pwd", listOf("pwd"), emptyList())
+        val p1Dup = p1.copy(title = "Cmd 1 updated")
+        val e1 = AcpElicitationRequest("e1", "s1", "First?", null)
+        val e2 = AcpElicitationRequest("e2", "s1", "Second?", null)
+
+        var state = AcpSessionState(sessionId = "s1")
+            .withPendingPermission(p1)
+            .withPendingPermission(p2)
+            .withPendingPermission(p1Dup)
+            .withPendingElicitation(e1)
+            .withPendingElicitation(e2)
+
+        assertEquals(2, state.pendingPermissions.size)
+        assertEquals("Cmd 1 updated", state.pendingPermission?.title)
+        assertEquals(2, state.pendingElicitations.size)
+        assertEquals("e1", state.pendingElicitation?.rpcId)
+
+        // Removing specific rpcId preserves FIFO order of remaining items
+        state = state.withoutPendingPermission(1)
+        assertEquals(1, state.pendingPermissions.size)
+        assertEquals(2, state.pendingPermission?.rpcId)
+
+        // withRequestResolved removes from both queues
+        state = state.withRequestResolved("e1")
+        assertEquals(1, state.pendingElicitations.size)
+        assertEquals("e2", state.pendingElicitation?.rpcId)
+
+        // withTurnEnded clears both queues
+        val ended = state.withTurnEnded("end_turn")
+        assertTrue(ended.pendingPermissions.isEmpty())
+        assertTrue(ended.pendingElicitations.isEmpty())
+        assertNull(ended.pendingPermission)
+        assertNull(ended.pendingElicitation)
+    }
+
+    @Test
+    fun withRemovedItemRemovesOnlySpecificEchoWithoutLosingLiveUpdates() {
+        var state = AcpSessionState(sessionId = "s1")
+            .withUserEcho("optimistic", nowMs = 1L, id = "echo:0:1")
+            .applyUpdate(
+                JSONObject()
+                    .put("sessionUpdate", "agent_message_chunk")
+                    .put("content", JSONObject().put("type", "text").put("text", "live reply")),
+                nowMs = 2L,
+            )
+
+        state = state.withRemovedItem("echo:0:1")
+        assertEquals(1, state.items.size)
+        assertEquals("live reply", (state.items[0] as AcpTranscriptItem.Assistant).text)
+    }
+
+    @Test
+    fun userNullMessageIdDoesNotMergeAndNonTextBlocksRenderPlaceholders() {
+        var state = AcpSessionState()
+        state = state.applyUpdate(
+            JSONObject()
+                .put("sessionUpdate", "user_message_chunk")
+                .put("content", JSONObject().put("type", "text").put("text", "first prompt")),
+            nowMs = 1L,
+        )
+        state = state.applyUpdate(
+            JSONObject()
+                .put("sessionUpdate", "user_message_chunk")
+                .put("content", JSONObject().put("type", "text").put("text", "second prompt")),
+            nowMs = 2L,
+        )
+        assertEquals(2, state.items.size)
+        assertEquals("first prompt", (state.items[0] as AcpTranscriptItem.User).text)
+        assertEquals("second prompt", (state.items[1] as AcpTranscriptItem.User).text)
+
+        // Trimmed prefix echo dedup
+        var trimmed = AcpSessionState().withUserEcho("  hello world", nowMs = 3L)
+        trimmed = trimmed.applyUpdate(
+            JSONObject()
+                .put("sessionUpdate", "user_message_chunk")
+                .put("messageId", "u-trim")
+                .put("content", JSONObject().put("type", "text").put("text", "hello ")),
+            nowMs = 4L,
+        )
+        assertEquals(1, trimmed.items.size)
+        assertFalse((trimmed.items[0] as AcpTranscriptItem.User).isEcho)
+
+        // Non-text content blocks
+        assertEquals("[image]", extractContentText(JSONObject().put("type", "image")))
+        assertEquals("[audio]", extractContentText(JSONObject().put("type", "audio")))
+        assertEquals("stdout", extractContentText(JSONObject().put("type", "terminal").put("output", "stdout")))
+        assertEquals("[terminal: t1]", extractContentText(JSONObject().put("type", "terminal").put("terminalId", "t1")))
+        assertEquals("[terminal]", extractContentText(JSONObject().put("type", "terminal")))
+    }
+
+    @Test
+    fun transcriptAccumulatorHandlesLargeReplayAndBusyEchoRemoval() {
+        val acc = AcpTranscriptAccumulator(AcpSessionState(sessionId = "s1"))
+        for (i in 0 until 1000) {
+            acc.applyUpdate(
+                JSONObject()
+                    .put("sessionUpdate", "tool_call")
+                    .put("toolCallId", "tc-$i")
+                    .put("title", "Tool $i")
+                    .put("status", "in_progress"),
+                nowMs = i.toLong(),
+            )
+            acc.applyUpdate(
+                JSONObject()
+                    .put("sessionUpdate", "tool_call_update")
+                    .put("toolCallId", "tc-$i")
+                    .put("status", "completed"),
+                nowMs = i.toLong() + 1L,
+            )
+        }
+        val echoId = acc.appendUserEcho("busy prompt", nowMs = 5000L)
+        acc.applyUpdate(
+            JSONObject()
+                .put("sessionUpdate", "agent_message_chunk")
+                .put("content", JSONObject().put("type", "text").put("text", "streamed while busy")),
+            nowMs = 5001L,
+        )
+        assertTrue(acc.removeById(echoId))
+
+        val snap = acc.snapshot()
+        assertEquals(1001, snap.items.size)
+        assertEquals("completed", (snap.items[999] as AcpTranscriptItem.ToolCall).status)
+        assertEquals("streamed while busy", (snap.items[1000] as AcpTranscriptItem.Assistant).text)
+    }
+
+    @Test
+    fun extractRequestIdChecksAllHerdrFieldNames() {
+        assertEquals(42, AcpClient.extractRequestId(JSONObject().put("requestId", 42)))
+        assertEquals("r-7", AcpClient.extractRequestId(JSONObject().put("request_id", "r-7")))
+        assertEquals(9, AcpClient.extractRequestId(JSONObject().put("id", 9)))
+        assertEquals(
+            "fallback",
+            AcpClient.extractRequestId(JSONObject().put("requestId", JSONObject.NULL).put("id", "fallback")),
+        )
+        assertNull(AcpClient.extractRequestId(JSONObject().put("requestId", JSONObject.NULL)))
+    }
 }

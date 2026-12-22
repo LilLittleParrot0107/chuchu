@@ -166,6 +166,7 @@ fun QueueScreen(
     onElicitationAction: (String) -> Unit = {},
     acpRoutes: List<String> = emptyList(),
     hostLinkState: HostLinkState = HostLinkState.Disconnected,
+    onReconnectHostLink: () -> Unit = {},
     hostPorts: List<HostPortListener> = emptyList(),
     portsLoading: Boolean = false,
     onRefreshPorts: () -> Unit = {},
@@ -226,8 +227,8 @@ fun QueueScreen(
             onAddComment = { reviewComments = reviewComments + it },
             onRemoveComment = { c -> reviewComments = reviewComments - c },
             onSendReview = {
-                if (chat.sending) {
-                    onShowFeedback("Still sending previous message — wait a moment", QueueFeedbackTone.Warning)
+                if (chat.sending || (chat.isAcp && chat.turnActive)) {
+                    onShowFeedback("Still busy — wait for the current turn to finish", QueueFeedbackTone.Warning)
                 } else {
                     onSendChat(buildReviewMessage(reviewComments))
                     reviewComments = emptyList()
@@ -403,6 +404,14 @@ fun QueueScreen(
     val composerFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var selectedPane by remember(initialPane) { mutableStateOf(initialPane) }
+    val onOpenChatNow by rememberUpdatedState(onOpenChat)
+    var handledInitialPane by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(initialPane) {
+        if (!initialPane.isNullOrBlank() && initialPane != handledInitialPane) {
+            handledInitialPane = initialPane
+            onOpenChatNow(initialPane)
+        }
+    }
     val agents = ui.state.agents
     // Mặc định TẤT CẢ — dòng thời gian luôn của cả chuồng; đây chỉ là ĐÍCH cho ô gõ,
     // đổi bằng cách chạm một tin trên dòng thời gian / một dòng HỘI THOẠI (user 17/9).
@@ -469,11 +478,14 @@ fun QueueScreen(
             // AGENTS, khong lap lai o day.
             // Text status la logic thuan -> ham non-composable queueStatusText;
             // mau phu thuoc ChuColors.current nen van map tai cho goi.
-            val status = queueStatusText(ui)
+            val status = queueStatusText(ui, hostLinkState)
             val statusColor = when {
                 ui.error != null -> colors.error
-                ui.loading || !ui.everLoaded -> colors.textMuted
+                ui.loading || (!ui.everLoaded && hostLinkState !is HostLinkState.Connected) -> colors.textMuted
                 else -> colors.success
+            }
+            val hasElicitationForm = remember(activeElicitation?.rpcId) {
+                hasSimpleElicitationForm(activeElicitation)
             }
             KohiCommandBand(
                 // 1B (duyệt preview 16/10): bỏ tiền tố "OC |" (màu band đã báo loại
@@ -505,11 +517,18 @@ fun QueueScreen(
                     18.sp
                 },
             ) {
+                if (chatOpen && chat.isAcp && chat.turnActive && onCancelAcpTurn != null) {
+                    KohiCompactAction(label = "STOP", onClick = onCancelAcpTurn)
+                }
                 if (chatOpen && chatListState.canScrollForward) {
                     // 4B (duyệt preview 16/10): ↓ "nhảy xuống tin mới nhất" chỉ hiện
                     // khi ĐÃ cuộn lên — dùng scrollToBottom để xuống tận đáy tin cuối.
-                    val headerCount = 1 + if (chat.error != null) 1 else 0
-                    val bottomIdx = headerCount - 1 + chatMessages.size + chatPending.size + (if (chat.blocked != null) 1 else 0)
+                    val bottomIdx = chatBottomIndex(
+                        messageCount = chatMessages.size,
+                        pendingCount = chatPending.size,
+                        hasTailCard = hasElicitationForm || chat.blocked != null,
+                        showAcpRunning = chat.isAcp && chat.turnActive && onCancelAcpTurn != null,
+                    )
                     KohiCompactAction(label = "↓", onClick = {
                         chatScope.launch { if (bottomIdx >= 0) chatListState.scrollToBottom(bottomIdx) }
                     })
@@ -519,6 +538,34 @@ fun QueueScreen(
                 }
                 if (!chatOpen) KohiCompactAction(label = "SYNC", onClick = onRefresh)
                 if (!chatOpen) KohiCompactAction(label = "CFG", onClick = { configOpen = true })
+            }
+
+            if (!chatOpen || chat.isAcp) {
+                when (val hl = hostLinkState) {
+                    is HostLinkState.Error -> Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.error.copy(alpha = 0.14f))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ChuText(
+                            "HostLink: ${hl.message.ifBlank { "disconnected" }}",
+                            style = ChuTypography.current.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        KohiCompactAction(label = "RECONNECT", onClick = onReconnectHostLink)
+                    }
+                    is HostLinkState.Connecting -> KohiNoticeBand(
+                        text = "Connecting to ${hl.hostLabel.ifBlank { "host" }}…",
+                        color = colors.accent,
+                    )
+                    else -> Unit
+                }
             }
 
             // Hoist bằng movableContentOf để đổi bố cục wide-rail ↔ narrow (fold/unfold hoặc
@@ -534,11 +581,12 @@ fun QueueScreen(
                         .onSizeChanged { composerHeightPx = it.height },
                 ) {
                 MachineStrip(machine, preview = true, cells = stripCells)
+                val composerBusy = chat.sending || (chat.isAcp && chat.turnActive)
                 QueueComposer(
                     value = prompt,
                     onValueChange = { prompt = it },
                     agent = chatAgent,
-                    sending = chat.sending,
+                    sending = composerBusy,
                     focusRequester = composerFocus,
                     placeholder = "Reply to ${cleanSessionName(chat.name)}…",
                     sendLabel = "[SEND ↵]",
@@ -570,6 +618,7 @@ fun QueueScreen(
                         }
                     },
                     onSend = {
+                        if (composerBusy) return@QueueComposer
                         val text = prompt.trim()
                         if (text.isEmpty()) return@QueueComposer
                         onSendChat(text)
@@ -786,9 +835,13 @@ fun QueueScreen(
  * Thu tu if LA nghiep vu: loading nuot error (dang quet lai); mau tuong ung
  * van map rieng tai composable.
  */
-private fun queueStatusText(ui: QueueUiState): String = when {
+private fun queueStatusText(
+    ui: QueueUiState,
+    hostLinkState: HostLinkState = HostLinkState.Disconnected,
+): String = when {
     ui.loading -> "SCANNING"
     ui.error != null -> "OFFLINE"
+    !ui.everLoaded && hostLinkState is HostLinkState.Connected -> "LIVE"
     !ui.everLoaded -> "NOT SCANNED"
     else -> "LIVE"
 }

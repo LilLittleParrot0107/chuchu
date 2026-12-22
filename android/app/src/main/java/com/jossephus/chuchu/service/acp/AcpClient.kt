@@ -9,19 +9,21 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -35,18 +37,29 @@ class AcpClient(
     private val stream: HostStream,
     val keeperId: String,
     initialState: AcpSessionState = AcpSessionState(),
+    private val onClosed: ((Throwable) -> Unit)? = null,
 ) : Closeable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeMutex = Mutex()
     private val nextRpcId = AtomicLong(1L)
     private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private val closed = AtomicBoolean(false)
+    private val finalized = AtomicBoolean(false)
+
+    private val stateLock = Any()
+    private var liveAccumulator = AcpTranscriptAccumulator(initialState)
+    private var stagingAccumulator: AcpTranscriptAccumulator? = null
+    private var flushJob: Job? = null
+    private var lastReplayEpoch: Long = Long.MIN_VALUE
 
     @Volatile
     private var cancelling = false
 
     private val _state = MutableStateFlow(initialState)
     val state: StateFlow<AcpSessionState> = _state.asStateFlow()
+
+    private val _closedCause = MutableStateFlow<Throwable?>(null)
+    val closedCause: StateFlow<Throwable?> = _closedCause.asStateFlow()
 
     @Volatile
     var capabilities: JSONObject = JSONObject()
@@ -56,6 +69,25 @@ class AcpClient(
         get() = closed.get()
 
     private val readerJob: Job = scope.launch { runReadLoop() }
+
+    private fun publishStateNowLocked() {
+        flushJob?.cancel()
+        flushJob = null
+        _state.value = liveAccumulator.snapshot()
+    }
+
+    private fun scheduleThrottledPublishLocked() {
+        if (flushJob?.isActive == true) return
+        flushJob = scope.launch {
+            delay(STATE_EMIT_THROTTLE_MS)
+            synchronized(stateLock) {
+                flushJob = null
+                if (!closed.get()) {
+                    _state.value = liveAccumulator.snapshot()
+                }
+            }
+        }
+    }
 
     private suspend fun runReadLoop() {
         val lineBuf = ByteArrayOutputStream(4096)
@@ -114,8 +146,15 @@ class AcpClient(
         val hasId = msg.has("id") && !msg.isNull("id")
 
         when {
-            hasMethod && hasId -> handleServerRequest(msg.opt("id")!!, msg.optCleanString("method"), msg.optJSONObject("params") ?: JSONObject())
-            hasMethod -> handleNotification(msg.optCleanString("method"), msg.optJSONObject("params") ?: JSONObject())
+            hasMethod && hasId -> handleServerRequest(
+                msg.opt("id")!!,
+                msg.optCleanString("method"),
+                msg.optJSONObject("params") ?: JSONObject(),
+            )
+            hasMethod -> handleNotification(
+                msg.optCleanString("method"),
+                msg.optJSONObject("params") ?: JSONObject(),
+            )
             hasId -> handleResponse(msg)
         }
     }
@@ -139,37 +178,104 @@ class AcpClient(
         when (method) {
             "session/update" -> {
                 val update = params.optJSONObject("update") ?: params
-                _state.update { it.applyUpdate(update) }
+                val kind = update.optCleanString("sessionUpdate").ifBlank { update.optCleanString("type") }
+                synchronized(stateLock) {
+                    val staging = stagingAccumulator
+                    if (staging != null) {
+                        staging.applyUpdate(update)
+                        if (kind == "state_update") {
+                            liveAccumulator.applyUpdate(update)
+                            publishStateNowLocked()
+                        }
+                    } else if (liveAccumulator.applyUpdate(update)) {
+                        if (kind == "state_update") {
+                            publishStateNowLocked()
+                        } else {
+                            scheduleThrottledPublishLocked()
+                        }
+                    }
+                }
             }
             "$/cancel_request", "_herdr/resolved" -> {
-                val id = if (params.has("id") && !params.isNull("id")) params.opt("id") else null
+                val id = extractRequestId(params)
                 if (id != null) {
-                    _state.update { it.withRequestResolved(id) }
+                    synchronized(stateLock) {
+                        val liveChanged = liveAccumulator.resolveRequest(id)
+                        stagingAccumulator?.resolveRequest(id)
+                        if (liveChanged) {
+                            publishStateNowLocked()
+                        }
+                    }
                 }
             }
             "_herdr/state" -> {
-                _state.update { it.applyStateUpdate(params) }
+                synchronized(stateLock) {
+                    liveAccumulator.applyStateUpdate(params)
+                    stagingAccumulator?.applyStateUpdate(params)
+                    publishStateNowLocked()
+                }
             }
             "_herdr/agent_exited" -> {
+                val exitCode = when {
+                    params.has("exit_code") && !params.isNull("exit_code") -> params.opt("exit_code")
+                    params.has("exitCode") && !params.isNull("exitCode") -> params.opt("exitCode")
+                    params.has("code") && !params.isNull("code") -> params.opt("code")
+                    else -> null
+                }
                 val reason = params.optCleanString("reason")
                     .ifBlank { params.optCleanString("message") }
                     .ifBlank {
-                        if (params.has("code") && !params.isNull("code")) {
-                            "Agent exited (code ${params.opt("code")})"
+                        if (exitCode != null && exitCode != JSONObject.NULL) {
+                            "Agent exited (code $exitCode)"
                         } else {
                             "Agent exited"
                         }
                     }
-                _state.update { it.withAgentExited(reason) }
+                synchronized(stateLock) {
+                    liveAccumulator.markAgentExited(reason)
+                    stagingAccumulator?.markAgentExited(reason)
+                    publishStateNowLocked()
+                }
+                val err = IOException(reason)
+                val waiters = pending.values.toList()
+                pending.clear()
+                for (w in waiters) {
+                    w.completeExceptionally(err)
+                }
             }
             "_herdr/replay" -> {
-                when {
-                    params.has("replaying") -> _state.update { it.withReplaying(params.optBoolean("replaying")) }
-                    params.has("active") -> _state.update { it.withReplaying(params.optBoolean("active")) }
-                    params.has("done") -> _state.update { it.withReplaying(!params.optBoolean("done")) }
-                }
-                params.optJSONObject("update")?.let { update ->
-                    _state.update { it.applyUpdate(update) }
+                synchronized(stateLock) {
+                    val epoch = if (params.has("epoch") && !params.isNull("epoch")) {
+                        params.optLong("epoch", Long.MIN_VALUE)
+                    } else {
+                        Long.MIN_VALUE
+                    }
+                    if (epoch != Long.MIN_VALUE) {
+                        if (epoch < lastReplayEpoch) return
+                        lastReplayEpoch = epoch
+                    }
+
+                    val activeFlag: Boolean? = when {
+                        params.has("replaying") && !params.isNull("replaying") -> params.optBoolean("replaying")
+                        params.has("active") && !params.isNull("active") -> params.optBoolean("active")
+                        params.has("done") && !params.isNull("done") -> !params.optBoolean("done")
+                        else -> null
+                    }
+                    if (activeFlag != null) {
+                        liveAccumulator.replaying = activeFlag
+                        stagingAccumulator?.replaying = activeFlag
+                    }
+
+                    val update = params.optJSONObject("update")
+                    val target = stagingAccumulator ?: liveAccumulator
+                    val updated = if (update != null) target.applyUpdate(update) else false
+
+                    if (stagingAccumulator == null) {
+                        when {
+                            activeFlag != null -> publishStateNowLocked()
+                            updated -> scheduleThrottledPublishLocked()
+                        }
+                    }
                 }
             }
         }
@@ -179,7 +285,11 @@ class AcpClient(
         when (method) {
             "session/request_permission" -> {
                 val req = parsePermissionRequest(rpcId, params)
-                _state.update { it.withPendingPermission(req) }
+                synchronized(stateLock) {
+                    liveAccumulator.addPendingPermission(req)
+                    stagingAccumulator?.addPendingPermission(req)
+                    publishStateNowLocked()
+                }
             }
             "elicitation/create" -> {
                 val mode = params.optCleanString("mode")
@@ -193,7 +303,11 @@ class AcpClient(
                     message = params.optCleanString("message"),
                     schemaJson = params.optJSONObject("requestedSchema") ?: params.optJSONObject("schema"),
                 )
-                _state.update { it.withPendingElicitation(req) }
+                synchronized(stateLock) {
+                    liveAccumulator.addPendingElicitation(req)
+                    stagingAccumulator?.addPendingElicitation(req)
+                    publishStateNowLocked()
+                }
             }
             else -> sendError(rpcId, -32601, "Method not found: $method")
         }
@@ -208,7 +322,11 @@ class AcpClient(
         }
     }
 
-    private suspend fun sendRequest(method: String, params: JSONObject): JSONObject {
+    private suspend fun sendRequest(
+        method: String,
+        params: JSONObject,
+        timeoutMs: Long? = null,
+    ): JSONObject {
         val id = nextRpcId.getAndIncrement()
         val key = id.toString()
         val deferred = CompletableDeferred<JSONObject>()
@@ -218,13 +336,17 @@ class AcpClient(
             .put("id", id)
             .put("method", method)
             .put("params", params)
-        try {
+        return try {
             sendJson(req)
-        } catch (t: Throwable) {
+            if (timeoutMs != null) {
+                withTimeoutOrNull(timeoutMs) { deferred.await() }
+                    ?: throw IOException("ACP RPC timed out after ${timeoutMs}ms: $method")
+            } else {
+                deferred.await()
+            }
+        } finally {
             pending.remove(key)
-            throw t
         }
-        return deferred.await()
     }
 
     private suspend fun sendNotification(method: String, params: JSONObject) {
@@ -272,7 +394,7 @@ class AcpClient(
                     .put("name", "kohi")
                     .put("version", "1.62"),
             )
-        val result = sendRequest("initialize", params)
+        val result = sendRequest("initialize", params, timeoutMs = CONTROL_TIMEOUT_MS)
         capabilities = result.optJSONObject("agentCapabilities") ?: JSONObject()
         return result
     }
@@ -282,35 +404,81 @@ class AcpClient(
             .put("cwd", cwd)
             .put("mcpServers", JSONArray())
         if (meta != null) params.put("_meta", meta)
-        val result = sendRequest("session/new", params)
+        val result = sendRequest("session/new", params, timeoutMs = SESSION_TIMEOUT_MS)
         val sid = result.optCleanString("sessionId")
         applySessionResponse(sid, cwd, result)
         return sid
     }
 
     suspend fun loadSession(sessionId: String, cwd: String, meta: JSONObject? = null) {
-        _state.update { it.withSessionInfo(sessionId = sessionId, cwd = cwd).withReplaying(true) }
+        synchronized(stateLock) {
+            liveAccumulator.setSessionInfo(sessionId = sessionId, cwd = cwd)
+            liveAccumulator.replaying = true
+            stagingAccumulator = AcpTranscriptAccumulator(
+                AcpSessionState(
+                    sessionId = sessionId,
+                    cwd = cwd,
+                    title = liveAccumulator.title,
+                    configOptions = liveAccumulator.configOptions,
+                    currentModeId = liveAccumulator.currentModeId,
+                    availableCommands = liveAccumulator.availableCommands,
+                    usage = liveAccumulator.usage,
+                    turnActive = liveAccumulator.turnActive,
+                    pendingPermissions = liveAccumulator.pendingPermissionsSnapshot(),
+                    pendingElicitations = liveAccumulator.pendingElicitationsSnapshot(),
+                    replaying = true,
+                    lastActivityMs = liveAccumulator.lastActivityMs,
+                ),
+            )
+            publishStateNowLocked()
+        }
         val params = JSONObject()
             .put("sessionId", sessionId)
             .put("cwd", cwd)
             .put("mcpServers", JSONArray())
         if (meta != null) params.put("_meta", meta)
+        var committed = false
         try {
-            val result = sendRequest("session/load", params)
-            applySessionResponse(sessionId, cwd, result)
+            val result = sendRequest("session/load", params, timeoutMs = SESSION_TIMEOUT_MS)
+            val configOpts = if (result.has("configOptions")) parseConfigOptions(result.optJSONArray("configOptions")) else null
+            val modeId = result.optJSONObject("modes")?.optNullableString("currentModeId")
+                ?: result.optNullableString("currentModeId")
+            synchronized(stateLock) {
+                val staged = stagingAccumulator
+                stagingAccumulator = null
+                if (staged != null) {
+                    staged.applySessionResponse(sessionId, cwd, configOpts, modeId)
+                    staged.replaying = false
+                    liveAccumulator = staged
+                } else {
+                    liveAccumulator.applySessionResponse(sessionId, cwd, configOpts, modeId)
+                    liveAccumulator.replaying = false
+                }
+                committed = true
+                publishStateNowLocked()
+            }
         } finally {
-            _state.update { it.withReplaying(false) }
+            if (!committed) {
+                synchronized(stateLock) {
+                    stagingAccumulator = null
+                    liveAccumulator.replaying = false
+                    publishStateNowLocked()
+                }
+            }
         }
     }
 
     suspend fun resumeSession(sessionId: String, cwd: String, meta: JSONObject? = null) {
-        _state.update { it.withSessionInfo(sessionId = sessionId, cwd = cwd) }
+        synchronized(stateLock) {
+            liveAccumulator.setSessionInfo(sessionId = sessionId, cwd = cwd)
+            publishStateNowLocked()
+        }
         val params = JSONObject()
             .put("sessionId", sessionId)
             .put("cwd", cwd)
             .put("mcpServers", JSONArray())
         if (meta != null) params.put("_meta", meta)
-        val result = sendRequest("session/resume", params)
+        val result = sendRequest("session/resume", params, timeoutMs = SESSION_TIMEOUT_MS)
         applySessionResponse(sessionId, cwd, result)
     }
 
@@ -318,21 +486,24 @@ class AcpClient(
         val configOpts = if (result.has("configOptions")) parseConfigOptions(result.optJSONArray("configOptions")) else null
         val modeId = result.optJSONObject("modes")?.optNullableString("currentModeId")
             ?: result.optNullableString("currentModeId")
-        _state.update { cur ->
-            cur.copy(
-                sessionId = sessionId.ifBlank { cur.sessionId },
-                cwd = cwd.ifBlank { cur.cwd },
-                configOptions = configOpts ?: cur.configOptions,
-                currentModeId = modeId ?: cur.currentModeId,
-            )
+        synchronized(stateLock) {
+            liveAccumulator.applySessionResponse(sessionId, cwd, configOpts, modeId)
+            publishStateNowLocked()
         }
     }
 
     suspend fun prompt(text: String): String {
         cancelling = false
-        val sid = _state.value.sessionId
-        val before = _state.value
-        _state.update { it.withUserEcho(text).withTurnStarted() }
+        val sid = synchronized(stateLock) { liveAccumulator.sessionId }
+        if (sid.isBlank()) {
+            throw IOException("ACP session is not initialized")
+        }
+        val echoId = synchronized(stateLock) {
+            val id = liveAccumulator.appendUserEcho(text)
+            liveAccumulator.markTurnStarted()
+            publishStateNowLocked()
+            id
+        }
         val params = JSONObject()
             .put("sessionId", sid)
             .put(
@@ -344,23 +515,40 @@ class AcpClient(
                 ),
             )
         return try {
-            val result = sendRequest("session/prompt", params)
+            val result = sendRequest("session/prompt", params, timeoutMs = null)
             val stopReason = result.optCleanString("stopReason").ifBlank { "end_turn" }
-            _state.update { it.withTurnEnded(stopReason) }
+            synchronized(stateLock) {
+                liveAccumulator.markTurnEnded(stopReason)
+                publishStateNowLocked()
+            }
             stopReason
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: AcpRpcException) {
             if (cancelling) {
-                _state.update { it.withTurnEnded("cancelled") }
+                synchronized(stateLock) {
+                    liveAccumulator.markTurnEnded("cancelled")
+                    publishStateNowLocked()
+                }
                 return "cancelled"
             }
-            if (e.code == BUSY_ERROR_CODE) {
-                _state.value = before
-            } else {
-                _state.update { it.withTurnEnded("error", error = e.message) }
+            synchronized(stateLock) {
+                if (e.code == BUSY_ERROR_CODE) {
+                    liveAccumulator.removeById(echoId)
+                    liveAccumulator.turnActive = true
+                } else if (liveAccumulator.stopReason != "agent_exited") {
+                    liveAccumulator.markTurnEnded("error", error = e.message)
+                }
+                publishStateNowLocked()
             }
             throw e
         } catch (t: Throwable) {
-            _state.update { it.withTurnEnded("error", error = t.message ?: "Prompt failed") }
+            synchronized(stateLock) {
+                if (liveAccumulator.stopReason != "agent_exited") {
+                    liveAccumulator.markTurnEnded("error", error = t.message ?: "Prompt failed")
+                    publishStateNowLocked()
+                }
+            }
             throw t
         } finally {
             cancelling = false
@@ -369,18 +557,25 @@ class AcpClient(
 
     suspend fun cancel() {
         cancelling = true
-        val sid = _state.value.sessionId
-        val pendingPerm = _state.value.pendingPermission
-        val pendingElic = _state.value.pendingElicitation
-        _state.update { it.withCancelRequested() }
-        if (pendingPerm != null) {
+        val sid: String
+        val pendingPerms: List<AcpPermissionRequest>
+        val pendingElics: List<AcpElicitationRequest>
+        synchronized(stateLock) {
+            sid = liveAccumulator.sessionId
+            pendingPerms = liveAccumulator.pendingPermissionsSnapshot()
+            pendingElics = liveAccumulator.pendingElicitationsSnapshot()
+            liveAccumulator.markCancelRequested()
+            stagingAccumulator?.markCancelRequested()
+            publishStateNowLocked()
+        }
+        for (perm in pendingPerms) {
             runCatching {
-                sendResult(pendingPerm.rpcId, JSONObject().put("outcome", JSONObject().put("outcome", "cancelled")))
+                sendResult(perm.rpcId, JSONObject().put("outcome", JSONObject().put("outcome", "cancelled")))
             }
         }
-        if (pendingElic != null) {
+        for (elic in pendingElics) {
             runCatching {
-                sendResult(pendingElic.rpcId, JSONObject().put("action", "cancel"))
+                sendResult(elic.rpcId, JSONObject().put("action", "cancel"))
             }
         }
         if (sid.isNotBlank()) {
@@ -391,7 +586,7 @@ class AcpClient(
     }
 
     suspend fun setConfigOption(configId: String, value: Any) {
-        val sid = _state.value.sessionId
+        val sid = synchronized(stateLock) { liveAccumulator.sessionId }
         val params = JSONObject()
             .put("sessionId", sid)
             .put("configId", configId)
@@ -399,34 +594,31 @@ class AcpClient(
         if (value is Boolean) {
             params.put("type", "boolean")
         }
-        val result = sendRequest("session/set_config_option", params)
-        if (result.has("configOptions")) {
-            val parsed = parseConfigOptions(result.optJSONArray("configOptions"))
-            _state.update { it.copy(configOptions = parsed) }
-        } else {
-            val valueStr = value.toString()
-            _state.update { cur ->
-                cur.copy(
-                    configOptions = cur.configOptions.map { opt ->
-                        if (opt.id == configId) opt.copy(currentValue = valueStr) else opt
-                    },
-                )
+        val result = sendRequest("session/set_config_option", params, timeoutMs = CONTROL_TIMEOUT_MS)
+        synchronized(stateLock) {
+            if (result.has("configOptions")) {
+                liveAccumulator.configOptions = parseConfigOptions(result.optJSONArray("configOptions"))
+            } else {
+                liveAccumulator.updateConfigOptionValue(configId, value.toString())
             }
+            publishStateNowLocked()
         }
     }
 
     suspend fun setMode(modeId: String) {
-        val sid = _state.value.sessionId
+        val sid = synchronized(stateLock) { liveAccumulator.sessionId }
         val params = JSONObject()
             .put("sessionId", sid)
             .put("modeId", modeId)
-        sendRequest("session/set_mode", params)
-        _state.update { it.copy(currentModeId = modeId) }
+        sendRequest("session/set_mode", params, timeoutMs = CONTROL_TIMEOUT_MS)
+        synchronized(stateLock) {
+            liveAccumulator.currentModeId = modeId
+            publishStateNowLocked()
+        }
     }
 
     suspend fun respondPermission(optionId: String) {
-        val req = _state.value.pendingPermission ?: return
-        _state.update { it.withoutPendingPermission() }
+        val req = synchronized(stateLock) { liveAccumulator.pendingPermission() } ?: return
         sendResult(
             req.rpcId,
             JSONObject().put(
@@ -436,27 +628,50 @@ class AcpClient(
                     .put("optionId", optionId),
             ),
         )
+        synchronized(stateLock) {
+            liveAccumulator.removePendingPermission(req.rpcId)
+            stagingAccumulator?.removePendingPermission(req.rpcId)
+            publishStateNowLocked()
+        }
     }
 
     suspend fun cancelPermission() {
-        val req = _state.value.pendingPermission ?: return
-        _state.update { it.withoutPendingPermission() }
+        val req = synchronized(stateLock) { liveAccumulator.pendingPermission() } ?: return
         sendResult(
             req.rpcId,
             JSONObject().put("outcome", JSONObject().put("outcome", "cancelled")),
         )
+        synchronized(stateLock) {
+            liveAccumulator.removePendingPermission(req.rpcId)
+            stagingAccumulator?.removePendingPermission(req.rpcId)
+            publishStateNowLocked()
+        }
     }
 
     suspend fun respondElicitation(action: String, content: JSONObject? = null) {
-        val req = _state.value.pendingElicitation ?: return
-        _state.update { it.withoutPendingElicitation() }
+        val req = synchronized(stateLock) { liveAccumulator.pendingElicitation() } ?: return
         val result = JSONObject().put("action", action)
         if (content != null) result.put("content", content)
         sendResult(req.rpcId, result)
+        synchronized(stateLock) {
+            liveAccumulator.removePendingElicitation(req.rpcId)
+            stagingAccumulator?.removePendingElicitation(req.rpcId)
+            publishStateNowLocked()
+        }
     }
 
     private fun closeInternal(cause: Throwable) {
         closed.set(true)
+        if (!finalized.compareAndSet(false, true)) return
+        _closedCause.compareAndSet(null, cause)
+        synchronized(stateLock) {
+            flushJob?.cancel()
+            flushJob = null
+            stagingAccumulator = null
+            liveAccumulator.replaying = false
+            liveAccumulator.markDisconnected()
+            _state.value = liveAccumulator.snapshot()
+        }
         val waiters = pending.values.toList()
         pending.clear()
         for (w in waiters) {
@@ -464,10 +679,11 @@ class AcpClient(
         }
         runCatching { stream.close() }
         scope.cancel()
+        runCatching { onClosed?.invoke(cause) }
     }
 
     override fun close() {
-        if (!closed.compareAndSet(false, true)) return
+        closed.set(true)
         readerJob.cancel()
         closeInternal(IOException("ACP client closed"))
     }
@@ -477,12 +693,26 @@ class AcpClient(
         const val BUSY_ERROR_CODE = -32003
         private const val NEWLINE: Byte = 0x0A
         private const val CR: Byte = 0x0D
+        private const val STATE_EMIT_THROTTLE_MS = 40L
+        private const val CONTROL_TIMEOUT_MS = 20_000L
+        private const val SESSION_TIMEOUT_MS = 60_000L
+
+        internal fun extractRequestId(params: JSONObject): Any? {
+            for (key in listOf("requestId", "request_id", "id")) {
+                if (params.has(key) && !params.isNull(key)) {
+                    val v = params.opt(key)
+                    if (v != null && v != JSONObject.NULL) return v
+                }
+            }
+            return null
+        }
 
         suspend fun attach(
             link: HostLink,
             keeper: KeeperSummary,
             sessionIdOverride: String? = null,
             meta: JSONObject? = null,
+            onClosed: ((Throwable) -> Unit)? = null,
         ): AcpClient {
             val resolvedMeta = meta ?: findAgentRoute(keeper.agent)?.sessionMeta
             val stream = link.openStream(
@@ -498,7 +728,7 @@ class AcpClient(
                 turnActive = keeper.turnActive,
                 lastActivityMs = keeper.lastEventAt,
             )
-            val client = AcpClient(stream, keeper.id, initial)
+            val client = AcpClient(stream, keeper.id, initial, onClosed = onClosed)
             try {
                 client.initialize()
                 val targetSid = sessionIdOverride?.takeIf { it.isNotBlank() }
@@ -511,8 +741,9 @@ class AcpClient(
                             client.loadSession(targetSid, keeper.cwd, resolvedMeta)
                         } catch (e: AcpRpcException) {
                             when {
-                                e.code == BUSY_ERROR_CODE && isAlreadyRunning -> {
-                                    // Agent is mid-turn on an already-running keeper: keep stream attached for live updates.
+                                isAlreadyRunning && (e.code == BUSY_ERROR_CODE || keeper.turnActive) -> {
+                                    // Agent is mid-turn on an already-running keeper: do NOT call resumeSession
+                                    // (which could disrupt the live turn); keep stream attached for live updates.
                                 }
                                 else -> {
                                     try {
@@ -523,7 +754,7 @@ class AcpClient(
                                 }
                             }
                         }
-                    } else {
+                    } else if (!(isAlreadyRunning && keeper.turnActive)) {
                         try {
                             client.resumeSession(targetSid, keeper.cwd, resolvedMeta)
                         } catch (resumeErr: AcpRpcException) {

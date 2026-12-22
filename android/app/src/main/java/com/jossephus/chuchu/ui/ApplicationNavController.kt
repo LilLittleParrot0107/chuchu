@@ -697,6 +697,8 @@ private fun QueueDestination(
     val hostCacheKey = "${hostLinkHostId}:${(hostLinkState as? com.jossephus.chuchu.service.hostwire.HostLinkState.Connected)?.hostLabel.orEmpty()}"
     val qUrl by sharedQueueVm.queueUrl.collectAsStateWithLifecycle()
     val qToken by sharedQueueVm.queueToken.collectAsStateWithLifecycle()
+    val chat by sharedQueueVm.chat.collectAsStateWithLifecycle()
+    val chatPendingByPane by sharedQueueVm.pending.collectAsStateWithLifecycle()
     // Reconnect khôn: nghe mạng ở tầng UI rồi đẩy vào VM. Dùng chung với bubble.
     ObserveQueueConnectivity(sharedQueueVm)
     LifecycleResumeEffect(sharedQueueVm) {
@@ -719,18 +721,14 @@ private fun QueueDestination(
         onUsageVisible = sharedQueueVm::setQuotaWanted,
         onRefreshUsage = sharedQueueVm::requestQuotaRefresh,
         onSwitchAgyAccount = sharedQueueVm::switchAgyAccount,
-        chat = sharedQueueVm.chat.collectAsStateWithLifecycle().value,
+        chat = chat,
         chatSeen = sharedQueueVm.chatSeen.collectAsStateWithLifecycle().value,
         onOpenChat = sharedQueueVm::openChat,
         onCloseChat = sharedQueueVm::closeChat,
         onLoadOlderChat = sharedQueueVm::loadOlderChat,
         onRefreshChat = sharedQueueVm::refreshChatNow,
         onSendChat = sharedQueueVm::sendChat,
-        chatPending = run {
-            val pend by sharedQueueVm.pending.collectAsStateWithLifecycle()
-            val pane = sharedQueueVm.chat.collectAsStateWithLifecycle().value.pane
-            pane?.let { pend[it] }.orEmpty()
-        },
+        chatPending = chat.pane?.let { chatPendingByPane[it] }.orEmpty(),
         onRetryPending = { id -> sharedQueueVm.chat.value.pane?.let { sharedQueueVm.retryPending(it, id) } },
         onDismissPending = { id -> sharedQueueVm.chat.value.pane?.let { sharedQueueVm.dismissPending(it, id) } },
         chatDiff = sharedQueueVm.diff.collectAsStateWithLifecycle().value,
@@ -762,6 +760,7 @@ private fun QueueDestination(
         onElicitationAction = sharedQueueVm::respondElicitationAction,
         acpRoutes = sharedQueueVm.acpRoutes.collectAsStateWithLifecycle().value,
         hostLinkState = hostLinkState,
+        onReconnectHostLink = sharedQueueVm::reconnectHostLink,
         hostPorts = sharedQueueVm.hostPorts.collectAsStateWithLifecycle().value,
         portsLoading = sharedQueueVm.portsLoading.collectAsStateWithLifecycle().value,
         onRefreshPorts = sharedQueueVm::refreshHostPorts,

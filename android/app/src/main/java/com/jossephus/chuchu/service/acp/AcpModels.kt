@@ -341,13 +341,19 @@ data class AcpSessionState(
     val availableCommands: List<String> = emptyList(),
     val usage: AcpUsage? = null,
     val turnActive: Boolean = false,
-    val pendingPermission: AcpPermissionRequest? = null,
-    val pendingElicitation: AcpElicitationRequest? = null,
+    val pendingPermissions: List<AcpPermissionRequest> = emptyList(),
+    val pendingElicitations: List<AcpElicitationRequest> = emptyList(),
     val replaying: Boolean = false,
     val lastActivityMs: Long = 0L,
     val stopReason: String? = null,
     val error: String? = null,
 ) {
+    val pendingPermission: AcpPermissionRequest?
+        get() = pendingPermissions.firstOrNull()
+
+    val pendingElicitation: AcpElicitationRequest?
+        get() = pendingElicitations.firstOrNull()
+
     fun applyUpdate(update: JSONObject, nowMs: Long = System.currentTimeMillis()): AcpSessionState {
         val kind = update.optCleanString("sessionUpdate").ifBlank { update.optCleanString("type") }
         return when (kind) {
@@ -403,12 +409,14 @@ data class AcpSessionState(
 
     fun withRequestResolved(rpcId: Any): AcpSessionState {
         val target = rpcId.toString()
-        val clearPerm = pendingPermission?.rpcId?.toString() == target
-        val clearElic = pendingElicitation?.rpcId?.toString() == target
-        if (!clearPerm && !clearElic) return this
+        val nextPerms = pendingPermissions.filterNot { it.rpcId.toString() == target }
+        val nextElics = pendingElicitations.filterNot { it.rpcId.toString() == target }
+        if (nextPerms.size == pendingPermissions.size && nextElics.size == pendingElicitations.size) {
+            return this
+        }
         return copy(
-            pendingPermission = if (clearPerm) null else pendingPermission,
-            pendingElicitation = if (clearElic) null else pendingElicitation,
+            pendingPermissions = nextPerms,
+            pendingElicitations = nextElics,
         )
     }
 
@@ -416,7 +424,7 @@ data class AcpSessionState(
         message: String = "Agent exited",
         nowMs: Long = System.currentTimeMillis(),
     ): AcpSessionState {
-        val base = copy(pendingPermission = null, pendingElicitation = null)
+        val base = copy(pendingPermissions = emptyList(), pendingElicitations = emptyList())
         return if (turnActive) {
             base.withTurnEnded("agent_exited", error = message, nowMs = nowMs)
         } else {
@@ -424,15 +432,29 @@ data class AcpSessionState(
         }
     }
 
-    fun withUserEcho(text: String, nowMs: Long = System.currentTimeMillis()): AcpSessionState {
+    fun withUserEcho(
+        text: String,
+        nowMs: Long = System.currentTimeMillis(),
+        id: String = "echo:${items.size}:$nowMs",
+    ): AcpSessionState {
         val item = AcpTranscriptItem.User(
-            id = "echo:${items.size}:$nowMs",
+            id = id,
             text = text,
             tsMs = nowMs,
             messageId = null,
             isEcho = true,
         )
         return copy(items = items + item, lastActivityMs = nowMs, stopReason = null, error = null)
+    }
+
+    fun withRemovedItem(id: String): AcpSessionState {
+        val idx = items.indexOfFirst { it.id == id }
+        if (idx < 0) return this
+        val next = ArrayList<AcpTranscriptItem>(items.size - 1)
+        for (i in items.indices) {
+            if (i != idx) next.add(items[i])
+        }
+        return copy(items = next)
     }
 
     fun withTurnStarted(nowMs: Long = System.currentTimeMillis()): AcpSessionState =
@@ -457,6 +479,8 @@ data class AcpSessionState(
         return copy(
             items = updatedItems,
             turnActive = false,
+            pendingPermissions = emptyList(),
+            pendingElicitations = emptyList(),
             stopReason = stopReason,
             error = error,
             lastActivityMs = nowMs,
@@ -474,24 +498,60 @@ data class AcpSessionState(
         return copy(
             items = updatedItems,
             turnActive = false,
-            pendingPermission = null,
-            pendingElicitation = null,
+            pendingPermissions = emptyList(),
+            pendingElicitations = emptyList(),
             stopReason = "cancelled",
             lastActivityMs = nowMs,
         )
     }
 
-    fun withPendingPermission(req: AcpPermissionRequest): AcpSessionState =
-        copy(pendingPermission = req)
+    fun withPendingPermission(req: AcpPermissionRequest): AcpSessionState {
+        val key = req.rpcId.toString()
+        val existingIdx = pendingPermissions.indexOfFirst { it.rpcId.toString() == key }
+        val next = if (existingIdx >= 0) {
+            pendingPermissions.replaceAt(existingIdx, req)
+        } else {
+            pendingPermissions + req
+        }
+        return copy(pendingPermissions = next)
+    }
 
-    fun withoutPendingPermission(): AcpSessionState =
-        copy(pendingPermission = null)
+    fun withoutPendingPermission(rpcId: Any? = null): AcpSessionState {
+        if (pendingPermissions.isEmpty()) return this
+        val next = if (rpcId == null) {
+            pendingPermissions.drop(1)
+        } else {
+            val target = rpcId.toString()
+            val filtered = pendingPermissions.filterNot { it.rpcId.toString() == target }
+            if (filtered.size == pendingPermissions.size) return this
+            filtered
+        }
+        return copy(pendingPermissions = next)
+    }
 
-    fun withPendingElicitation(req: AcpElicitationRequest): AcpSessionState =
-        copy(pendingElicitation = req)
+    fun withPendingElicitation(req: AcpElicitationRequest): AcpSessionState {
+        val key = req.rpcId.toString()
+        val existingIdx = pendingElicitations.indexOfFirst { it.rpcId.toString() == key }
+        val next = if (existingIdx >= 0) {
+            pendingElicitations.replaceAt(existingIdx, req)
+        } else {
+            pendingElicitations + req
+        }
+        return copy(pendingElicitations = next)
+    }
 
-    fun withoutPendingElicitation(): AcpSessionState =
-        copy(pendingElicitation = null)
+    fun withoutPendingElicitation(rpcId: Any? = null): AcpSessionState {
+        if (pendingElicitations.isEmpty()) return this
+        val next = if (rpcId == null) {
+            pendingElicitations.drop(1)
+        } else {
+            val target = rpcId.toString()
+            val filtered = pendingElicitations.filterNot { it.rpcId.toString() == target }
+            if (filtered.size == pendingElicitations.size) return this
+            filtered
+        }
+        return copy(pendingElicitations = next)
+    }
 
     fun withReplaying(replaying: Boolean): AcpSessionState =
         copy(replaying = replaying)
@@ -511,22 +571,19 @@ data class AcpSessionState(
         val last = items.lastOrNull()
 
         // Drop duplicate echo when the agent mirrors our optimistic user message.
-        if (last is AcpTranscriptItem.User && last.isEcho) {
-            val matchesFull = last.text == text || last.text.trim() == text.trim()
-            val matchesPrefix = last.text.startsWith(text)
-            if (matchesFull || matchesPrefix) {
-                val replaced = AcpTranscriptItem.User(
-                    id = messageId ?: last.id,
-                    text = text,
-                    tsMs = nowMs,
-                    messageId = messageId,
-                    isEcho = false,
-                )
-                return copy(items = items.dropLast(1) + replaced, lastActivityMs = nowMs)
-            }
+        if (last is AcpTranscriptItem.User && last.isEcho && matchesUserEcho(last.text, text)) {
+            val replaced = AcpTranscriptItem.User(
+                id = messageId ?: last.id,
+                text = text,
+                tsMs = nowMs,
+                messageId = messageId,
+                isEcho = false,
+            )
+            return copy(items = items.dropLast(1) + replaced, lastActivityMs = nowMs)
         }
 
-        if (last is AcpTranscriptItem.User && !last.isEcho && last.messageId == messageId) {
+        // Only merge consecutive user chunks when they share a non-null messageId.
+        if (last is AcpTranscriptItem.User && !last.isEcho && messageId != null && last.messageId == messageId) {
             val merged = last.copy(text = last.text + text, tsMs = nowMs)
             return copy(items = items.dropLast(1) + merged, lastActivityMs = nowMs)
         }
@@ -589,7 +646,7 @@ data class AcpSessionState(
             }
         }
         val last = items.lastOrNull()
-        if (last is AcpTranscriptItem.User && last.isEcho && last.text.trim() == text.trim()) {
+        if (last is AcpTranscriptItem.User && last.isEcho && matchesUserEcho(last.text, text)) {
             val next = AcpTranscriptItem.User(
                 id = messageId ?: last.id,
                 text = text,
@@ -652,51 +709,7 @@ data class AcpSessionState(
         if (toolCallId.isBlank()) return this
         val idx = items.indexOfFirst { it is AcpTranscriptItem.ToolCall && it.toolCallId == toolCallId }
         val existing = if (idx >= 0) items[idx] as AcpTranscriptItem.ToolCall else null
-
-        val newTitle = update.optNullableString("title")
-        val newKind = update.optNullableString("kind")
-        val newStatus = update.optNullableString("status")
-        val rawInputObj = if (update.has("rawInput") && !update.isNull("rawInput")) update.opt("rawInput") else null
-        val rawOutputObj = if (update.has("rawOutput") && !update.isNull("rawOutput")) update.opt("rawOutput") else null
-        val newRawInput = rawInputToString(rawInputObj)
-        val newRawOutput = rawInputToString(rawOutputObj)
-        val newPreview = extractCommandPreview(rawInputObj)
-        val newContentText = extractToolContentText(update.optJSONArray("content"))
-
-        val merged = if (existing == null) {
-            val status = newStatus ?: "pending"
-            AcpTranscriptItem.ToolCall(
-                id = "tc:$toolCallId",
-                toolCallId = toolCallId,
-                title = newTitle.orEmpty(),
-                kind = newKind.orEmpty(),
-                status = status,
-                commandPreview = newPreview,
-                contentText = newContentText,
-                rawInput = newRawInput,
-                rawOutput = newRawOutput,
-                tsMs = nowMs,
-                isError = status == "failed" || status == "error",
-            )
-        } else {
-            val status = newStatus ?: existing.status
-            existing.copy(
-                title = newTitle ?: existing.title,
-                kind = newKind ?: existing.kind,
-                status = status,
-                commandPreview = if (newPreview.isNotBlank()) newPreview else existing.commandPreview,
-                contentText = if (isPatch) {
-                    if (newContentText.isNotBlank()) newContentText else existing.contentText
-                } else {
-                    newContentText.ifBlank { existing.contentText }
-                },
-                rawInput = if (newRawInput.isNotBlank()) newRawInput else existing.rawInput,
-                rawOutput = if (newRawOutput.isNotBlank()) newRawOutput else existing.rawOutput,
-                tsMs = nowMs,
-                isError = status == "failed" || status == "error",
-            )
-        }
-
+        val merged = mergeToolCallItem(existing, toolCallId, update, isPatch, nowMs)
         val nextItems = if (idx >= 0) items.replaceAt(idx, merged) else items + merged
         return copy(items = nextItems, lastActivityMs = nowMs)
     }
@@ -726,20 +739,7 @@ data class AcpSessionState(
     }
 
     private fun applyPlan(update: JSONObject, nowMs: Long): AcpSessionState {
-        val arr = update.optJSONArray("entries") ?: return this
-        val entries = ArrayList<AcpPlanEntry>(arr.length())
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val content = o.optCleanString("content")
-            if (content.isBlank()) continue
-            entries.add(
-                AcpPlanEntry(
-                    content = content,
-                    priority = o.optCleanString("priority").ifBlank { "medium" },
-                    status = o.optCleanString("status").ifBlank { "pending" },
-                ),
-            )
-        }
+        val entries = parsePlanEntries(update) ?: return this
         // Update the most recent Plan item in the current turn if present so live plan ticks stay compact.
         val lastUserIdx = items.indexOfLast { it is AcpTranscriptItem.User }
         val existingPlanIdx = items.indexOfLast { it is AcpTranscriptItem.Plan }
@@ -753,30 +753,729 @@ data class AcpSessionState(
     }
 
     private fun applyUsage(update: JSONObject, nowMs: Long): AcpSessionState {
-        val used = update.optLong("used", -1L)
-        val size = update.optLong("size", update.optLong("max", update.optLong("limit", -1L)))
-        if (used < 0L || size <= 0L) return this
-        val cost = update.optJSONObject("cost")
-        val costAmount = if (cost != null && cost.has("amount") && !cost.isNull("amount")) cost.optDouble("amount") else null
-        val costCurrency = cost?.optNullableString("currency")
-        return copy(
-            usage = AcpUsage(used = used, size = size, costAmount = costAmount, costCurrency = costCurrency),
-            lastActivityMs = nowMs,
-        )
+        val parsed = parseUsageUpdate(update) ?: return this
+        return copy(usage = parsed, lastActivityMs = nowMs)
     }
 
     private fun applyAvailableCommands(update: JSONObject, nowMs: Long): AcpSessionState {
-        val arr = update.optJSONArray("availableCommands") ?: return this
-        val cmds = ArrayList<String>(arr.length())
-        for (i in 0 until arr.length()) {
-            val entry = arr.opt(i)
-            when (entry) {
-                is String -> if (entry.isNotBlank()) cmds.add(entry)
-                is JSONObject -> entry.optCleanString("name").takeIf { it.isNotBlank() }?.let(cmds::add)
-            }
-        }
+        val cmds = parseAvailableCommandsUpdate(update) ?: return this
         return copy(availableCommands = cmds, lastActivityMs = nowMs)
     }
+}
+
+/**
+ * Mutable O(1) transcript accumulator backed by an [ArrayList] and [HashMap] indices for
+ * `toolCallId`, `messageId`, and item `id`. Used by [AcpClient] for replay staging and live
+ * streaming so 1,851+ item replays run in O(N) total time instead of O(N^2).
+ */
+internal class AcpTranscriptAccumulator(initial: AcpSessionState = AcpSessionState()) {
+    var sessionId: String = initial.sessionId
+    var cwd: String = initial.cwd
+    var title: String = initial.title
+    var plan: List<AcpPlanEntry> = initial.plan
+    var configOptions: List<AcpConfigOption> = initial.configOptions
+    var currentModeId: String = initial.currentModeId
+    var availableCommands: List<String> = initial.availableCommands
+    var usage: AcpUsage? = initial.usage
+    var turnActive: Boolean = initial.turnActive
+    var replaying: Boolean = initial.replaying
+    var lastActivityMs: Long = initial.lastActivityMs
+    var stopReason: String? = initial.stopReason
+    var error: String? = initial.error
+
+    private val items = ArrayList<AcpTranscriptItem>(initial.items.size.coerceAtLeast(16))
+    private val idIndex = HashMap<String, Int>()
+    private val toolCallIndex = HashMap<String, Int>()
+    private val userMsgIndex = HashMap<String, Int>()
+    private val assistantMsgIndex = HashMap<String, Int>()
+    private val thoughtMsgIndex = HashMap<String, Int>()
+    private var lastUserIdx: Int = -1
+    private var lastPlanIdx: Int = -1
+    private var nextSeq: Long = initial.items.size.toLong()
+
+    private val pendingPermissions = ArrayList<AcpPermissionRequest>(initial.pendingPermissions)
+    private val pendingElicitations = ArrayList<AcpElicitationRequest>(initial.pendingElicitations)
+
+    init {
+        for (item in initial.items) {
+            appendItem(item)
+        }
+    }
+
+    val itemCount: Int get() = items.size
+
+    fun pendingPermission(): AcpPermissionRequest? = pendingPermissions.firstOrNull()
+
+    fun pendingElicitation(): AcpElicitationRequest? = pendingElicitations.firstOrNull()
+
+    fun pendingPermissionsSnapshot(): List<AcpPermissionRequest> = ArrayList(pendingPermissions)
+
+    fun pendingElicitationsSnapshot(): List<AcpElicitationRequest> = ArrayList(pendingElicitations)
+
+    fun snapshot(): AcpSessionState = AcpSessionState(
+        sessionId = sessionId,
+        cwd = cwd,
+        title = title,
+        items = ArrayList(items),
+        plan = plan,
+        configOptions = configOptions,
+        currentModeId = currentModeId,
+        availableCommands = availableCommands,
+        usage = usage,
+        turnActive = turnActive,
+        pendingPermissions = ArrayList(pendingPermissions),
+        pendingElicitations = ArrayList(pendingElicitations),
+        replaying = replaying,
+        lastActivityMs = lastActivityMs,
+        stopReason = stopReason,
+        error = error,
+    )
+
+    fun applyUpdate(update: JSONObject, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val kind = update.optCleanString("sessionUpdate").ifBlank { update.optCleanString("type") }
+        return when (kind) {
+            "user_message_chunk" -> applyUserChunk(update, nowMs)
+            "agent_message_chunk" -> applyAssistantChunk(update, nowMs)
+            "agent_thought_chunk" -> applyThoughtChunk(update, nowMs)
+            "user_message" -> applyUserUpsert(update, nowMs)
+            "agent_message" -> applyAssistantUpsert(update, nowMs)
+            "agent_thought" -> applyThoughtUpsert(update, nowMs)
+            "tool_call" -> applyToolCall(update, isPatch = false, nowMs = nowMs)
+            "tool_call_update" -> applyToolCall(update, isPatch = true, nowMs = nowMs)
+            "tool_call_content_chunk" -> applyToolCallContentChunk(update, nowMs)
+            "plan", "plan_update" -> applyPlan(update, nowMs)
+            "config_option_update" -> {
+                configOptions = parseConfigOptions(update.optJSONArray("configOptions"))
+                lastActivityMs = nowMs
+                true
+            }
+            "current_mode_update" -> {
+                currentModeId = update.optCleanString("currentModeId")
+                    .ifBlank { update.optCleanString("modeId") }
+                lastActivityMs = nowMs
+                true
+            }
+            "session_info_update" -> {
+                title = update.optNullableString("title") ?: title
+                cwd = update.optNullableString("cwd") ?: cwd
+                lastActivityMs = nowMs
+                true
+            }
+            "usage_update" -> {
+                val parsed = parseUsageUpdate(update) ?: return false
+                usage = parsed
+                lastActivityMs = nowMs
+                true
+            }
+            "available_commands_update" -> {
+                val cmds = parseAvailableCommandsUpdate(update) ?: return false
+                availableCommands = cmds
+                lastActivityMs = nowMs
+                true
+            }
+            "state_update" -> {
+                applyStateUpdate(update, nowMs)
+                true
+            }
+            else -> false
+        }
+    }
+
+    fun applyStateUpdate(params: JSONObject, nowMs: Long = System.currentTimeMillis()) {
+        turnActive = when {
+            params.has("turnActive") && !params.isNull("turnActive") -> params.optBoolean("turnActive")
+            params.has("turn_active") && !params.isNull("turn_active") -> params.optBoolean("turn_active")
+            params.has("active") && !params.isNull("active") -> params.optBoolean("active")
+            else -> turnActive
+        }
+        stopReason = when {
+            params.has("stopReason") -> params.optNullableString("stopReason")
+            params.has("stop_reason") -> params.optNullableString("stop_reason")
+            else -> stopReason
+        }
+        lastActivityMs = nowMs
+    }
+
+    fun appendUserEcho(text: String, nowMs: Long = System.currentTimeMillis()): String {
+        val id = "echo:${nextSeq++}:$nowMs"
+        val item = AcpTranscriptItem.User(
+            id = id,
+            text = text,
+            tsMs = nowMs,
+            messageId = null,
+            isEcho = true,
+        )
+        appendItem(item)
+        lastActivityMs = nowMs
+        stopReason = null
+        error = null
+        return id
+    }
+
+    fun removeById(id: String): Boolean {
+        val idx = idIndex[id] ?: return false
+        val removed = items.removeAt(idx)
+        if (idx == items.size) {
+            idIndex.remove(removed.id)
+            when (removed) {
+                is AcpTranscriptItem.User -> {
+                    userMsgIndex.remove(removed.id)
+                    removed.messageId?.let { userMsgIndex.remove(it) }
+                    if (lastUserIdx == idx) {
+                        lastUserIdx = items.indexOfLast { it is AcpTranscriptItem.User }
+                    }
+                }
+                is AcpTranscriptItem.Assistant -> {
+                    assistantMsgIndex.remove(removed.id)
+                    removed.messageId?.let { assistantMsgIndex.remove(it) }
+                }
+                is AcpTranscriptItem.Thought -> {
+                    thoughtMsgIndex.remove(removed.id)
+                    removed.messageId?.let { thoughtMsgIndex.remove(it) }
+                }
+                is AcpTranscriptItem.ToolCall -> {
+                    toolCallIndex.remove(removed.toolCallId)
+                }
+                is AcpTranscriptItem.Plan -> {
+                    if (lastPlanIdx == idx) {
+                        lastPlanIdx = items.indexOfLast { it is AcpTranscriptItem.Plan }
+                    }
+                }
+                is AcpTranscriptItem.StopNote -> Unit
+            }
+        } else {
+            rebuildIndices()
+        }
+        return true
+    }
+
+    fun markTurnStarted(nowMs: Long = System.currentTimeMillis()) {
+        turnActive = true
+        stopReason = null
+        error = null
+        lastActivityMs = nowMs
+    }
+
+    fun markTurnEnded(
+        stopReason: String,
+        error: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        if (error != null && error.isNotBlank()) {
+            appendItem(
+                AcpTranscriptItem.StopNote(
+                    id = "stop:${nextSeq++}:$nowMs",
+                    stopReason = stopReason,
+                    message = error,
+                    isError = true,
+                    tsMs = nowMs,
+                ),
+            )
+        }
+        turnActive = false
+        pendingPermissions.clear()
+        pendingElicitations.clear()
+        this.stopReason = stopReason
+        this.error = error
+        lastActivityMs = nowMs
+    }
+
+    fun markCancelRequested(nowMs: Long = System.currentTimeMillis()) {
+        for (i in items.indices) {
+            val item = items[i]
+            if (item is AcpTranscriptItem.ToolCall && item.status.isInFlightToolStatus()) {
+                items[i] = item.copy(status = "cancelled", tsMs = nowMs)
+            }
+        }
+        turnActive = false
+        pendingPermissions.clear()
+        pendingElicitations.clear()
+        stopReason = "cancelled"
+        lastActivityMs = nowMs
+    }
+
+    fun markAgentExited(
+        message: String = "Agent exited",
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        pendingPermissions.clear()
+        pendingElicitations.clear()
+        if (turnActive) {
+            markTurnEnded("agent_exited", error = message, nowMs = nowMs)
+        } else {
+            stopReason = "agent_exited"
+            error = message
+            lastActivityMs = nowMs
+        }
+    }
+
+    fun markDisconnected() {
+        if (turnActive) {
+            turnActive = false
+        }
+    }
+
+    fun addPendingPermission(req: AcpPermissionRequest) {
+        val key = req.rpcId.toString()
+        val idx = pendingPermissions.indexOfFirst { it.rpcId.toString() == key }
+        if (idx >= 0) {
+            pendingPermissions[idx] = req
+        } else {
+            pendingPermissions.add(req)
+        }
+    }
+
+    fun removePendingPermission(rpcId: Any? = null): AcpPermissionRequest? {
+        if (pendingPermissions.isEmpty()) return null
+        return if (rpcId == null) {
+            pendingPermissions.removeAt(0)
+        } else {
+            val target = rpcId.toString()
+            val idx = pendingPermissions.indexOfFirst { it.rpcId.toString() == target }
+            if (idx >= 0) pendingPermissions.removeAt(idx) else null
+        }
+    }
+
+    fun addPendingElicitation(req: AcpElicitationRequest) {
+        val key = req.rpcId.toString()
+        val idx = pendingElicitations.indexOfFirst { it.rpcId.toString() == key }
+        if (idx >= 0) {
+            pendingElicitations[idx] = req
+        } else {
+            pendingElicitations.add(req)
+        }
+    }
+
+    fun removePendingElicitation(rpcId: Any? = null): AcpElicitationRequest? {
+        if (pendingElicitations.isEmpty()) return null
+        return if (rpcId == null) {
+            pendingElicitations.removeAt(0)
+        } else {
+            val target = rpcId.toString()
+            val idx = pendingElicitations.indexOfFirst { it.rpcId.toString() == target }
+            if (idx >= 0) pendingElicitations.removeAt(idx) else null
+        }
+    }
+
+    fun resolveRequest(rpcId: Any): Boolean {
+        val target = rpcId.toString()
+        val removedPerm = pendingPermissions.removeAll { it.rpcId.toString() == target }
+        val removedElic = pendingElicitations.removeAll { it.rpcId.toString() == target }
+        return removedPerm || removedElic
+    }
+
+    fun setSessionInfo(sessionId: String, cwd: String = this.cwd, title: String = this.title) {
+        this.sessionId = sessionId
+        this.cwd = cwd
+        this.title = title
+    }
+
+    fun applySessionResponse(
+        sessionId: String,
+        cwd: String,
+        configOptions: List<AcpConfigOption>?,
+        currentModeId: String?,
+    ) {
+        if (sessionId.isNotBlank()) this.sessionId = sessionId
+        if (cwd.isNotBlank()) this.cwd = cwd
+        if (configOptions != null) this.configOptions = configOptions
+        if (currentModeId != null) this.currentModeId = currentModeId
+    }
+
+    fun updateConfigOptionValue(configId: String, value: String) {
+        configOptions = configOptions.map { opt ->
+            if (opt.id == configId) opt.copy(currentValue = value) else opt
+        }
+    }
+
+    private fun applyUserChunk(update: JSONObject, nowMs: Long): Boolean {
+        val text = extractContentText(update.opt("content"))
+        if (text.isEmpty()) return false
+        val messageId = update.optNullableString("messageId")
+        val lastIdx = items.lastIndex
+        val last = if (lastIdx >= 0) items[lastIdx] else null
+
+        if (last is AcpTranscriptItem.User && last.isEcho && matchesUserEcho(last.text, text)) {
+            val replaced = AcpTranscriptItem.User(
+                id = messageId ?: last.id,
+                text = text,
+                tsMs = nowMs,
+                messageId = messageId,
+                isEcho = false,
+            )
+            replaceItem(lastIdx, replaced)
+            lastActivityMs = nowMs
+            return true
+        }
+
+        if (last is AcpTranscriptItem.User && !last.isEcho && messageId != null && last.messageId == messageId) {
+            replaceItem(lastIdx, last.copy(text = last.text + text, tsMs = nowMs))
+            lastActivityMs = nowMs
+            return true
+        }
+
+        val item = AcpTranscriptItem.User(
+            id = messageId ?: "u:${nextSeq++}:$nowMs",
+            text = text,
+            tsMs = nowMs,
+            messageId = messageId,
+            isEcho = false,
+        )
+        appendItem(item)
+        lastActivityMs = nowMs
+        return true
+    }
+
+    private fun applyAssistantChunk(update: JSONObject, nowMs: Long): Boolean {
+        val text = extractContentText(update.opt("content"))
+        if (text.isEmpty()) return false
+        val messageId = update.optNullableString("messageId")
+        val lastIdx = items.lastIndex
+        val last = if (lastIdx >= 0) items[lastIdx] else null
+        if (last is AcpTranscriptItem.Assistant && last.messageId == messageId) {
+            replaceItem(lastIdx, last.copy(text = last.text + text, tsMs = nowMs))
+            lastActivityMs = nowMs
+            return true
+        }
+        val item = AcpTranscriptItem.Assistant(
+            id = messageId ?: "a:${nextSeq++}:$nowMs",
+            text = text,
+            tsMs = nowMs,
+            messageId = messageId,
+        )
+        appendItem(item)
+        lastActivityMs = nowMs
+        return true
+    }
+
+    private fun applyThoughtChunk(update: JSONObject, nowMs: Long): Boolean {
+        val text = extractContentText(update.opt("content"))
+        if (text.isEmpty()) return false
+        val messageId = update.optNullableString("messageId")
+        val lastIdx = items.lastIndex
+        val last = if (lastIdx >= 0) items[lastIdx] else null
+        if (last is AcpTranscriptItem.Thought && last.messageId == messageId) {
+            replaceItem(lastIdx, last.copy(text = last.text + text, tsMs = nowMs))
+            lastActivityMs = nowMs
+            return true
+        }
+        val item = AcpTranscriptItem.Thought(
+            id = messageId ?: "t:${nextSeq++}:$nowMs",
+            text = text,
+            tsMs = nowMs,
+            messageId = messageId,
+        )
+        appendItem(item)
+        lastActivityMs = nowMs
+        return true
+    }
+
+    private fun applyUserUpsert(update: JSONObject, nowMs: Long): Boolean {
+        val text = extractContentText(update.opt("content"))
+        val messageId = update.optNullableString("messageId") ?: update.optNullableString("id")
+        if (messageId != null) {
+            val idx = userMsgIndex[messageId]
+            if (idx != null && idx < items.size) {
+                val existing = items[idx] as? AcpTranscriptItem.User
+                if (existing != null) {
+                    replaceItem(idx, existing.copy(text = text, tsMs = nowMs, isEcho = false))
+                    lastActivityMs = nowMs
+                    return true
+                }
+            }
+        }
+        val lastIdx = items.lastIndex
+        val last = if (lastIdx >= 0) items[lastIdx] else null
+        if (last is AcpTranscriptItem.User && last.isEcho && matchesUserEcho(last.text, text)) {
+            val next = AcpTranscriptItem.User(
+                id = messageId ?: last.id,
+                text = text,
+                tsMs = nowMs,
+                messageId = messageId,
+                isEcho = false,
+            )
+            replaceItem(lastIdx, next)
+            lastActivityMs = nowMs
+            return true
+        }
+        val item = AcpTranscriptItem.User(
+            id = messageId ?: "u:${nextSeq++}:$nowMs",
+            text = text,
+            tsMs = nowMs,
+            messageId = messageId,
+            isEcho = false,
+        )
+        appendItem(item)
+        lastActivityMs = nowMs
+        return true
+    }
+
+    private fun applyAssistantUpsert(update: JSONObject, nowMs: Long): Boolean {
+        val text = extractContentText(update.opt("content"))
+        val messageId = update.optNullableString("messageId") ?: update.optNullableString("id")
+        if (messageId != null) {
+            val idx = assistantMsgIndex[messageId]
+            if (idx != null && idx < items.size) {
+                val existing = items[idx] as? AcpTranscriptItem.Assistant
+                if (existing != null) {
+                    replaceItem(idx, existing.copy(text = text, tsMs = nowMs))
+                    lastActivityMs = nowMs
+                    return true
+                }
+            }
+        }
+        val item = AcpTranscriptItem.Assistant(
+            id = messageId ?: "a:${nextSeq++}:$nowMs",
+            text = text,
+            tsMs = nowMs,
+            messageId = messageId,
+        )
+        appendItem(item)
+        lastActivityMs = nowMs
+        return true
+    }
+
+    private fun applyThoughtUpsert(update: JSONObject, nowMs: Long): Boolean {
+        val text = extractContentText(update.opt("content"))
+        val messageId = update.optNullableString("messageId") ?: update.optNullableString("id")
+        if (messageId != null) {
+            val idx = thoughtMsgIndex[messageId]
+            if (idx != null && idx < items.size) {
+                val existing = items[idx] as? AcpTranscriptItem.Thought
+                if (existing != null) {
+                    replaceItem(idx, existing.copy(text = text, tsMs = nowMs))
+                    lastActivityMs = nowMs
+                    return true
+                }
+            }
+        }
+        val item = AcpTranscriptItem.Thought(
+            id = messageId ?: "t:${nextSeq++}:$nowMs",
+            text = text,
+            tsMs = nowMs,
+            messageId = messageId,
+        )
+        appendItem(item)
+        lastActivityMs = nowMs
+        return true
+    }
+
+    private fun applyToolCall(update: JSONObject, isPatch: Boolean, nowMs: Long): Boolean {
+        val toolCallId = update.optCleanString("toolCallId").ifBlank { update.optCleanString("id") }
+        if (toolCallId.isBlank()) return false
+        val idx = toolCallIndex[toolCallId]
+        val existing = if (idx != null && idx < items.size) items[idx] as? AcpTranscriptItem.ToolCall else null
+        val merged = mergeToolCallItem(existing, toolCallId, update, isPatch, nowMs)
+        if (idx != null && existing != null) {
+            replaceItem(idx, merged)
+        } else {
+            appendItem(merged)
+        }
+        lastActivityMs = nowMs
+        return true
+    }
+
+    private fun applyToolCallContentChunk(update: JSONObject, nowMs: Long): Boolean {
+        val toolCallId = update.optCleanString("toolCallId").ifBlank { update.optCleanString("id") }
+        if (toolCallId.isBlank()) return false
+        val chunk = extractToolContentChunkText(update)
+        if (chunk.isEmpty()) return false
+
+        val idx = toolCallIndex[toolCallId]
+        val existing = if (idx != null && idx < items.size) items[idx] as? AcpTranscriptItem.ToolCall else null
+        if (idx != null && existing != null) {
+            replaceItem(idx, existing.copy(contentText = existing.contentText + chunk, tsMs = nowMs))
+        } else {
+            appendItem(
+                AcpTranscriptItem.ToolCall(
+                    id = "tc:$toolCallId",
+                    toolCallId = toolCallId,
+                    title = "",
+                    kind = "",
+                    status = "in_progress",
+                    contentText = chunk,
+                    tsMs = nowMs,
+                ),
+            )
+        }
+        lastActivityMs = nowMs
+        return true
+    }
+
+    private fun applyPlan(update: JSONObject, nowMs: Long): Boolean {
+        val entries = parsePlanEntries(update) ?: return false
+        if (lastPlanIdx > lastUserIdx && lastPlanIdx >= 0 && lastPlanIdx < items.size) {
+            val prev = items[lastPlanIdx] as? AcpTranscriptItem.Plan
+            if (prev != null) {
+                replaceItem(lastPlanIdx, prev.copy(entries = entries, tsMs = nowMs))
+            } else {
+                appendItem(AcpTranscriptItem.Plan(id = "plan:${nextSeq++}:$nowMs", entries = entries, tsMs = nowMs))
+            }
+        } else {
+            appendItem(AcpTranscriptItem.Plan(id = "plan:${nextSeq++}:$nowMs", entries = entries, tsMs = nowMs))
+        }
+        plan = entries
+        lastActivityMs = nowMs
+        return true
+    }
+
+    private fun appendItem(item: AcpTranscriptItem) {
+        val idx = items.size
+        items.add(item)
+        indexItem(idx, item)
+    }
+
+    private fun replaceItem(idx: Int, item: AcpTranscriptItem) {
+        val prev = items[idx]
+        if (prev.id != item.id) {
+            idIndex.remove(prev.id)
+            if (prev is AcpTranscriptItem.User) userMsgIndex.remove(prev.id)
+            if (prev is AcpTranscriptItem.Assistant) assistantMsgIndex.remove(prev.id)
+            if (prev is AcpTranscriptItem.Thought) thoughtMsgIndex.remove(prev.id)
+        }
+        items[idx] = item
+        indexItem(idx, item)
+    }
+
+    private fun indexItem(idx: Int, item: AcpTranscriptItem) {
+        idIndex[item.id] = idx
+        when (item) {
+            is AcpTranscriptItem.User -> {
+                if (idx > lastUserIdx) lastUserIdx = idx
+                userMsgIndex[item.id] = idx
+                item.messageId?.let { userMsgIndex[it] = idx }
+            }
+            is AcpTranscriptItem.Assistant -> {
+                assistantMsgIndex[item.id] = idx
+                item.messageId?.let { assistantMsgIndex[it] = idx }
+            }
+            is AcpTranscriptItem.Thought -> {
+                thoughtMsgIndex[item.id] = idx
+                item.messageId?.let { thoughtMsgIndex[it] = idx }
+            }
+            is AcpTranscriptItem.ToolCall -> {
+                toolCallIndex[item.toolCallId] = idx
+            }
+            is AcpTranscriptItem.Plan -> {
+                if (idx > lastPlanIdx) lastPlanIdx = idx
+            }
+            is AcpTranscriptItem.StopNote -> Unit
+        }
+    }
+
+    private fun rebuildIndices() {
+        idIndex.clear()
+        toolCallIndex.clear()
+        userMsgIndex.clear()
+        assistantMsgIndex.clear()
+        thoughtMsgIndex.clear()
+        lastUserIdx = -1
+        lastPlanIdx = -1
+        for (i in items.indices) {
+            indexItem(i, items[i])
+        }
+    }
+}
+
+private fun matchesUserEcho(echoText: String, incomingText: String): Boolean {
+    if (echoText == incomingText || echoText.trim() == incomingText.trim()) return true
+    if (incomingText.isNotEmpty() && echoText.startsWith(incomingText)) return true
+    val trimmedEcho = echoText.trimStart()
+    val trimmedIncoming = incomingText.trimStart()
+    return trimmedIncoming.isNotEmpty() && trimmedEcho.startsWith(trimmedIncoming)
+}
+
+private fun mergeToolCallItem(
+    existing: AcpTranscriptItem.ToolCall?,
+    toolCallId: String,
+    update: JSONObject,
+    isPatch: Boolean,
+    nowMs: Long,
+): AcpTranscriptItem.ToolCall {
+    val newTitle = update.optNullableString("title")
+    val newKind = update.optNullableString("kind")
+    val newStatus = update.optNullableString("status")
+    val rawInputObj = if (update.has("rawInput") && !update.isNull("rawInput")) update.opt("rawInput") else null
+    val rawOutputObj = if (update.has("rawOutput") && !update.isNull("rawOutput")) update.opt("rawOutput") else null
+    val newRawInput = rawInputToString(rawInputObj)
+    val newRawOutput = rawInputToString(rawOutputObj)
+    val newPreview = extractCommandPreview(rawInputObj)
+    val newContentText = extractToolContentText(update.optJSONArray("content"))
+
+    return if (existing == null) {
+        val status = newStatus ?: "pending"
+        AcpTranscriptItem.ToolCall(
+            id = "tc:$toolCallId",
+            toolCallId = toolCallId,
+            title = newTitle.orEmpty(),
+            kind = newKind.orEmpty(),
+            status = status,
+            commandPreview = newPreview,
+            contentText = newContentText,
+            rawInput = newRawInput,
+            rawOutput = newRawOutput,
+            tsMs = nowMs,
+            isError = status == "failed" || status == "error",
+        )
+    } else {
+        val status = newStatus ?: existing.status
+        existing.copy(
+            title = newTitle ?: existing.title,
+            kind = newKind ?: existing.kind,
+            status = status,
+            commandPreview = if (newPreview.isNotBlank()) newPreview else existing.commandPreview,
+            contentText = if (isPatch) {
+                if (newContentText.isNotBlank()) newContentText else existing.contentText
+            } else {
+                newContentText.ifBlank { existing.contentText }
+            },
+            rawInput = if (newRawInput.isNotBlank()) newRawInput else existing.rawInput,
+            rawOutput = if (newRawOutput.isNotBlank()) newRawOutput else existing.rawOutput,
+            tsMs = nowMs,
+            isError = status == "failed" || status == "error",
+        )
+    }
+}
+
+private fun parsePlanEntries(update: JSONObject): List<AcpPlanEntry>? {
+    val arr = update.optJSONArray("entries") ?: return null
+    val entries = ArrayList<AcpPlanEntry>(arr.length())
+    for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        val content = o.optCleanString("content")
+        if (content.isBlank()) continue
+        entries.add(
+            AcpPlanEntry(
+                content = content,
+                priority = o.optCleanString("priority").ifBlank { "medium" },
+                status = o.optCleanString("status").ifBlank { "pending" },
+            ),
+        )
+    }
+    return entries
+}
+
+private fun parseUsageUpdate(update: JSONObject): AcpUsage? {
+    val used = update.optLong("used", -1L)
+    val size = update.optLong("size", update.optLong("max", update.optLong("limit", -1L)))
+    if (used < 0L || size <= 0L) return null
+    val cost = update.optJSONObject("cost")
+    val costAmount = if (cost != null && cost.has("amount") && !cost.isNull("amount")) cost.optDouble("amount") else null
+    val costCurrency = cost?.optNullableString("currency")
+    return AcpUsage(used = used, size = size, costAmount = costAmount, costCurrency = costCurrency)
+}
+
+private fun parseAvailableCommandsUpdate(update: JSONObject): List<String>? {
+    val arr = update.optJSONArray("availableCommands") ?: return null
+    val cmds = ArrayList<String>(arr.length())
+    for (i in 0 until arr.length()) {
+        val entry = arr.opt(i)
+        when (entry) {
+            is String -> if (entry.isNotBlank()) cmds.add(entry)
+            is JSONObject -> entry.optCleanString("name").takeIf { it.isNotBlank() }?.let(cmds::add)
+        }
+    }
+    return cmds
 }
 
 private fun String.isInFlightToolStatus(): Boolean =
@@ -811,10 +1510,23 @@ private fun extractContentBlockText(obj: JSONObject): String {
     val type = obj.optCleanString("type")
     return when (type) {
         "text" -> obj.optCleanString("text")
-        "resource_link" -> obj.optCleanString("name").ifBlank { obj.optCleanString("uri") }
+        "image" -> "[image]"
+        "audio" -> "[audio]"
+        "terminal" -> {
+            val text = obj.optCleanString("text")
+                .ifBlank { obj.optCleanString("output") }
+                .ifBlank { obj.optCleanString("command") }
+            val tid = obj.optCleanString("terminalId").ifBlank { obj.optCleanString("terminal_id") }
+            when {
+                text.isNotBlank() -> text
+                tid.isNotBlank() -> "[terminal: $tid]"
+                else -> "[terminal]"
+            }
+        }
+        "resource_link" -> obj.optCleanString("name").ifBlank { obj.optCleanString("uri") }.ifBlank { "[resource]" }
         "resource" -> obj.optJSONObject("resource")?.let { res ->
             res.optCleanString("text").ifBlank { res.optCleanString("uri") }
-        }.orEmpty()
+        }.orEmpty().ifBlank { "[resource]" }
         "diff" -> formatDiffBlock(obj)
         "content" -> extractContentText(obj.opt("content"))
         else -> obj.optCleanString("text")

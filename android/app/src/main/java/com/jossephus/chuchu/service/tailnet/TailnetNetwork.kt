@@ -154,10 +154,19 @@ private class OkHttpUrlConnection(
             throw IOException("Disconnected")
         }
         val r = newCall.execute()
+        if (disconnected) {
+            r.close()
+            throw IOException("Disconnected")
+        }
         if (r.code == 304 || r.code == 204) {
             r.body?.close()
         }
         response = r
+        if (disconnected) {
+            response = null
+            r.close()
+            throw IOException("Disconnected")
+        }
         return r
     }
 

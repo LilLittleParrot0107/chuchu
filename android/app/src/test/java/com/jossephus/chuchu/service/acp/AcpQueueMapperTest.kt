@@ -51,15 +51,17 @@ class AcpQueueMapperTest {
             keeper(turnActive = true),
             AcpSessionState(
                 turnActive = true,
-                pendingPermission = AcpPermissionRequest(
-                    rpcId = 1,
-                    sessionId = "s1",
-                    toolCallId = "tc1",
-                    title = "Bash",
-                    kind = "execute",
-                    commandPreview = "ls",
-                    detail = listOf("ls"),
-                    options = emptyList(),
+                pendingPermissions = listOf(
+                    AcpPermissionRequest(
+                        rpcId = 1,
+                        sessionId = "s1",
+                        toolCallId = "tc1",
+                        title = "Bash",
+                        kind = "execute",
+                        commandPreview = "ls",
+                        detail = listOf("ls"),
+                        options = emptyList(),
+                    ),
                 ),
             ),
         )
@@ -102,7 +104,7 @@ class AcpQueueMapperTest {
                 ),
         )
 
-        val chat = toChatUiState(keeper(), AcpSessionState(sessionId = "s1", pendingPermission = allowAlwaysReq))
+        val chat = toChatUiState(keeper(), AcpSessionState(sessionId = "s1", pendingPermissions = listOf(allowAlwaysReq)))
         assertTrue(chat.isAcp)
         assertEquals("acp:k1", chat.pane)
         val prompt = chat.blocked
@@ -202,7 +204,7 @@ class AcpQueueMapperTest {
             message = "Provide deployment environment",
             schemaJson = JSONObject().put("type", "object"),
         )
-        val chat = toChatUiState(keeper(), AcpSessionState(sessionId = "s1", pendingElicitation = elic))
+        val chat = toChatUiState(keeper(), AcpSessionState(sessionId = "s1", pendingElicitations = listOf(elic)))
         val prompt = chat.blocked
         assertNotNull(prompt)
         assertEquals("Input requested", prompt!!.title)
@@ -231,9 +233,56 @@ class AcpQueueMapperTest {
         )
         val both = toChatUiState(
             keeper(),
-            AcpSessionState(sessionId = "s1", pendingPermission = perm, pendingElicitation = elic),
+            AcpSessionState(
+                sessionId = "s1",
+                pendingPermissions = listOf(perm),
+                pendingElicitations = listOf(elic),
+            ),
         )
         assertEquals("permission", both.blocked?.kind)
         assertEquals("Run shell", both.blocked?.title)
+    }
+
+    @Test
+    fun unattachedKeeperAlwaysHasNonNullChatRev() {
+        val unattached = toQueueAgent(
+            keeper(id = "k9", pending = 1, turnActive = true).copy(lastEventAt = 12345L),
+            liveState = null,
+        )
+        assertEquals("keeper:k9:12345:1:true", unattached.chatRev)
+        assertEquals("Needs approval", unattached.label)
+    }
+
+    @Test
+    fun liveStateOverridesStaleKeeperTurnActiveAndPending() {
+        val staleWorkingKeeper = keeper(turnActive = true, pending = 1)
+        val liveDone = AcpSessionState(turnActive = false, stopReason = "end_turn")
+        val agent = toQueueAgent(staleWorkingKeeper, liveDone)
+        assertEquals("Done", agent.label)
+        assertEquals(QueueTone.Ok, agent.tone)
+    }
+
+    @Test
+    fun emptyPermissionOptionsProvidesFallbackCancelOption() {
+        val emptyOptsPerm = AcpPermissionRequest(
+            rpcId = 55,
+            sessionId = "s1",
+            toolCallId = "tc9",
+            title = "Approve action",
+            kind = "execute",
+            commandPreview = "echo hi",
+            detail = listOf("echo hi"),
+            options = emptyList(),
+        )
+        val chat = toChatUiState(
+            keeper(),
+            AcpSessionState(sessionId = "s1", pendingPermissions = listOf(emptyOptsPerm)),
+        )
+        val prompt = chat.blocked
+        assertNotNull(prompt)
+        assertEquals("permission", prompt!!.kind)
+        assertEquals(1, prompt.options.size)
+        assertEquals("Cancel", prompt.options[0].label)
+        assertEquals("", prompt.options[0].optionId)
     }
 }

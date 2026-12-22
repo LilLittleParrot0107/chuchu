@@ -32,10 +32,12 @@ fun mapAgentBadge(agentId: String): String = when (agentId) {
 private val previewWhitespace = Regex("\\s+")
 
 fun toQueueAgent(keeper: KeeperSummary, liveState: AcpSessionState?): QueueAgent {
-    val isBlocked = liveState?.pendingPermission != null ||
-        liveState?.pendingElicitation != null ||
+    val isBlocked = if (liveState != null) {
+        liveState.pendingPermission != null || liveState.pendingElicitation != null
+    } else {
         keeper.pending > 0
-    val isWorking = liveState?.turnActive == true || keeper.turnActive
+    }
+    val isWorking = liveState?.turnActive ?: keeper.turnActive
     val isDone = keeper.unseenDone || (liveState != null && liveState.stopReason == "end_turn")
 
     val label: String
@@ -98,7 +100,8 @@ fun toQueueAgent(keeper: KeeperSummary, liveState: AcpSessionState?): QueueAgent
         tone = tone,
         label = label,
         word = word,
-        chatRev = liveState?.let { "${it.items.size}:${it.lastActivityMs}" },
+        chatRev = liveState?.let { "${it.items.size}:${it.lastActivityMs}" }
+            ?: "keeper:${keeper.id}:${keeper.lastEventAt}:${keeper.pending}:${keeper.turnActive}",
         agent = mapAgentBadge(keeper.agent),
         preview = preview,
         previewTs = previewTs,
@@ -192,37 +195,38 @@ fun toChatUiState(keeper: KeeperSummary, state: AcpSessionState): ChatUiState {
     }
 
     val context = state.usage?.takeIf { it.size > 0L }?.let { ChatContext(it.used, it.size) }
+    val pendingPerm = state.pendingPermission
+    val pendingElic = state.pendingElicitation
     val blocked = when {
-        state.pendingPermission != null -> {
-            val req = state.pendingPermission
-            if (req.options.isEmpty()) {
-                null
+        pendingPerm != null -> {
+            val options = if (pendingPerm.options.isEmpty()) {
+                listOf(BlockedOption(1, "Cancel", "cancel", optionId = ""))
             } else {
-                BlockedPrompt(
-                    kind = "permission",
-                    title = req.title.ifBlank { "Permission required" },
-                    question = req.commandPreview,
-                    detail = req.detail,
-                    options = req.options.mapIndexed { idx, opt ->
-                        BlockedOption(
-                            n = idx + 1,
-                            label = opt.name,
-                            desc = opt.kind,
-                            risky = opt.risky,
-                            optionId = opt.optionId,
-                        )
-                    },
-                    hint = "Hold risky options to confirm",
-                )
+                pendingPerm.options.mapIndexed { idx, opt ->
+                    BlockedOption(
+                        n = idx + 1,
+                        label = opt.name,
+                        desc = opt.kind,
+                        risky = opt.risky,
+                        optionId = opt.optionId,
+                    )
+                }
             }
+            BlockedPrompt(
+                kind = "permission",
+                title = pendingPerm.title.ifBlank { "Permission required" },
+                question = pendingPerm.commandPreview,
+                detail = pendingPerm.detail,
+                options = options,
+                hint = if (pendingPerm.options.isNotEmpty()) "Hold risky options to confirm" else "",
+            )
         }
-        state.pendingElicitation != null -> {
-            val elicitation = state.pendingElicitation
+        pendingElic != null -> {
             BlockedPrompt(
                 kind = "elicitation",
                 title = "Input requested",
                 question = "",
-                detail = listOf(elicitation.message),
+                detail = listOf(pendingElic.message),
                 options = listOf(
                     BlockedOption(1, "Decline", "decline", optionId = "elicit:decline"),
                     BlockedOption(2, "Cancel", "cancel", optionId = "elicit:cancel"),

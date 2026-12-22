@@ -72,6 +72,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 
 /**
  * Màn CHAT của một agent trong tab Queue (16/9, prototype kohi-queue-chat-prototype.html,
@@ -112,6 +114,16 @@ internal suspend fun LazyListState.scrollToBottom(index: Int) {
     if (overshoot > 0) scrollBy(overshoot.toFloat())
 }
 
+internal fun chatBottomIndex(
+    messageCount: Int,
+    pendingCount: Int,
+    hasTailCard: Boolean,
+    showAcpRunning: Boolean,
+): Int = messageCount + pendingCount + (if (hasTailCard) 1 else 0) + (if (showAcpRunning) 1 else 0)
+
+internal fun hasSimpleElicitationForm(req: AcpElicitationRequest?): Boolean =
+    parseSimpleElicitationFields(req).isNotEmpty()
+
 @Composable
 internal fun QueueChatView(
     chat: ChatUiState,
@@ -149,6 +161,8 @@ internal fun QueueChatView(
         parseSimpleElicitationFields(activeElicitation)
     }
     val hasElicitationForm = activeElicitation != null && elicitationFields.isNotEmpty()
+    val hasTailCard = hasElicitationForm || blocked != null
+    val showAcpRunning = chat.isAcp && chat.turnActive && onCancelAcpTurn != null
     val textSize = if (fontSizeSp > 0f) fontSizeSp.sp else type.body.fontSize
     // Như terminal: cỡ chữ Settings, dãn dòng tự nhiên của font, không thêm leading.
     val bodyStyle = type.body.copy(fontSize = textSize, lineHeight = TextUnit.Unspecified)
@@ -165,9 +179,14 @@ internal fun QueueChatView(
             }
         }
     }
-    // LazyColumn có item "older" (0) và tuỳ chọn "chat_error" (1) trước messages.
-    val headerCount = 1 + if (chat.error != null) 1 else 0
-    val lastIndex = headerCount - 1 + messages.size + pending.size + (if (blocked != null) 1 else 0)
+    // LazyColumn luôn có đúng 1 header item "older" (0) trước messages; chat.error ghim ngoài LazyColumn.
+    val headerCount = 1
+    val lastIndex = chatBottomIndex(
+        messageCount = messages.size,
+        pendingCount = pending.size,
+        hasTailCard = hasTailCard,
+        showAcpRunning = showAcpRunning,
+    )
     // Vừa bấm gửi: luôn kéo xuống tin mình vừa gửi (theo id của pending cuối, không theo size).
     val latestPendingId = pending.lastOrNull()?.id
     var lastScrolledPendingId by remember(chat.pane) { mutableStateOf(latestPendingId) }
@@ -192,45 +211,71 @@ internal fun QueueChatView(
             prevIme = imePx
         }
     }
-    // Mở chat (25/9): neo vào tin CỦA ANH gửi cuối cùng (hoặc thẻ NEEDS YOU / đáy).
+    // Mở chat (25/9): neo vào tin CỦA ANH gửi cuối cùng (hoặc thẻ NEEDS YOU / elicitation / đáy).
     // Tách riêng key đuôi (tail) khỏi tổng số tin để loadOlderChat (chèn đầu) không kéo tụt đáy.
     var anchoredPane by remember { mutableStateOf<String?>(null) }
     val tail = messages.lastOrNull()
+    val tailTextLen = tail?.text?.length ?: 0
     val tailParasLen = remember(tail?.paras) { tail?.paras?.sumOf { it.length } ?: 0 }
+    val messagesNow by rememberUpdatedState(messages)
+    val hasTailCardNow by rememberUpdatedState(hasTailCard)
     LaunchedEffect(
         chat.pane,
         tail?.key,
         tail?.ts,
-        tail?.text?.length ?: 0,
-        tailParasLen,
         blocked?.signature,
+        activeElicitation?.rpcId,
+        hasElicitationForm,
+        showAcpRunning,
     ) {
-        if (lastIndex <= 0) return@LaunchedEffect
+        if (lastIndexNow <= 0) return@LaunchedEffect
         if (anchoredPane != chat.pane) {
             val switchingPane = anchoredPane != null
             anchoredPane = chat.pane
             // Giữ vị trí cuộn sẵn khi remount cùng pane (vd BubbleShell CHAT↔MONEY),
             // nhưng khi đổi sang pane khác phải luôn neo về tin cuối của user / đáy.
             if (switchingPane || (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)) {
-                if (blocked != null) {
-                    listState.scrollToBottom(lastIndex)
+                if (hasTailCardNow) {
+                    listState.scrollToBottom(lastIndexNow)
                 } else {
-                    val idx = lastUserMessageIndex(messages)
+                    val idx = lastUserMessageIndex(messagesNow)
                     if (idx >= 0) listState.scrollToItem(idx + headerCount)
-                    else listState.scrollToBottom(lastIndex)
+                    else listState.scrollToBottom(lastIndexNow)
                 }
             }
             return@LaunchedEffect
         }
-        if (pinnedToBottom) listState.scrollToBottom(lastIndex)
+        if (pinnedNow) listState.scrollToBottom(lastIndexNow)
+    }
+    // Throttle auto-scroll during rapid streaming (~80ms) while keeping instant snap on
+    // new messages, user sends, and tail cards above.
+    val streamLenNow by rememberUpdatedState(tailTextLen + tailParasLen)
+    LaunchedEffect(chat.pane, listState) {
+        var lastScrolledLen = streamLenNow
+        var lastScrollAtMs = 0L
+        snapshotFlow { streamLenNow }.conflate().collect { len ->
+            if (len == lastScrolledLen) return@collect
+            if (!pinnedNow || lastIndexNow <= 0 || anchoredPane != chat.pane) {
+                lastScrolledLen = len
+                return@collect
+            }
+            val now = System.nanoTime() / 1_000_000L
+            val waitMs = 80L - (now - lastScrollAtMs)
+            if (waitMs > 0L) delay(waitMs)
+            if (pinnedNow && lastIndexNow > 0 && anchoredPane == chat.pane) {
+                lastScrolledLen = streamLenNow
+                listState.scrollToBottom(lastIndexNow)
+                lastScrollAtMs = System.nanoTime() / 1_000_000L
+            }
+        }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
         when {
-            // NEEDS YOU độc lập với transcript: /blocked có thể về trước /chat,
-            // hoặc /chat lỗi. Trước đây thẻ câu hỏi bị loading/error che mất.
-            blocked == null && chat.loading && messages.isEmpty() -> Center("LOADING CHAT…")
-            blocked == null && chat.error != null && messages.isEmpty() -> Column(
+            // NEEDS YOU / elicitation độc lập với transcript: có thể về trước /chat,
+            // hoặc /chat lỗi. Không để loading/error che mất.
+            !hasTailCard && chat.loading && messages.isEmpty() && pending.isEmpty() -> Center("LOADING CHAT…")
+            !hasTailCard && chat.error != null && messages.isEmpty() && pending.isEmpty() -> Column(
                 modifier = Modifier.fillMaxSize().padding(24.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -239,12 +284,32 @@ internal fun QueueChatView(
                 Spacer(Modifier.height(10.dp))
                 KohiCompactAction(label = "RETRY", onClick = onRetry)
             }
-            messages.isEmpty() && blocked == null -> Center(
+            messages.isEmpty() && !hasTailCard && pending.isEmpty() -> Center(
                 if (kind == AgentKind.DSH) "DSH session ready — send the first message"
                 else "no messages yet"
             )
-            else -> SelectionContainer {
-              BoxWithConstraints(Modifier.fillMaxSize()) {
+            else -> Column(Modifier.fillMaxSize()) {
+              if (chat.error != null) {
+                  Row(
+                      modifier = Modifier
+                          .fillMaxWidth()
+                          .background(colors.error.copy(alpha = 0.14f))
+                          .padding(horizontal = 10.dp, vertical = 5.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                      ChuText(
+                          "▌ ${chat.error}",
+                          style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                          color = colors.error,
+                          maxLines = 2,
+                          overflow = TextOverflow.Ellipsis,
+                          modifier = Modifier.weight(1f),
+                      )
+                      KohiCompactAction(label = "RETRY", onClick = onRetry)
+                  }
+              }
+              BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                 // 26/10 (user: "chưa tối ưu cho foldable"): không có giới hạn bề rộng
                 // đọc, nên ở màn trong (853dp, sau rail còn 705dp) một đoạn văn trải
                 // hết ≈98 ký tự/dòng — quá xa khoảng đọc thoải mái 60–80. Đặt trần
@@ -275,19 +340,6 @@ internal fun QueueChatView(
                                 modifier = Modifier.noRippleClickable(onClick = onLoadOlder).padding(6.dp),
                             )
                             else -> ChuText("start of chat", style = type.labelSmall, color = colors.textMuted)
-                        }
-                    }
-                }
-                if (chat.error != null) {
-                    item(key = "chat_error") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            ChuText("▌ sync failed", style = type.labelSmall, color = colors.error)
-                            Spacer(Modifier.width(8.dp))
-                            KohiCompactAction(label = "RETRY", onClick = onRetry)
                         }
                     }
                 }
@@ -323,7 +375,7 @@ internal fun QueueChatView(
                         onSubmit = onSubmitBlocked,
                     )
                 }
-                if (chat.isAcp && chat.turnActive && onCancelAcpTurn != null) {
+                if (showAcpRunning) {
                     item(key = "acp_turn_active") {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -332,13 +384,12 @@ internal fun QueueChatView(
                         ) {
                             ChuText("● running", style = type.labelSmall, color = colors.accent)
                             Spacer(Modifier.width(8.dp))
-                            KohiCompactAction(label = "STOP", onClick = onCancelAcpTurn)
+                            KohiCompactAction(label = "STOP", onClick = onCancelAcpTurn!!)
                         }
                     }
                 }
                 }
               }
-
             }
         }
     }
@@ -712,12 +763,14 @@ private fun PendingRow(
     val type = ChuTypography.current
     val failed = p.state == PendingState.Failed
     TintBox(fillColor = userColor(), fraction = 0.88f, alignEnd = true) {
-        LinkifiedText(
-            p.text,
-            style = bodyStyle,
-            color = if (failed) colors.textPrimary else colors.textMuted,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        SelectionContainer {
+            LinkifiedText(
+                p.text,
+                style = bodyStyle,
+                color = if (failed) colors.textPrimary else colors.textMuted,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Spacer(Modifier.weight(1f))
             if (failed) {
@@ -762,7 +815,9 @@ private fun UserRow(m: ChatMessage, bodyStyle: androidx.compose.ui.text.TextStyl
     // Nền bọt của anh = màu riêng xa cả ba họ agent, tối để chữ dễ đọc (user 22/9), không còn
     // accent vàng dễ lẫn với sắc Claude ngả vàng.
     TintBox(fillColor = userColor(), fraction = 0.88f, alignEnd = true) {
-        LinkifiedText(m.text, style = bodyStyle, color = colors.textPrimary, modifier = Modifier.fillMaxWidth())
+        SelectionContainer {
+            LinkifiedText(m.text, style = bodyStyle, color = colors.textPrimary, modifier = Modifier.fillMaxWidth())
+        }
         Row(Modifier.fillMaxWidth()) {
             Spacer(Modifier.weight(1f))
             TimeStamp(m.ts)
@@ -790,7 +845,9 @@ private fun AssistantRow(m: ChatMessage, textSize: TextUnit, tone: ChatTone?, bu
         }
         TintBox(fillColor = bubbleColor.copy(alpha = 0.10f)) {
             ParasFold(m.key, m.paras, textSize, tone)
-            MiniMarkdownText(stripStepMarker(m.text), fontSize = textSize, tone = tone)
+            SelectionContainer {
+                MiniMarkdownText(stripStepMarker(m.text), fontSize = textSize, tone = tone)
+            }
             ChatMediaStrip(m.text, Modifier.padding(top = 6.dp))
         }
     }
@@ -863,7 +920,13 @@ internal fun ParasFold(key: String, paras: List<String>, textSize: TextUnit, ton
         color = if (autoOpen) colors.textSecondary else colors.textMuted,
         modifier = Modifier.noRippleClickable { userToggled = true; open = !open }.padding(vertical = 2.dp),
     )
-    if (open) paras.forEach { MiniMarkdownText(stripStepMarker(it), fontSize = textSize, tone = tone) }
+    if (open) {
+        SelectionContainer {
+            Column {
+                paras.forEach { MiniMarkdownText(stripStepMarker(it), fontSize = textSize, tone = tone) }
+            }
+        }
+    }
 }
 
 /**
@@ -912,13 +975,15 @@ private fun ToolRow(m: ChatMessage, tone: ChatTone?) {
             }
         }
         if (open && canOpen) {
-            BasicText(
-                text = m.res.orEmpty(),
-                style = type.labelSmall.copy(color = colors.textSecondary),
-                maxLines = 40,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp),
-            )
+            SelectionContainer {
+                BasicText(
+                    text = m.res.orEmpty(),
+                    style = type.labelSmall.copy(color = colors.textSecondary),
+                    maxLines = 40,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
             if (m.resLen > (m.res?.length ?: 0)) {
                 ChuText("… ${m.resLen - (m.res?.length ?: 0)} more chars", style = type.labelSmall, color = colors.accentSecondary)
             }

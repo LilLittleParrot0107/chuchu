@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -111,7 +112,7 @@ class HostHerdrService(
         val existingStream = stream
         val existingReady = readyDeferred
         if (existingStream != null && existingReady != null && readerJob?.isActive == true) {
-            existingReady.await()
+            awaitReady(existingStream, existingReady)
             return existingStream
         }
 
@@ -144,8 +145,32 @@ class HostHerdrService(
                 readerJob = scope.launch { runReader(newStream, newReady) }
             }
         }
-        readyToAwait.await()
+        awaitReady(openedStream, readyToAwait)
         return openedStream
+    }
+
+    private suspend fun awaitReady(
+        targetStream: HostStream,
+        targetReady: CompletableDeferred<Unit>,
+    ) {
+        try {
+            withTimeout(READY_TIMEOUT_MS) {
+                targetReady.await()
+            }
+        } catch (_: TimeoutCancellationException) {
+            val err = HostWireException("timeout", "Timed out waiting for herdr.mux ready", retryable = true)
+            if (!targetReady.isCompleted) {
+                targetReady.completeExceptionally(err)
+            }
+            if (stream === targetStream) {
+                stream = null
+                readyDeferred = null
+                readerJob?.cancel()
+                readerJob = null
+            }
+            runCatching { targetStream.close() }
+            throw err
+        }
     }
 
     private suspend fun runReader(activeStream: HostStream, ready: CompletableDeferred<Unit>) {
@@ -179,7 +204,12 @@ class HostHerdrService(
             if (!ready.isCompleted) {
                 ready.completeExceptionally(cause)
             }
-            failAllPending(cause)
+            if (stream === activeStream) {
+                stream = null
+                readyDeferred = null
+                failAllPending(cause)
+            }
+            runCatching { activeStream.close() }
         }
     }
 
@@ -204,6 +234,8 @@ class HostHerdrService(
     }
 
     internal companion object {
+        private const val READY_TIMEOUT_MS = 15_000L
+
         private fun extractId(json: JSONObject): String? {
             if (!json.has("id") || json.isNull("id")) return null
             return json.opt("id")?.toString()?.takeIf { it.isNotEmpty() }

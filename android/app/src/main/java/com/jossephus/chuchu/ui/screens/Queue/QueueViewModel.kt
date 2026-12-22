@@ -35,6 +35,9 @@ import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import com.jossephus.chuchu.ui.screens.Files.MachineUiState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +45,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.currentCoroutineContext
@@ -77,6 +81,7 @@ data class ChatUiState(
     val messages: List<ChatMessage> = emptyList(),
     val cursor: Long? = null,
     val hasMore: Boolean = false,
+    val total: Int = 0,
     /** Mốc cuối đã thấy khi chat incremental (after=); 0 = chưa có. */
     val afterCursor: Long = 0L,
     val loading: Boolean = false,
@@ -151,6 +156,8 @@ class QueueViewModel(
     private var herdrRefreshJob: Job? = null
     private var acpChatJob: Job? = null
     private var acpRefreshJob: Job? = null
+    private var acpPollJob: Job? = null
+    private var acpMessageWindow = ACP_MESSAGE_WINDOW_STEP
 
     // ── Mạng + cache transcript (cand-2): snapshot + setOnline từ tầng UI ──────
     // VM KHÔNG nghe mạng trực tiếp (khác cand-1 giữ NetworkCallback trong VM):
@@ -287,6 +294,7 @@ class QueueViewModel(
                     val prev = wasEnabled
                     wasEnabled = enabled
                     if (!enabled) {
+                        acpPollJob?.cancel(); acpPollJob = null
                         acpChatJob?.cancel(); acpChatJob = null
                         herdrRefreshJob?.cancel(); herdrRefreshJob = null
                         closeHerdrService()
@@ -297,8 +305,25 @@ class QueueViewModel(
                         hostLinkManager?.disconnect()
                         rebuildMergedAgents()
                     } else if (prev == false) {
+                        syncAcpPolling()
                         reconnectHostLink()
                     }
+                }
+            }
+            viewModelScope.launch {
+                var wasConnected = false
+                hostLinkManager?.state?.collect { linkState ->
+                    val connected = linkState is HostLinkState.Connected
+                    if (connected && !wasConnected && settings.hostLinkEnabled.value) {
+                        refreshAcpKeepersAsync()
+                        val repo = acpRepo
+                        if (repo != null && repo.availableRoutes.value.isEmpty()) {
+                            viewModelScope.launch(Dispatchers.IO) {
+                                runCatching { repo.probeRoutes() }
+                            }
+                        }
+                    }
+                    wasConnected = connected
                 }
             }
             viewModelScope.launch {
@@ -335,7 +360,7 @@ class QueueViewModel(
             closeHerdrService()
             return null
         }
-        if (herdrLink !== link || herdrService == null) {
+        if (herdrLink !== link || herdrLink?.isClosed == true || herdrService == null) {
             herdrService?.let { runCatching { it.close() } }
             herdrLink = link
             herdrService = HostHerdrService(link)
@@ -395,17 +420,28 @@ class QueueViewModel(
         )
     }
 
-    private fun refreshHerdrPanesAsync() {
-        if (!settings.hostLinkEnabled.value) return
-        val link = hostLinkManager?.currentLink() ?: return
-        if (herdrRefreshJob?.isActive == true) return
-        herdrRefreshJob = viewModelScope.launch(Dispatchers.IO) {
+    private suspend fun refreshHerdrPanesSuspended(): Boolean {
+        if (!settings.hostLinkEnabled.value) return false
+        val mgr = hostLinkManager ?: return false
+        return withContext(Dispatchers.IO) {
             runCatching {
-                val svc = herdrServiceFor(link) ?: return@runCatching
-                val panes = svc.listPanes()
+                val panes = mgr.withLink { link ->
+                    val svc = herdrServiceFor(link) ?: throw IllegalStateException("HostLink closed")
+                    svc.listPanes()
+                }
                 _herdrAgents.value = panes.filter { it.paneId.isNotBlank() }.map(::mapHerdrPane)
                 rebuildMergedAgents()
-            }
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun refreshHerdrPanesAsync() {
+        if (!settings.hostLinkEnabled.value) return
+        if (hostLinkManager == null) return
+        if (herdrRefreshJob?.isActive == true) return
+        herdrRefreshJob = viewModelScope.launch {
+            refreshHerdrPanesSuspended()
         }
     }
 
@@ -414,7 +450,7 @@ class QueueViewModel(
             _hostPorts.value = emptyList()
             return
         }
-        val link = hostLinkManager?.currentLink() ?: run {
+        val mgr = hostLinkManager ?: run {
             _hostPorts.value = emptyList()
             return
         }
@@ -422,7 +458,9 @@ class QueueViewModel(
         _portsLoading.value = true
         viewModelScope.launch {
             try {
-                val list = withContext(Dispatchers.IO) { HostPortsService(link).list() }
+                val list = withContext(Dispatchers.IO) {
+                    mgr.withLink { link -> HostPortsService(link).list() }
+                }
                 _hostPorts.value = list.sortedBy { it.port }
             } catch (e: CancellationException) {
                 throw e
@@ -471,7 +509,9 @@ class QueueViewModel(
             .byPriority()
         _ui.update { cur ->
             val nextState = cur.state.copy(agents = merged)
-            if (cur.state.agents == merged) cur else cur.copy(state = nextState)
+            val nextEverLoaded = cur.everLoaded || acpAgents.isNotEmpty() || _herdrAgents.value.isNotEmpty()
+            if (cur.state.agents == merged && cur.everLoaded == nextEverLoaded) cur
+            else cur.copy(state = nextState, everLoaded = nextEverLoaded)
         }
         val pending = pendingOpenPane
         if (pending != null && merged.any { it.pane == pending }) {
@@ -522,48 +562,50 @@ class QueueViewModel(
 
     suspend fun listHostFiles(path: String): List<HostFileEntry>? {
         if (!settings.hostLinkEnabled.value) return null
-        val link = hostLinkManager?.currentLink() ?: return null
+        val mgr = hostLinkManager ?: return null
         return withContext(Dispatchers.IO) {
-            runCatching { HostFilesService(link).list(path) }.getOrNull()
+            runCatching { mgr.withLink { link -> HostFilesService(link).list(path) } }.getOrNull()
         }
     }
 
     suspend fun readHostFile(path: String): ByteArray? {
         if (!settings.hostLinkEnabled.value) return null
-        val link = hostLinkManager?.currentLink() ?: return null
+        val mgr = hostLinkManager ?: return null
         return withContext(Dispatchers.IO) {
-            runCatching { HostFilesService(link).read(path) }.getOrNull()
+            runCatching { mgr.withLink { link -> HostFilesService(link).read(path) } }.getOrNull()
         }
     }
 
     suspend fun searchHostFiles(root: String, query: String): FileSearchResult? {
         if (!settings.hostLinkEnabled.value) return null
-        val link = hostLinkManager?.currentLink() ?: return null
+        val mgr = hostLinkManager ?: return null
         return withContext(Dispatchers.IO) {
             runCatching {
-                val res = HostFilesService(link).search(root, query)
-                val homePrefix = link.hostInfo?.home?.trimEnd('/').orEmpty()
-                val hits = res.entries.map { entry ->
-                    val rawPath = entry.path.ifBlank { entry.name }
-                    val rel = when {
-                        homePrefix.isNotEmpty() && rawPath.startsWith("$homePrefix/") ->
-                            rawPath.removePrefix("$homePrefix/")
-                        rawPath.startsWith("~/") -> rawPath.removePrefix("~/")
-                        else -> rawPath.trimStart('/')
+                mgr.withLink { link ->
+                    val res = HostFilesService(link).search(root, query)
+                    val homePrefix = link.hostInfo?.home?.trimEnd('/').orEmpty()
+                    val hits = res.entries.map { entry ->
+                        val rawPath = entry.path.ifBlank { entry.name }
+                        val rel = when {
+                            homePrefix.isNotEmpty() && rawPath.startsWith("$homePrefix/") ->
+                                rawPath.removePrefix("$homePrefix/")
+                            rawPath.startsWith("~/") -> rawPath.removePrefix("~/")
+                            else -> rawPath.trimStart('/')
+                        }
+                        FileHit(
+                            path = rel,
+                            name = entry.name.ifBlank { rel.substringAfterLast('/') },
+                            isDir = entry.kind == "dir" || entry.kind == "directory",
+                            size = entry.size,
+                            mtimeMs = entry.mtimeMs,
+                        )
                     }
-                    FileHit(
-                        path = rel,
-                        name = entry.name.ifBlank { rel.substringAfterLast('/') },
-                        isDir = entry.kind == "dir" || entry.kind == "directory",
-                        size = entry.size,
-                        mtimeMs = entry.mtimeMs,
+                    FileSearchResult(
+                        hits = hits,
+                        total = hits.size,
+                        tookMs = res.elapsedMs.toDouble(),
                     )
                 }
-                FileSearchResult(
-                    hits = hits,
-                    total = hits.size,
-                    tookMs = res.elapsedMs.toDouble(),
-                )
             }.getOrNull()
         }
     }
@@ -592,10 +634,12 @@ class QueueViewModel(
     }
 
     suspend fun loadAcpHistory(agentId: String, cwd: String? = null): List<AcpPastSession> {
-        val repo = acpRepo ?: return emptyList()
-        if (!settings.hostLinkEnabled.value) return emptyList()
+        val repo = acpRepo ?: throw IllegalStateException("HostLink is unavailable")
+        if (!settings.hostLinkEnabled.value) {
+            throw IllegalStateException("HostLink is disabled in Settings")
+        }
         return withContext(Dispatchers.IO) {
-            runCatching { repo.listHistory(agentId, cwd) }.getOrDefault(emptyList())
+            repo.listHistory(agentId, cwd)
         }
     }
 
@@ -608,7 +652,19 @@ class QueueViewModel(
         return try {
             val keeper = withContext(Dispatchers.IO) {
                 val started = repo.startSession(agentId, cwd)
-                repo.attachKeeper(started.id, sessionIdOverride = sessionId)
+                try {
+                    repo.attachKeeper(started.id, sessionIdOverride = sessionId)
+                } catch (e: CancellationException) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { repo.killKeeper(started.id) }
+                    }
+                    throw e
+                } catch (t: Throwable) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { repo.killKeeper(started.id) }
+                    }
+                    throw t
+                }
                 runCatching { repo.refreshKeepers() }
                 started
             }
@@ -647,16 +703,47 @@ class QueueViewModel(
         }
     }
 
-    private fun refreshAcpKeepersAsync() {
-        val repo = acpRepo ?: return
-        if (!settings.hostLinkEnabled.value || !hasHostLinkOrSshHost()) return
-        if (acpRefreshJob?.isActive == true) return
-        acpRefreshJob = viewModelScope.launch(Dispatchers.IO) {
+    private suspend fun refreshAcpKeepersSuspended(): Boolean {
+        val repo = acpRepo ?: return false
+        if (!settings.hostLinkEnabled.value || !hasHostLinkOrSshHost()) return false
+        return withContext(Dispatchers.IO) {
             runCatching {
                 repo.refreshKeepers()
                 if (repo.availableRoutes.value.isEmpty()) {
                     runCatching { repo.probeRoutes() }
                 }
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun refreshAcpKeepersAsync() {
+        val repo = acpRepo ?: return
+        if (!settings.hostLinkEnabled.value || !hasHostLinkOrSshHost()) return
+        if (acpRefreshJob?.isActive == true) return
+        acpRefreshJob = viewModelScope.launch {
+            refreshAcpKeepersSuspended()
+        }
+    }
+
+    private fun recoverHostLinkAndAcp() {
+        if (application == null || !settings.hostLinkEnabled.value || !hasHostLinkOrSshHost()) return
+        val mgr = hostLinkManager
+        if (mgr != null) {
+            val st = mgr.state.value
+            if (st is HostLinkState.Disconnected || st is HostLinkState.Error) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { mgr.reconnect() }
+                }
+            }
+        }
+        refreshAcpKeepersAsync()
+        val currentPane = _chat.value.pane
+        val keeperId = keeperIdFromPane(currentPane)
+        if (currentPane != null && keeperId != null) {
+            val existingClient = acpRepo?.clientFor(keeperId)
+            if (existingClient == null || existingClient.isClosed) {
+                openChat(currentPane)
             }
         }
     }
@@ -685,12 +772,13 @@ class QueueViewModel(
                     pollJob?.cancel(); pollJob = null
                     syncPollingMode()
                 }
-                if (_chat.value.pane != null) {
+                if (_chat.value.pane != null && keeperIdFromPane(_chat.value.pane) == null) {
                     chatJob?.cancel(); chatJob = null
                     syncChatPolling()
                     syncBlockedPolling()
                     refreshDiff(_chat.value.pane!!, _chat.value.rev)
                 }
+                recoverHostLinkAndAcp()
             }
         }
     }
@@ -714,12 +802,70 @@ class QueueViewModel(
     /** Pane vừa mở/resume xong nhưng /state chưa kịp thấy agent — chờ rồi tự mở chat. */
     private var pendingOpenPane: String? = null
 
+    private fun collectLocalLaunchDirs(): List<LaunchDir> {
+        val homePrefix = hostLinkManager?.currentLink()?.hostInfo?.home?.trimEnd('/').orEmpty()
+        fun shortenPath(path: String): String {
+            val trimmed = path.trim()
+            return when {
+                homePrefix.isNotEmpty() && trimmed == homePrefix -> "~"
+                homePrefix.isNotEmpty() && trimmed.startsWith("$homePrefix/") ->
+                    "~/" + trimmed.removePrefix("$homePrefix/")
+                else -> trimmed
+            }
+        }
+        val byPath = LinkedHashMap<String, LaunchDir>()
+        for (keeper in acpRepo?.keepers?.value.orEmpty()) {
+            val path = keeper.cwd.trim()
+            if (path.isNotBlank() && !byPath.containsKey(path)) {
+                byPath[path] = LaunchDir(
+                    path = path,
+                    short = shortenPath(path),
+                    agent = keeper.agent,
+                    name = keeper.title.orEmpty(),
+                )
+            }
+        }
+        for (agent in _herdrAgents.value) {
+            val path = agent.cwd.trim()
+            if (path.isNotBlank() && !byPath.containsKey(path)) {
+                byPath[path] = LaunchDir(
+                    path = path,
+                    short = shortenPath(path),
+                    agent = agent.agent.orEmpty(),
+                    name = agent.name,
+                )
+            }
+        }
+        return byPath.values.toList()
+    }
+
+    private fun mergeLaunchDirs(primary: List<LaunchDir>, extra: List<LaunchDir>): List<LaunchDir> {
+        if (extra.isEmpty()) return primary
+        val byPath = LinkedHashMap<String, LaunchDir>()
+        for (d in primary) {
+            val key = d.path.trim()
+            if (key.isNotBlank() && !byPath.containsKey(key)) byPath[key] = d
+        }
+        for (d in extra) {
+            val key = d.path.trim()
+            if (key.isNotBlank() && !byPath.containsKey(key)) byPath[key] = d
+        }
+        return byPath.values.toList()
+    }
+
     /** Mở tấm SESSION: nạp thư mục gợi ý + danh sách session cũ (resume). */
     fun loadLaunchDirs() {
+        val localDirs = collectLocalLaunchDirs()
+        if (localDirs.isNotEmpty()) {
+            _launchDirs.value = mergeLaunchDirs(_launchDirs.value, localDirs)
+        }
         viewModelScope.launch {
-            val c = client() ?: return@launch
-            val dirs = withContext(Dispatchers.IO) { c.launchRecent() } ?: return@launch
-            _launchDirs.value = dirs
+            val c = client()
+            val qsrvDirs = if (c != null) withContext(Dispatchers.IO) { c.launchRecent() }.orEmpty() else emptyList()
+            val merged = mergeLaunchDirs(qsrvDirs, collectLocalLaunchDirs())
+            if (merged.isNotEmpty() || qsrvDirs.isNotEmpty()) {
+                _launchDirs.value = merged
+            }
         }
         loadLaunchSessions()
     }
@@ -1093,6 +1239,54 @@ class QueueViewModel(
         _chatSeen.update { it + (pane to rev) }
     }
 
+    private fun buildWindowedAcpChatUiState(
+        keeper: KeeperSummary,
+        state: AcpSessionState,
+        window: Int,
+    ): ChatUiState {
+        val raw = toChatUiState(keeper, state)
+        val fullMessages = raw.messages
+        val sliced = if (fullMessages.size > window) {
+            fullMessages.subList(fullMessages.size - window, fullMessages.size).toList()
+        } else {
+            fullMessages
+        }
+        return raw.copy(
+            messages = sliced,
+            hasMore = fullMessages.size > window,
+            total = fullMessages.size,
+        )
+    }
+
+    private suspend fun applyAcpSessionState(
+        pane: String,
+        keeper: KeeperSummary,
+        state: AcpSessionState,
+    ) {
+        val window = acpMessageWindow
+        val (windowedUiState, modelsState) = withContext(Dispatchers.Default) {
+            buildWindowedAcpChatUiState(keeper, state, window) to toModelsUiState(keeper, state)
+        }
+        if (_chat.value.pane != pane) return
+        _activeElicitation.value = state.pendingElicitation
+        _chat.update { cur ->
+            if (cur.pane != pane) return@update cur
+            val keepAnswering = cur.answering &&
+                windowedUiState.blocked != null &&
+                windowedUiState.blocked.signature == cur.blocked?.signature
+            windowedUiState.copy(
+                sending = cur.sending,
+                uploading = cur.uploading,
+                uploadProgress = cur.uploadProgress,
+                answering = keepAnswering,
+            )
+        }
+        _chatModels.value = modelsState
+        if (windowedUiState.rev.isNotBlank()) {
+            markChatSeen(pane, windowedUiState.rev)
+        }
+    }
+
     /**
      * Mở màn chat của [pane]: có snapshot thì phát tin cũ NGAY (loading=false để
      * đọc được cả khi mất mạng), rồi vòng poll đọc ngầm trang mới và ghép tiếp
@@ -1108,6 +1302,7 @@ class QueueViewModel(
             chatRefreshSeq.incrementAndGet()
             _chatModels.value = null
             chatModelsSeq.incrementAndGet()
+            acpMessageWindow = ACP_MESSAGE_WINDOW_STEP
 
             val repo = acpRepo
             if (repo == null || !settings.hostLinkEnabled.value) {
@@ -1129,49 +1324,112 @@ class QueueViewModel(
                 state = "unknown",
             )
             val cachedState = repo.activeSessions.value[keeperId]
-            if (cachedState != null) {
-                _chat.value = toChatUiState(fallbackKeeper, cachedState)
+            val samePaneWithMessages = _chat.value.pane == pane && _chat.value.messages.isNotEmpty()
+            val agent = _ui.value.state.agents.firstOrNull { it.pane == pane }
+            if (cachedState != null && cachedState.items.size <= ACP_MESSAGE_WINDOW_STEP) {
+                val cur = _chat.value
+                val initial = buildWindowedAcpChatUiState(fallbackKeeper, cachedState, acpMessageWindow)
+                _chat.value = if (cur.pane == pane) {
+                    val keepAnswering = cur.answering &&
+                        initial.blocked != null &&
+                        initial.blocked.signature == cur.blocked?.signature
+                    initial.copy(
+                        sending = cur.sending,
+                        uploading = cur.uploading,
+                        uploadProgress = cur.uploadProgress,
+                        answering = keepAnswering,
+                    )
+                } else {
+                    initial
+                }
                 _chatModels.value = toModelsUiState(fallbackKeeper, cachedState)
+                _activeElicitation.value = cachedState.pendingElicitation
+            } else if (samePaneWithMessages) {
+                _chat.update { it.copy(loading = cachedState == null, error = null, isAcp = true) }
             } else {
-                val agent = _ui.value.state.agents.firstOrNull { it.pane == pane }
                 _chat.value = ChatUiState(
                     pane = pane,
                     name = agent?.name?.takeIf { it.isNotBlank() } ?: fallbackKeeper.title ?: keeperId,
                     cwd = fallbackKeeper.cwd,
-                    loading = true,
+                    loading = cachedState == null,
                     isAcp = true,
                 )
             }
 
             acpChatJob = viewModelScope.launch {
+                if (cachedState != null && cachedState.items.size > ACP_MESSAGE_WINDOW_STEP) {
+                    applyAcpSessionState(pane, fallbackKeeper, cachedState)
+                }
                 var attempt = 0
-                while (_chat.value.pane == pane) {
+                while (isActive && _chat.value.pane == pane) {
+                    var streamClosed = false
+                    var closedCause: Throwable? = null
                     try {
                         val client = withContext(Dispatchers.IO) { repo.attachKeeper(keeperId) }
-                        attempt = 0
-                        client.state.collect { state ->
-                            if (_chat.value.pane != pane) return@collect
-                            val k = repo.keepers.value.firstOrNull { it.id == keeperId } ?: fallbackKeeper
-                            val uiState = toChatUiState(k, state)
-                            _activeElicitation.value = state.pendingElicitation
-                            _chat.value = uiState
-                            _chatModels.value = toModelsUiState(k, state)
-                            if (uiState.rev.isNotBlank()) {
-                                markChatSeen(pane, uiState.rev)
+                        if (client.isClosed || client.closedCause.value != null) {
+                            streamClosed = true
+                            closedCause = client.closedCause.value
+                        } else {
+                            try {
+                                coroutineScope {
+                                    val closeWatcher = launch {
+                                        closedCause = client.closedCause.first { it != null }
+                                        streamClosed = true
+                                        this@coroutineScope.cancel()
+                                    }
+                                    client.state.collect { state ->
+                                        if (_chat.value.pane != pane) {
+                                            this@coroutineScope.cancel()
+                                            return@collect
+                                        }
+                                        attempt = 0
+                                        val k = repo.keepers.value.firstOrNull { it.id == keeperId } ?: fallbackKeeper
+                                        applyAcpSessionState(pane, k, state)
+                                    }
+                                    closeWatcher.cancel()
+                                }
+                            } catch (e: CancellationException) {
+                                if (!isActive || !streamClosed) throw e
                             }
                         }
                         if (_chat.value.pane != pane) break
-                        // Stream ended unexpectedly; detach stale client and retry if still viewing.
+                        // Stream closed while viewing; detach stale client and retry while keeping existing messages visible.
                         repo.detachKeeper(keeperId)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (t: Throwable) {
                         attempt++
-                        if (attempt >= 5 || _chat.value.pane != pane) {
+                        if (attempt > MAX_ACP_RECONNECT_ATTEMPTS) {
                             if (_chat.value.pane == pane) {
                                 _chat.update {
                                     it.copy(
                                         loading = false,
+                                        turnActive = false,
+                                        error = closedCause?.message ?: "ACP connection closed",
+                                        isAcp = true,
+                                    )
+                                }
+                            }
+                            break
+                        }
+                        if (_chat.value.pane == pane) {
+                            _chat.update {
+                                it.copy(
+                                    loading = false,
+                                    turnActive = false,
+                                    error = "Reconnecting… (attempt $attempt/$MAX_ACP_RECONNECT_ATTEMPTS)",
+                                    isAcp = true,
+                                )
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        repo.detachKeeper(keeperId)
+                        attempt++
+                        if (attempt > MAX_ACP_RECONNECT_ATTEMPTS || _chat.value.pane != pane) {
+                            if (_chat.value.pane == pane) {
+                                _chat.update {
+                                    it.copy(
+                                        loading = false,
+                                        turnActive = false,
                                         error = t.message ?: "ACP attach failed",
                                         isAcp = true,
                                     )
@@ -1179,8 +1437,18 @@ class QueueViewModel(
                             }
                             break
                         }
+                        if (_chat.value.pane == pane) {
+                            _chat.update {
+                                it.copy(
+                                    loading = false,
+                                    turnActive = false,
+                                    error = "Reconnecting… (attempt $attempt/$MAX_ACP_RECONNECT_ATTEMPTS)",
+                                    isAcp = true,
+                                )
+                            }
+                        }
                     }
-                    val backoffMs = (1000L shl (attempt.coerceAtMost(4) - 1).coerceAtLeast(0)).coerceAtMost(8000L)
+                    val backoffMs = (1000L shl (attempt - 1).coerceIn(0, 3)).coerceAtMost(8000L)
                     delay(backoffMs)
                 }
             }
@@ -1418,9 +1686,13 @@ class QueueViewModel(
     /** true nếu hỏng. Trang mới về thì GHÉP với tin cũ hơn đã tải (offset là vị trí byte, ổn định). */
     private suspend fun readHerdrPanePreview(pane: String): Boolean {
         if (!settings.hostLinkEnabled.value) return false
-        val link = hostLinkManager?.currentLink() ?: return false
+        val mgr = hostLinkManager ?: return false
         val text = withContext(Dispatchers.IO) {
-            runCatching { herdrServiceFor(link)?.readPane(pane) }.getOrNull()
+            runCatching {
+                mgr.withLink { link ->
+                    herdrServiceFor(link)?.readPane(pane)
+                }
+            }.getOrNull()
         } ?: return false
         if (_chat.value.pane != pane) return false
         val msg = ChatMessage(
@@ -1548,6 +1820,22 @@ class QueueViewModel(
     fun loadOlderChat() {
         val cur = _chat.value
         val pane = cur.pane ?: return
+        val keeperId = keeperIdFromPane(pane)
+        if (keeperId != null) {
+            if (!cur.hasMore || cur.loadingOlder) return
+            val repo = acpRepo ?: return
+            val state = repo.clientFor(keeperId)?.state?.value
+                ?: repo.activeSessions.value[keeperId]
+                ?: return
+            val keeper = repo.keepers.value.firstOrNull { it.id == keeperId }
+                ?: KeeperSummary(id = keeperId, agent = "", cwd = state.cwd, state = "unknown")
+            acpMessageWindow += ACP_MESSAGE_WINDOW_STEP
+            _chat.update { it.copy(loadingOlder = true) }
+            viewModelScope.launch {
+                applyAcpSessionState(pane, keeper, state)
+            }
+            return
+        }
         val before = cur.cursor ?: return
         if (cur.loadingOlder) return
         _chat.update { it.copy(loadingOlder = true) }
@@ -1596,11 +1884,10 @@ class QueueViewModel(
     suspend fun uploadToInbox(items: List<InboxUploadItem>): List<String> {
         if (items.isEmpty()) return emptyList()
         val pane = _chat.value.pane
-        val hostLink = if (settings.hostLinkEnabled.value) hostLinkManager?.currentLink() else null
+        val mgr = hostLinkManager
         val app = application
-        if (hostLink != null && app != null) {
+        if (settings.hostLinkEnabled.value && mgr != null && app != null && hasHostLinkOrSshHost()) {
             val sessionKey = keeperIdFromPane(pane) ?: pane?.takeIf { it.isNotBlank() } ?: "kohi"
-            val transfer = HostTransferService(hostLink)
             return uploadMutex.withLock {
                 val uploadedPaths = mutableListOf<String>()
                 var failed = 0
@@ -1617,10 +1904,12 @@ class QueueViewModel(
                         }
                         try {
                             val result = withContext(Dispatchers.IO) {
-                                val input = item.open()
-                                    ?: throw IllegalStateException("Could not open the file")
-                                input.use {
-                                    transfer.upload(sessionKey, item.name, it, item.length, app.cacheDir)
+                                mgr.withLink { link ->
+                                    val input = item.open()
+                                        ?: throw IllegalStateException("Could not open the file")
+                                    input.use {
+                                        HostTransferService(link).upload(sessionKey, item.name, it, item.length, app.cacheDir)
+                                    }
                                 }
                             }
                             uploadedPaths += result.path
@@ -1773,12 +2062,14 @@ class QueueViewModel(
         fromChat: Boolean,
     ): Boolean {
         if (!settings.hostLinkEnabled.value) return false
-        val link = hostLinkManager?.currentLink() ?: return false
+        val mgr = hostLinkManager ?: return false
         val ok = withContext(Dispatchers.IO) {
             runCatching {
-                val svc = herdrServiceFor(link) ?: return@runCatching false
-                svc.sendKeys(pane, text)
-                true
+                mgr.withLink { link ->
+                    val svc = herdrServiceFor(link) ?: return@withLink false
+                    svc.sendKeys(pane, text)
+                    true
+                }
             }.getOrDefault(false)
         }
         if (!ok) return false
@@ -1797,10 +2088,13 @@ class QueueViewModel(
         text: String,
         fromChat: Boolean,
     ) {
-        val key = "chat-send:$pane"
-        if (key in _ui.value.busyOps) return
         val repo = acpRepo ?: run {
             postFeedback("", "HostLink is unavailable", QueueFeedbackTone.Error)
+            return
+        }
+        val key = "chat-send:$pane"
+        if (key in _ui.value.busyOps || repo.clientFor(keeperId)?.state?.value?.turnActive == true) {
+            postFeedback("", "Agent is busy — tap STOP first", QueueFeedbackTone.Warning)
             return
         }
         _ui.update { it.copy(busyOps = it.busyOps + key) }
@@ -1809,6 +2103,10 @@ class QueueViewModel(
             try {
                 val client = withContext(Dispatchers.IO) {
                     repo.clientFor(keeperId) ?: repo.attachKeeper(keeperId)
+                }
+                if (client.state.value.turnActive) {
+                    postFeedback("", "Agent is busy — tap STOP first", QueueFeedbackTone.Warning)
+                    return@launch
                 }
                 withContext(Dispatchers.IO) { client.prompt(text) }
             } catch (e: CancellationException) {
@@ -1828,6 +2126,7 @@ class QueueViewModel(
 
     /** Keep polling off while the app is paused, regardless of the visible route. */
     fun setAppActive(active: Boolean) {
+        val wasActive = isAppActive
         isAppActive = active
         syncPollingMode()
         syncChatPolling()
@@ -1835,6 +2134,9 @@ class QueueViewModel(
         // machinePoller tự dừng khi setAppActive(false) — không xoá quotaWanted kẻo quay lại
         // trang USAGE sau khi tắt màn hình bị mất auto-refresh quota.
         machinePoller.setAppActive(active)
+        if (active && !wasActive && _isOnline.value) {
+            recoverHostLinkAndAcp()
+        }
     }
 
     /** Select foreground cadence only while the Queue destination is composed. */
@@ -1847,17 +2149,45 @@ class QueueViewModel(
 
     /** Cập nhật cùng lúc active + visible (BubbleShell) để tránh bật/huỷ thừa chế độ Ambient. */
     fun setActiveAndVisible(active: Boolean, visible: Boolean) {
+        val wasActive = isAppActive
         isAppActive = active
         isQueueVisible = visible
         syncPollingMode()
         syncChatPolling()
         syncBlockedPolling()
         machinePoller.setAppActive(active)
+        if (active && !wasActive && _isOnline.value) {
+            recoverHostLinkAndAcp()
+        }
+    }
+
+    private fun syncAcpPolling() {
+        acpPollJob?.cancel()
+        acpPollJob = null
+        if (application == null || !settings.hostLinkEnabled.value) return
+        val intervalMs = when (pollingMode) {
+            QueuePollingMode.Stopped -> return
+            QueuePollingMode.Foreground -> ACP_FOREGROUND_POLL_MS
+            QueuePollingMode.Ambient -> ACP_AMBIENT_POLL_MS
+        }
+        acpPollJob = viewModelScope.launch {
+            while (isActive) {
+                if (_isOnline.value && settings.hostLinkEnabled.value) {
+                    refreshAcpKeepersAsync()
+                }
+                delay(intervalMs)
+            }
+        }
     }
 
     private fun syncPollingMode() {
         val targetMode = resolveQueuePollingMode(isAppActive, isQueueVisible)
-        if (targetMode == pollingMode && pollJob?.isActive == true) return
+        if (targetMode == pollingMode && pollJob?.isActive == true) {
+            if (acpPollJob?.isActive != true && settings.hostLinkEnabled.value && targetMode != QueuePollingMode.Stopped) {
+                syncAcpPolling()
+            }
+            return
+        }
 
         eventsConn.getAndSet(null)?.let { runCatching { it.disconnect() } }
         pollJob?.cancel()
@@ -1867,6 +2197,7 @@ class QueueViewModel(
             QueuePollingMode.Ambient -> launchAmbientPolling()
             QueuePollingMode.Foreground -> launchForegroundPolling()
         }
+        syncAcpPolling()
     }
 
     private sealed interface SseOutcome {
@@ -2003,7 +2334,8 @@ class QueueViewModel(
             firstScan = false
             backoff = if (failed) minOf(maxOf(backoff * 2, FOREGROUND_POLL_MS), MAX_FOREGROUND_BACKOFF_MS) else 0L
             val elapsed = System.currentTimeMillis() - t0
-            delay(maxOf(backoff, MIN_GAP_MS - elapsed))
+            val minGap = if (client() == null && !failed) HOSTLINK_FOREGROUND_GAP_MS else MIN_GAP_MS
+            delay(maxOf(backoff, minGap - elapsed))
         }
     }
 
@@ -2024,7 +2356,8 @@ class QueueViewModel(
             val t0 = System.currentTimeMillis()
             val failed = refreshOnce(waitSec = LONGPOLL_S)
             val elapsed = System.currentTimeMillis() - t0
-            delay(if (failed) AMBIENT_IDLE_POLL_MS else maxOf(0L, AMBIENT_MIN_GAP_MS - elapsed))
+            val gap = if (failed || client() == null) AMBIENT_IDLE_POLL_MS else maxOf(0L, AMBIENT_MIN_GAP_MS - elapsed)
+            delay(gap)
         }
     }
 
@@ -2035,18 +2368,30 @@ class QueueViewModel(
      * long-poll xả mới thấy state đổi.
      */
     private suspend fun refreshOnce(forceFull: Boolean = false, waitSec: Int = 0): Boolean {
-        refreshAcpKeepersAsync()
         val gen = configGen.get()
         val c = client() ?: run {
-            refreshHerdrPanesAsync()
+            var hostLinkOk = false
+            if (settings.hostLinkEnabled.value && hasHostLinkOrSshHost()) {
+                val acpOk = refreshAcpKeepersSuspended()
+                val herdrOk = refreshHerdrPanesSuspended()
+                hostLinkOk = acpOk || herdrOk || hostLinkManager?.currentLink() != null
+            }
             refreshMutex.withLock {
                 if (configGen.get() == gen) {
                     val keepWithoutQsrv = hasHostLinkOrSshHost() || acpRepo?.keepers?.value?.isNotEmpty() == true
-                    _ui.update { it.copy(needsSetup = !keepWithoutQsrv, loading = false, error = null) }
+                    _ui.update {
+                        it.copy(
+                            needsSetup = !keepWithoutQsrv,
+                            loading = false,
+                            error = null,
+                            everLoaded = it.everLoaded || hostLinkOk,
+                        )
+                    }
                 }
             }
-            return true
+            return !hostLinkOk
         }
+        refreshAcpKeepersAsync()
         val since = _ui.value.state.rev.takeIf { !forceFull && _ui.value.everLoaded }
         _ui.update { it.copy(loading = forceFull || !it.everLoaded) }
 
@@ -2063,6 +2408,11 @@ class QueueViewModel(
             }
         }
         persistAuthRecovery(c)
+        val herdrFallbackOk = if (result is QueueClient.Fetch.Failed && settings.hostLinkEnabled.value && hasHostLinkOrSshHost()) {
+            refreshHerdrPanesSuspended()
+        } else {
+            false
+        }
         return refreshMutex.withLock {
             if (configGen.get() != gen) return@withLock false
             when (val r = result) {
@@ -2080,9 +2430,11 @@ class QueueViewModel(
                     false
                 }
                 is QueueClient.Fetch.Failed -> {
-                    _qsrvAgents.value = emptyList()
-                    refreshHerdrPanesAsync()
-                    val hasHostLinkFallback = hasHostLinkOrSshHost() && hostLinkManager?.currentLink() != null
+                    if (herdrFallbackOk) {
+                        _qsrvAgents.value = emptyList()
+                        rebuildMergedAgents()
+                    }
+                    val hasHostLinkFallback = herdrFallbackOk || (hasHostLinkOrSshHost() && hostLinkManager?.currentLink() != null)
                     val keepWithoutQsrv = hasHostLinkOrSshHost() || acpRepo?.keepers?.value?.isNotEmpty() == true
                     _ui.update {
                         it.copy(
@@ -2105,7 +2457,9 @@ class QueueViewModel(
     /** RETRY trên màn chat / bubble: đá một vòng /chat ngay, không đợi long-poll. */
     fun refreshChatNow() {
         val pane = _chat.value.pane ?: return
-        if (keeperIdFromPane(pane) != null) {
+        val keeperId = keeperIdFromPane(pane)
+        if (keeperId != null) {
+            acpRepo?.detachKeeper(keeperId)
             openChat(pane)
             return
         }
@@ -2177,6 +2531,7 @@ class QueueViewModel(
         blockedJob?.cancel(); blockedJob = null
         acpChatJob?.cancel(); acpChatJob = null
         acpRefreshJob?.cancel(); acpRefreshJob = null
+        acpPollJob?.cancel(); acpPollJob = null
         herdrRefreshJob?.cancel(); herdrRefreshJob = null
         closeHerdrService()
         // Không có callback mạng nào trong VM (cand-2 nghe ở tầng UI) nên không cần unregister.
@@ -2200,6 +2555,11 @@ class QueueViewModel(
         const val FOREGROUND_POLL_MS = 2_000L
         const val MAX_FOREGROUND_BACKOFF_MS = 30_000L
         private const val AMBIENT_IDLE_POLL_MS = 15_000L
+        private const val ACP_FOREGROUND_POLL_MS = 10_000L
+        private const val ACP_AMBIENT_POLL_MS = 30_000L
+        private const val HOSTLINK_FOREGROUND_GAP_MS = 5_000L
+        private const val ACP_MESSAGE_WINDOW_STEP = 80
+        private const val MAX_ACP_RECONNECT_ATTEMPTS = 5
 
         fun factory(application: Application): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {

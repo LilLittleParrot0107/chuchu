@@ -512,7 +512,7 @@ private fun MarkdownTable(block: MdBlock.Table, styles: MdStyles) {
         Row(modifier = Modifier.fillMaxWidth().background(colors.surfaceVariant)) {
             block.header.forEach { h ->
                 BasicText(
-                    text = inlineAnnotated(h, styles),
+                    text = remember(h, styles) { inlineAnnotated(h, styles) },
                     style = TextStyle(
                         color = colors.textPrimary,
                         fontSize = type.labelSmall.fontSize,
@@ -543,7 +543,7 @@ private fun MarkdownTable(block: MdBlock.Table, styles: MdStyles) {
             ) {
                 row.forEach { cell ->
                     BasicText(
-                        text = inlineAnnotated(cell, styles),
+                        text = remember(cell, styles) { inlineAnnotated(cell, styles) },
                         style = TextStyle(
                             color = colors.textSecondary,
                             fontSize = type.labelSmall.fontSize,

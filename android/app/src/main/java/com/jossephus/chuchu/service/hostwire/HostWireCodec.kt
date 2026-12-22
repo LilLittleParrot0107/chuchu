@@ -38,6 +38,7 @@ data class HostFrame(
     val streamId: Int,
     val payload: ByteArray,
     val wirePayloadLen: Int = payload.size,
+    val zctxSkipped: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -46,6 +47,7 @@ data class HostFrame(
             flags == other.flags &&
             streamId == other.streamId &&
             wirePayloadLen == other.wirePayloadLen &&
+            zctxSkipped == other.zctxSkipped &&
             payload.contentEquals(other.payload)
     }
 
@@ -54,6 +56,7 @@ data class HostFrame(
         result = 31 * result + flags
         result = 31 * result + streamId
         result = 31 * result + wirePayloadLen
+        result = 31 * result + zctxSkipped.hashCode()
         result = 31 * result + payload.contentHashCode()
         return result
     }
@@ -245,10 +248,14 @@ object HostWireCodec {
      * Parses a single frame from [buf] starting at offset 0 (using [length] valid bytes).
      * Returns `(frame, bytesConsumed)` or `null` if more bytes are needed.
      * Decompression is applied using [zctxLookup] for FLAG_DEFLATE_CTX frames.
+     * When [skipMissingZctx] is true and a non-control stream (`streamId != 0`) has no active
+     * zlib context (e.g., locally reset/closed while frames were in flight), returns a frame
+     * with `zctxSkipped = true` instead of throwing.
      */
     fun decodeFrame(
         buf: ByteArray,
         length: Int = buf.size,
+        skipMissingZctx: Boolean = true,
         zctxLookup: (Int) -> StreamZlibContext? = { null },
     ): Pair<HostFrame, Int>? {
         if (length < HEADER_BYTES) return null
@@ -283,23 +290,42 @@ object HostWireCodec {
             if (payloadLen == 0) ByteArray(0)
             else buf.copyOfRange(HEADER_BYTES, totalBytes)
 
+        var zctxSkipped = false
         val payload =
             when (flags) {
                 FLAG_NONE -> rawPayload
                 FLAG_DEFLATE -> inflateStandalone(rawPayload)
                 FLAG_DEFLATE_CTX -> {
-                    val ctx =
-                        zctxLookup(streamId)
-                            ?: throw HostWireException(
-                                "protocol",
-                                "Received zctx frame for stream $streamId without zlib context",
-                            )
-                    ctx.inflate(rawPayload)
+                    if (streamId == 0) {
+                        throw HostWireException(
+                            "protocol",
+                            "Received zctx frame on control stream 0",
+                        )
+                    }
+                    val ctx = zctxLookup(streamId)
+                    if (ctx != null) {
+                        ctx.inflate(rawPayload)
+                    } else if (skipMissingZctx) {
+                        zctxSkipped = true
+                        ByteArray(0)
+                    } else {
+                        throw HostWireException(
+                            "protocol",
+                            "Received zctx frame for stream $streamId without zlib context",
+                        )
+                    }
                 }
                 else -> throw HostWireException("protocol", "Unsupported compression flags: 0x${flags.toString(16)}")
             }
 
-        return HostFrame(kind, flags, streamId, payload, wirePayloadLen = payloadLen) to totalBytes
+        return HostFrame(
+            kind = kind,
+            flags = flags,
+            streamId = streamId,
+            payload = payload,
+            wirePayloadLen = payloadLen,
+            zctxSkipped = zctxSkipped,
+        ) to totalBytes
     }
 
     fun deflateStandalone(input: ByteArray): ByteArray {

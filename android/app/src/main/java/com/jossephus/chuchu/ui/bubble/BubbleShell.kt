@@ -39,6 +39,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
+import com.jossephus.chuchu.service.acp.AcpElicitationRequest
+import com.jossephus.chuchu.service.acp.keeperIdFromPane
 import com.jossephus.chuchu.ui.components.KohiFeedbackBand
 import com.jossephus.chuchu.ui.screens.Queue.PendingSend
 import com.jossephus.chuchu.ui.screens.Queue.QueueFeedback
@@ -323,6 +325,7 @@ private fun BubbleChatPane(
 ) {
     val fontSize by vm.terminalFontSize.collectAsStateWithLifecycle()
     val chatModels by vm.chatModels.collectAsStateWithLifecycle()
+    val activeElicitation by vm.activeElicitation.collectAsStateWithLifecycle()
     val agents = ui.state.agents
     val chatAgent = agents.firstOrNull { it.pane == chat.pane }
     val chatMessages = remember(chat.messages) { collapseAssistantTurns(chat.messages) }
@@ -330,8 +333,8 @@ private fun BubbleChatPane(
 
     LaunchedEffect(chat.pane, agents.size) {
         if (chat.pane == null && agents.isNotEmpty()) {
-            val withTranscript = agents.filter { it.chatRev != null }
-            val target = withTranscript.firstOrNull { it.chatRev != chatSeen[it.pane] }
+            val withTranscript = agents.filter { keeperIdFromPane(it.pane) != null || it.chatRev != null }
+            val target = withTranscript.firstOrNull { it.chatRev != null && it.chatRev != chatSeen[it.pane] }
                 ?: withTranscript.firstOrNull()
                 ?: agents.first()
             vm.openChat(target.pane)
@@ -360,6 +363,9 @@ private fun BubbleChatPane(
         onRetryPending = { id -> chat.pane?.let { vm.retryPending(it, id) } },
         onDismissPending = { id -> chat.pane?.let { vm.dismissPending(it, id) } },
         onCancelAcpTurn = { vm.cancelActiveAcpTurn() },
+        activeElicitation = activeElicitation,
+        onSubmitElicitation = vm::submitElicitation,
+        onElicitationAction = vm::respondElicitationAction,
         onRetryState = { vm.refreshNow() },
         onConsumeFeedback = vm::consumeFeedback,
         chatModels = chatModels,
@@ -401,6 +407,9 @@ internal fun BubbleChatLayout(
     onRetryPending: (Long) -> Unit = {},
     onDismissPending: (Long) -> Unit = {},
     onCancelAcpTurn: (() -> Unit)? = null,
+    activeElicitation: AcpElicitationRequest? = null,
+    onSubmitElicitation: (Map<String, Any>) -> Unit = {},
+    onElicitationAction: (String) -> Unit = {},
     chatModels: ModelsUiState? = null,
     onLoadChatModels: () -> Unit = {},
     onSwitchModel: (String, String, String?) -> Unit = { _, _, _ -> },
@@ -429,6 +438,9 @@ internal fun BubbleChatLayout(
                     onRetryPending = onRetryPending,
                     onDismissPending = onDismissPending,
                     onCancelAcpTurn = onCancelAcpTurn,
+                    activeElicitation = activeElicitation,
+                    onSubmitElicitation = onSubmitElicitation,
+                    onElicitationAction = onElicitationAction,
                     modelState = if (modelCapable) chatModels else null,
                     onOpenModels = { modelSheet = true; onLoadChatModels() },
                     composerFocus = composerFocus,
@@ -458,7 +470,7 @@ internal fun BubbleChatLayout(
                     value = prompt,
                     onValueChange = onPromptChange,
                     agent = chatAgent,
-                    sending = chat.sending,
+                    sending = chat.sending || (chat.isAcp && chat.turnActive),
                     onSend = onSend,
                     placeholder = "Reply to ${chatAgent?.name?.let { cleanSessionName(it) } ?: "agent"}…",
                     showAgentMention = false,

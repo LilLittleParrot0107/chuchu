@@ -87,62 +87,72 @@ class HostTransferService(
                     .put("sha256", sha256),
             )
 
-        var have = -1L
-        for (event in stream.incoming) {
-            when (event) {
-                is HostStreamEvent.Msg -> {
-                    have = event.json.optLong("have", 0L)
-                    break
+        var sawEnd = false
+        try {
+            var have = -1L
+            for (event in stream.incoming) {
+                when (event) {
+                    is HostStreamEvent.Msg -> {
+                        have = event.json.optLong("have", 0L)
+                        break
+                    }
+                    is HostStreamEvent.End -> {
+                        sawEnd = true
+                        HostLink.checkEndError(event.json)
+                        throw HostWireException("protocol", "transfer.put ended before MSG {have}")
+                    }
+                    is HostStreamEvent.Data, is HostStreamEvent.MsgArray -> Unit
                 }
-                is HostStreamEvent.End -> {
-                    HostLink.checkEndError(event.json)
-                    throw HostWireException("protocol", "transfer.put ended before MSG {have}")
+            }
+            if (have < 0L) {
+                throw HostWireException("eof", "transfer.put closed before MSG {have}", retryable = true)
+            }
+
+            val chunkSize = minOf(link.limits.maxData, HostWireCodec.MAX_DATA)
+            var sent = have.coerceIn(0L, totalSize)
+            if (sent > 0L) onProgress(sent)
+
+            FileInputStream(sourceFile).use { fis ->
+                if (sent > 0L) {
+                    fis.channel.position(sent)
                 }
-                is HostStreamEvent.Data, is HostStreamEvent.MsgArray -> Unit
-            }
-        }
-        if (have < 0L) {
-            throw HostWireException("protocol", "transfer.put closed before MSG {have}")
-        }
-
-        val chunkSize = minOf(link.limits.maxData, HostWireCodec.MAX_DATA)
-        var sent = have.coerceIn(0L, totalSize)
-        if (sent > 0L) onProgress(sent)
-
-        FileInputStream(sourceFile).use { fis ->
-            if (sent > 0L) {
-                fis.channel.position(sent)
-            }
-            val buf = ByteArray(chunkSize)
-            while (sent < totalSize) {
-                val n = fis.read(buf, 0, minOf(buf.size.toLong(), totalSize - sent).toInt())
-                if (n <= 0) {
-                    stream.reset("changed", "File size changed during upload")
-                    throw IOException("File size changed during upload")
+                val buf = ByteArray(chunkSize)
+                while (sent < totalSize) {
+                    val n = fis.read(buf, 0, minOf(buf.size.toLong(), totalSize - sent).toInt())
+                    if (n <= 0) {
+                        stream.reset("changed", "File size changed during upload")
+                        throw IOException("File size changed during upload")
+                    }
+                    val payload = if (n == buf.size) buf else buf.copyOfRange(0, n)
+                    stream.sendData(payload)
+                    sent += n
+                    onProgress(sent)
                 }
-                val payload = if (n == buf.size) buf else buf.copyOfRange(0, n)
-                stream.sendData(payload)
-                sent += n
-                onProgress(sent)
             }
-        }
 
-        stream.end()
+            stream.end()
 
-        var resultPath = targetPath
-        var resultSize = totalSize
-        for (event in stream.incoming) {
-            when (event) {
-                is HostStreamEvent.End -> {
-                    HostLink.checkEndError(event.json)
-                    resultPath = event.json.optString("path", targetPath)
-                    resultSize = event.json.optLong("size", totalSize)
-                    return UploadResult(resultPath, resultSize)
+            var resultPath = targetPath
+            var resultSize = totalSize
+            for (event in stream.incoming) {
+                when (event) {
+                    is HostStreamEvent.End -> {
+                        sawEnd = true
+                        HostLink.checkEndError(event.json)
+                        resultPath = event.json.optString("path", targetPath)
+                        resultSize = event.json.optLong("size", totalSize)
+                        return UploadResult(resultPath, resultSize)
+                    }
+                    is HostStreamEvent.Msg, is HostStreamEvent.MsgArray, is HostStreamEvent.Data -> Unit
                 }
-                is HostStreamEvent.Msg, is HostStreamEvent.MsgArray, is HostStreamEvent.Data -> Unit
             }
+            if (!sawEnd) {
+                throw HostWireException("eof", "transfer.put stream ended without END frame", retryable = true)
+            }
+            return UploadResult(resultPath, resultSize)
+        } finally {
+            if (!sawEnd) stream.close()
         }
-        return UploadResult(resultPath, resultSize)
     }
 
     private fun sha256Of(file: File): String {

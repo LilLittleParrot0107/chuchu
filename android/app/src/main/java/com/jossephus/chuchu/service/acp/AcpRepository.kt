@@ -2,7 +2,12 @@ package com.jossephus.chuchu.service.acp
 
 import android.content.Context
 import com.jossephus.chuchu.service.hostwire.HostLinkManager
+import com.jossephus.chuchu.service.hostwire.HostLinkState
 import java.util.LinkedHashMap
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,9 +26,10 @@ class AcpRepository private constructor(
     private val linkManager: HostLinkManager,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val attachMutex = Mutex()
+    private val attachMutexes = ConcurrentHashMap<String, Mutex>()
     private val clients = LinkedHashMap<String, AcpClient>(MAX_ATTACHED, 0.75f, true)
     private val collectorJobs = HashMap<String, Job>()
+    private val hostGen = AtomicLong(0L)
 
     private val _keepers = MutableStateFlow<List<KeeperSummary>>(emptyList())
     val keepers: StateFlow<List<KeeperSummary>> = _keepers.asStateFlow()
@@ -34,29 +40,51 @@ class AcpRepository private constructor(
     private val _activeSessions = MutableStateFlow<Map<String, AcpSessionState>>(emptyMap())
     val activeSessions: StateFlow<Map<String, AcpSessionState>> = _activeSessions.asStateFlow()
 
+    init {
+        scope.launch {
+            linkManager.state.collect { linkState ->
+                if (linkState is HostLinkState.Disconnected || linkState is HostLinkState.Error) {
+                    detachStaleOnLinkLoss()
+                }
+            }
+        }
+    }
+
+    private fun mutexFor(keeperId: String): Mutex =
+        attachMutexes.computeIfAbsent(keeperId) { Mutex() }
+
     suspend fun refreshKeepers(): List<KeeperSummary> {
+        val gen = hostGen.get()
         val arr = linkManager.withLink { it.callArray("keeper", "list") }
         val list = parseKeepers(arr)
-        _keepers.value = list
+        if (gen == hostGen.get()) {
+            _keepers.value = list
+        }
         return list
     }
 
     suspend fun probeRoutes(): List<String> {
+        val gen = hostGen.get()
         val resp = linkManager.withLink { it.call("keeper", "probe") }
         val routes = parseProbedRoutes(resp)
-        _availableRoutes.value = routes
+        if (gen == hostGen.get()) {
+            _availableRoutes.value = routes
+        }
         return routes
     }
 
     suspend fun startSession(agentId: String, cwd: String): KeeperSummary {
+        val gen = hostGen.get()
         val args = JSONObject()
             .put("agent", agentId)
             .put("cwd", cwd)
         val resp = linkManager.withLink { it.call("keeper", "start", args) }
         val keeper = parseKeeper(resp)
-        _keepers.update { cur ->
-            val rest = cur.filterNot { it.id == keeper.id }
-            listOf(keeper) + rest
+        if (gen == hostGen.get()) {
+            _keepers.update { cur ->
+                val rest = cur.filterNot { it.id == keeper.id }
+                listOf(keeper) + rest
+            }
         }
         return keeper
     }
@@ -75,70 +103,193 @@ class AcpRepository private constructor(
     }
 
     suspend fun attachKeeper(keeperId: String, sessionIdOverride: String? = null): AcpClient {
-        attachMutex.withLock {
+        return mutexFor(keeperId).withLock {
+            val gen = hostGen.get()
             synchronized(clients) {
+                pruneClosedLocked()
                 val existing = clients[keeperId]
                 if (existing != null && !existing.isClosed && sessionIdOverride == null) {
                     return existing
                 }
                 if (existing != null) {
-                    removeLocked(keeperId)
-                }
-
-                while (clients.size >= MAX_ATTACHED) {
-                    val eldestKey = clients.keys.firstOrNull() ?: break
-                    removeLocked(eldestKey)
+                    removeLocked(keeperId, removeSession = false)
                 }
             }
 
-            val keeper = _keepers.value.firstOrNull { it.id == keeperId }
+            var keeper = _keepers.value.firstOrNull { it.id == keeperId }
                 ?: refreshKeepers().firstOrNull { it.id == keeperId }
                 ?: KeeperSummary(id = keeperId, agent = "", cwd = "", state = "unknown")
 
-            val client = linkManager.withLink { link ->
-                AcpClient.attach(link, keeper, sessionIdOverride = sessionIdOverride)
-            }
-            synchronized(clients) {
-                clients[keeperId] = client
-                _activeSessions.update { it + (keeperId to client.state.value) }
-                collectorJobs[keeperId] = scope.launch {
-                    client.state.collect { state ->
-                        _activeSessions.update { it + (keeperId to state) }
+            if (sessionIdOverride.isNullOrBlank() && keeper.sessionId.isNullOrBlank()) {
+                val cachedSid = _activeSessions.value[keeperId]?.sessionId?.takeIf { it.isNotBlank() }
+                if (cachedSid != null) {
+                    keeper = keeper.copy(sessionId = cachedSid)
+                } else {
+                    val refreshed = runCatching { refreshKeepers() }.getOrNull()?.firstOrNull { it.id == keeperId }
+                    if (refreshed != null) {
+                        keeper = refreshed
                     }
                 }
             }
-            return client
+
+            if (gen != hostGen.get()) {
+                throw CancellationException("Host switched before ACP attach")
+            }
+
+            val clientRef = AtomicReference<AcpClient?>(null)
+            val client = linkManager.withLink { link ->
+                AcpClient.attach(
+                    link = link,
+                    keeper = keeper,
+                    sessionIdOverride = sessionIdOverride,
+                    onClosed = {
+                        clientRef.get()?.let { closedClient ->
+                            onClientClosed(keeperId, closedClient, gen)
+                        }
+                    },
+                ).also { clientRef.set(it) }
+            }
+
+            if (gen != hostGen.get()) {
+                client.close()
+                throw CancellationException("Host switched during ACP attach")
+            }
+
+            synchronized(clients) {
+                if (gen != hostGen.get()) {
+                    client.close()
+                    throw CancellationException("Host switched during ACP attach")
+                }
+                pruneClosedLocked()
+                if (client.isClosed) {
+                    _activeSessions.update { it + (keeperId to client.state.value) }
+                    return client
+                }
+
+                removeLocked(keeperId, removeSession = false)
+
+                while (clients.size >= MAX_ATTACHED) {
+                    val victimKey = selectEvictionVictimLocked(excludeKey = keeperId) ?: break
+                    removeLocked(victimKey, removeSession = true)
+                }
+
+                clients[keeperId] = client
+                val initialState = client.state.value
+                _activeSessions.update { it + (keeperId to initialState) }
+                collectorJobs[keeperId] = scope.launch {
+                    client.state.collect { state ->
+                        if (gen == hostGen.get()) {
+                            _activeSessions.update { it + (keeperId to state) }
+                        }
+                    }
+                }
+            }
+
+            val resolvedSid = client.state.value.sessionId
+            if (resolvedSid.isNotBlank() && gen == hostGen.get()) {
+                _keepers.update { list ->
+                    list.map { k ->
+                        if (k.id == keeperId && k.sessionId.isNullOrBlank()) {
+                            k.copy(sessionId = resolvedSid)
+                        } else {
+                            k
+                        }
+                    }
+                }
+            }
+
+            client
         }
     }
 
     fun clientFor(keeperId: String): AcpClient? = synchronized(clients) {
-        clients[keeperId]?.takeUnless { it.isClosed }
+        val c = clients[keeperId]
+        if (c != null && c.isClosed) {
+            collectorJobs.remove(keeperId)?.cancel()
+            clients.remove(keeperId)
+            null
+        } else {
+            c
+        }
     }
 
     fun detachKeeper(keeperId: String) {
         synchronized(clients) {
-            removeLocked(keeperId)
+            removeLocked(keeperId, removeSession = true)
         }
     }
 
     fun detachAll() {
         synchronized(clients) {
             val keys = clients.keys.toList()
-            for (k in keys) removeLocked(k)
+            for (k in keys) removeLocked(k, removeSession = true)
         }
     }
 
     fun resetForHostSwitch() {
+        hostGen.incrementAndGet()
         detachAll()
         _keepers.value = emptyList()
         _availableRoutes.value = emptyList()
         _activeSessions.value = emptyMap()
     }
 
-    private fun removeLocked(keeperId: String) {
+    private fun onClientClosed(keeperId: String, closedClient: AcpClient, gen: Long) {
+        synchronized(clients) {
+            if (clients[keeperId] === closedClient) {
+                clients.remove(keeperId)
+                collectorJobs.remove(keeperId)?.cancel()
+                if (gen == hostGen.get()) {
+                    _activeSessions.update { it + (keeperId to closedClient.state.value) }
+                }
+            }
+        }
+    }
+
+    private fun detachStaleOnLinkLoss() {
+        val gen = hostGen.get()
+        val toClose: List<Pair<String, AcpClient>>
+        synchronized(clients) {
+            if (clients.isEmpty()) return
+            toClose = clients.entries.map { it.key to it.value }
+            clients.clear()
+            for (job in collectorJobs.values) job.cancel()
+            collectorJobs.clear()
+        }
+        for ((keeperId, client) in toClose) {
+            runCatching { client.close() }
+            if (gen == hostGen.get()) {
+                _activeSessions.update { cur ->
+                    if (cur.containsKey(keeperId)) cur + (keeperId to client.state.value) else cur
+                }
+            }
+        }
+    }
+
+    private fun pruneClosedLocked() {
+        val closedKeys = clients.entries.filter { it.value.isClosed }.map { it.key }
+        for (k in closedKeys) {
+            collectorJobs.remove(k)?.cancel()
+            clients.remove(k)
+        }
+    }
+
+    private fun selectEvictionVictimLocked(excludeKey: String): String? {
+        val idleVictim = clients.entries.firstOrNull { (k, c) ->
+            k != excludeKey && isIdleSession(c.state.value)
+        }?.key
+        return idleVictim ?: clients.keys.firstOrNull { it != excludeKey }
+    }
+
+    private fun isIdleSession(state: AcpSessionState): Boolean =
+        !state.turnActive && state.pendingPermission == null && state.pendingElicitation == null
+
+    private fun removeLocked(keeperId: String, removeSession: Boolean) {
         collectorJobs.remove(keeperId)?.cancel()
         clients.remove(keeperId)?.close()
-        _activeSessions.update { it - keeperId }
+        if (removeSession) {
+            _activeSessions.update { it - keeperId }
+        }
     }
 
     companion object {

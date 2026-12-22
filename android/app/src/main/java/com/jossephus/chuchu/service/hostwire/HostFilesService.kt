@@ -48,29 +48,40 @@ class HostFilesService(
     suspend fun list(path: String): List<HostFileEntry> {
         val stream = link.openStream("fs", "list", JSONObject().put("path", path))
         val out = mutableListOf<HostFileEntry>()
-        for (event in stream.incoming) {
-            when (event) {
-                is HostStreamEvent.Msg -> {
-                    val arr = event.json.optJSONArray("entries") ?: continue
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        out.add(
-                            HostFileEntry(
-                                name = obj.optString("name"),
-                                kind = obj.optString("kind", "other"),
-                                size = obj.optLong("size", 0L),
-                                mtimeMs = obj.optLong("mtime_ms", 0L),
-                                mode = obj.optInt("mode", 0),
-                                path = obj.optString("path", ""),
-                            ),
-                        )
+        var sawEnd = false
+        try {
+            for (event in stream.incoming) {
+                when (event) {
+                    is HostStreamEvent.Msg -> {
+                        val arr = event.json.optJSONArray("entries") ?: continue
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            out.add(
+                                HostFileEntry(
+                                    name = obj.optString("name"),
+                                    kind = obj.optString("kind", "other"),
+                                    size = obj.optLong("size", 0L),
+                                    mtimeMs = obj.optLong("mtime_ms", 0L),
+                                    mode = obj.optInt("mode", 0),
+                                    path = obj.optString("path", ""),
+                                ),
+                            )
+                        }
                     }
+                    is HostStreamEvent.End -> {
+                        sawEnd = true
+                        HostLink.checkEndError(event.json)
+                    }
+                    is HostStreamEvent.Data, is HostStreamEvent.MsgArray -> Unit
                 }
-                is HostStreamEvent.End -> HostLink.checkEndError(event.json)
-                is HostStreamEvent.Data, is HostStreamEvent.MsgArray -> Unit
             }
+            if (!sawEnd) {
+                throw HostWireException("eof", "fs.list stream ended without END frame", retryable = true)
+            }
+            return out
+        } finally {
+            if (!sawEnd) stream.close()
         }
-        return out
     }
 
     suspend fun read(
@@ -85,14 +96,25 @@ class HostFilesService(
                 .put("length", length)
         val stream = link.openStream("fs", "read", args)
         val out = ByteArrayOutputStream(minOf(length, 64 * 1024))
-        for (event in stream.incoming) {
-            when (event) {
-                is HostStreamEvent.Data -> out.write(event.bytes)
-                is HostStreamEvent.End -> HostLink.checkEndError(event.json)
-                is HostStreamEvent.Msg, is HostStreamEvent.MsgArray -> Unit
+        var sawEnd = false
+        try {
+            for (event in stream.incoming) {
+                when (event) {
+                    is HostStreamEvent.Data -> out.write(event.bytes)
+                    is HostStreamEvent.End -> {
+                        sawEnd = true
+                        HostLink.checkEndError(event.json)
+                    }
+                    is HostStreamEvent.Msg, is HostStreamEvent.MsgArray -> Unit
+                }
             }
+            if (!sawEnd) {
+                throw HostWireException("eof", "fs.read stream ended without END frame", retryable = true)
+            }
+            return out.toByteArray()
+        } finally {
+            if (!sawEnd) stream.close()
         }
-        return out.toByteArray()
     }
 
     suspend fun search(
@@ -113,35 +135,44 @@ class HostFilesService(
         var truncated = false
         var elapsedMs = 0L
         var skippedDirs = 0
-        for (event in stream.incoming) {
-            when (event) {
-                is HostStreamEvent.Msg -> {
-                    val arr = event.json.optJSONArray("entries") ?: continue
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        entries.add(
-                            HostFileEntry(
-                                name = obj.optString("name"),
-                                kind = obj.optString("kind", "other"),
-                                size = obj.optLong("size", 0L),
-                                mtimeMs = obj.optLong("mtime_ms", 0L),
-                                mode = obj.optInt("mode", 0),
-                                path = obj.optString("path", ""),
-                            ),
-                        )
+        var sawEnd = false
+        try {
+            for (event in stream.incoming) {
+                when (event) {
+                    is HostStreamEvent.Msg -> {
+                        val arr = event.json.optJSONArray("entries") ?: continue
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            entries.add(
+                                HostFileEntry(
+                                    name = obj.optString("name"),
+                                    kind = obj.optString("kind", "other"),
+                                    size = obj.optLong("size", 0L),
+                                    mtimeMs = obj.optLong("mtime_ms", 0L),
+                                    mode = obj.optInt("mode", 0),
+                                    path = obj.optString("path", ""),
+                                ),
+                            )
+                        }
                     }
+                    is HostStreamEvent.End -> {
+                        sawEnd = true
+                        HostLink.checkEndError(event.json)
+                        scanned = event.json.optInt("scanned", 0)
+                        truncated = event.json.optBoolean("truncated", false)
+                        elapsedMs = event.json.optLong("elapsed_ms", 0L)
+                        skippedDirs = event.json.optInt("skipped_dirs", 0)
+                    }
+                    is HostStreamEvent.Data, is HostStreamEvent.MsgArray -> Unit
                 }
-                is HostStreamEvent.End -> {
-                    HostLink.checkEndError(event.json)
-                    scanned = event.json.optInt("scanned", 0)
-                    truncated = event.json.optBoolean("truncated", false)
-                    elapsedMs = event.json.optLong("elapsed_ms", 0L)
-                    skippedDirs = event.json.optInt("skipped_dirs", 0)
-                }
-                is HostStreamEvent.Data, is HostStreamEvent.MsgArray -> Unit
             }
+            if (!sawEnd) {
+                throw HostWireException("eof", "fs.search stream ended without END frame", retryable = true)
+            }
+            return HostSearchResult(entries, scanned, truncated, elapsedMs, skippedDirs)
+        } finally {
+            if (!sawEnd) stream.close()
         }
-        return HostSearchResult(entries, scanned, truncated, elapsedMs, skippedDirs)
     }
 
     companion object {
