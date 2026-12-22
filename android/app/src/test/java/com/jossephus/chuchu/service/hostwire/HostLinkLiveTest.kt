@@ -134,4 +134,45 @@ class HostLinkLiveTest {
             link.close()
         }
     }
+
+    @Test
+    fun liveAcpAttachAndHistoryAgainstLocalHerdrHost() = runBlocking {
+        assumeTrue("herdr-host binary not present at ${herdrHostBin.absolutePath}", herdrHostBin.canExecute())
+
+        val transport = ProcessHostTransport(listOf(herdrHostBin.absolutePath, "serve"))
+        val link = HostLink(transport)
+        try {
+            link.connect()
+            val keepersArr = link.callArray("keeper", "list")
+            val keepers = com.jossephus.chuchu.service.acp.parseKeepers(keepersArr)
+            println("LIVE_ACP: keepers=${keepers.size} -> ${keepers.map { "${it.id}:${it.agent}:${it.state}:sid=${it.sessionId}" }}")
+
+            // 1. Test keeper.history
+            val histRes = runCatching {
+                link.call("keeper", "history", org.json.JSONObject().put("agent", "antigravity_cli"))
+            }
+            println("LIVE_ACP: keeper.history result=${histRes.getOrNull()?.toString()?.take(300) ?: histRes.exceptionOrNull()}")
+
+            // 2. Test attaching to an already-running keeper (read-only: no prompt)
+            val running = keepers.firstOrNull { it.state == "running" && !it.sessionId.isNullOrBlank() }
+            if (running != null) {
+                val client = com.jossephus.chuchu.service.acp.AcpClient.attach(link, running)
+                try {
+                    val st = client.state.value
+                    println(
+                        "LIVE_ACP: attached id=${running.id} sid=${st.sessionId} " +
+                            "items=${st.items.size} replaying=${st.replaying} " +
+                            "error=${st.error} sample=${st.items.take(5).map { it.javaClass.simpleName }}"
+                    )
+                    assertTrue("expected non-empty transcript after attach+loadSession", st.items.isNotEmpty())
+                } finally {
+                    client.close()
+                }
+            } else {
+                println("LIVE_ACP: no running keeper with sessionId found")
+            }
+        } finally {
+            link.close()
+        }
+    }
 }

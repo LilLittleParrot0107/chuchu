@@ -501,29 +501,37 @@ class AcpClient(
             val client = AcpClient(stream, keeper.id, initial)
             try {
                 client.initialize()
-                val explicitResumeSid = sessionIdOverride?.takeIf { it.isNotBlank() }
-                val existingKeeperSid = keeper.sessionId?.takeIf { it.isNotBlank() }
-                when {
-                    explicitResumeSid != null -> {
-                        val supportsLoad = client.capabilities.optBoolean("loadSession", true)
-                        if (supportsLoad) {
-                            try {
-                                client.loadSession(explicitResumeSid, keeper.cwd, resolvedMeta)
-                            } catch (_: AcpRpcException) {
-                                client.resumeSession(explicitResumeSid, keeper.cwd, resolvedMeta)
+                val targetSid = sessionIdOverride?.takeIf { it.isNotBlank() }
+                    ?: keeper.sessionId?.takeIf { it.isNotBlank() }
+                val isAlreadyRunning = sessionIdOverride.isNullOrBlank() && !keeper.sessionId.isNullOrBlank()
+                if (targetSid != null) {
+                    val supportsLoad = client.capabilities.optBoolean("loadSession", true)
+                    if (supportsLoad) {
+                        try {
+                            client.loadSession(targetSid, keeper.cwd, resolvedMeta)
+                        } catch (e: AcpRpcException) {
+                            when {
+                                e.code == BUSY_ERROR_CODE && isAlreadyRunning -> {
+                                    // Agent is mid-turn on an already-running keeper: keep stream attached for live updates.
+                                }
+                                else -> {
+                                    try {
+                                        client.resumeSession(targetSid, keeper.cwd, resolvedMeta)
+                                    } catch (resumeErr: AcpRpcException) {
+                                        if (!isAlreadyRunning) throw resumeErr
+                                    }
+                                }
                             }
-                        } else {
-                            client.resumeSession(explicitResumeSid, keeper.cwd, resolvedMeta)
+                        }
+                    } else {
+                        try {
+                            client.resumeSession(targetSid, keeper.cwd, resolvedMeta)
+                        } catch (resumeErr: AcpRpcException) {
+                            if (!isAlreadyRunning) throw resumeErr
                         }
                     }
-                    existingKeeperSid != null -> {
-                        // Already-running keeper: herdr-host replays its buffered transcript on
-                        // keeper.attach via _herdr/replay + session/update notifications. Do not
-                        // force session/load here (which can fail with -32003 busy or reset state).
-                    }
-                    else -> {
-                        client.newSession(keeper.cwd, resolvedMeta)
-                    }
+                } else {
+                    client.newSession(keeper.cwd, resolvedMeta)
                 }
                 return client
             } catch (t: Throwable) {
