@@ -6,10 +6,18 @@ import com.jossephus.chuchu.data.repository.HostRepository
 import com.jossephus.chuchu.data.repository.SshKeyRepository
 import com.jossephus.chuchu.model.HostProfile
 import com.jossephus.chuchu.model.Transport
+import com.jossephus.chuchu.service.tailnet.TailnetManager
+import com.jossephus.chuchu.service.tailnet.TailnetPhase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -25,12 +33,31 @@ class HostLinkManager private constructor(
     private val hostRepository: HostRepository,
     private val sshKeyRepository: SshKeyRepository,
 ) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val connectMutex = Mutex()
     private val _state = MutableStateFlow<HostLinkState>(HostLinkState.Disconnected)
     val state: StateFlow<HostLinkState> = _state.asStateFlow()
 
     @Volatile private var activeLink: HostLink? = null
     @Volatile private var preferredHostId: Long = -1L
+
+    init {
+        scope.launch {
+            var prevPhase: TailnetPhase? = null
+            TailnetManager.getInstance(context).state
+                .map { it.phase }
+                .distinctUntilChanged()
+                .collect { phase ->
+                    if (phase == TailnetPhase.Running && prevPhase != TailnetPhase.Running) {
+                        val cur = _state.value
+                        if (cur is HostLinkState.Error || cur is HostLinkState.Disconnected || currentLink() == null) {
+                            runCatching { reconnect() }
+                        }
+                    }
+                    prevPhase = phase
+                }
+        }
+    }
 
     fun setPreferredHostId(hostId: Long) {
         if (preferredHostId != hostId) {

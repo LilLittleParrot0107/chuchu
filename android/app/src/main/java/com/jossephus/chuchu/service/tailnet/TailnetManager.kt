@@ -1,8 +1,13 @@
 package com.jossephus.chuchu.service.tailnet
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
+import com.jossephus.chuchu.service.ssh.TailscaleStatusChecker
 import java.io.File
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,15 +28,64 @@ data class TailnetState(
 )
 
 class TailnetManager private constructor(context: Context) {
+    private val appContext = context.applicationContext
     private val bridge = NativeTailnetBridge()
-    private val stateDir = File(context.applicationContext.filesDir, "tailnet").absolutePath
+    private val stateDir = File(appContext.filesDir, "tailnet").absolutePath
     private val hostname = deviceHostname()
+    private val vpnChecker = TailscaleStatusChecker(appContext)
+    private val netExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "chuchu-tailnet-net").apply { isDaemon = true }
+    }
+    @Volatile private var lastVpnActive: Boolean = runCatching { vpnChecker.isActive() }.getOrDefault(false)
     private val _state = MutableStateFlow(read())
     val state: StateFlow<TailnetState> = _state.asStateFlow()
     val network = TailnetNetwork(this)
 
     init {
-        if (bridge.isLoaded()) thread(isDaemon = true, name = "chuchu-tailnet-state") { followChanges() }
+        if (bridge.isLoaded()) {
+            thread(isDaemon = true, name = "chuchu-tailnet-state") { followChanges() }
+            registerNetworkWatcher()
+        }
+    }
+
+    private fun registerNetworkWatcher() {
+        val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(net: Network) {
+                onNetworkTransition()
+            }
+
+            override fun onLost(net: Network) {
+                onNetworkTransition()
+            }
+
+            override fun onCapabilitiesChanged(net: Network, caps: NetworkCapabilities) {
+                onNetworkTransition()
+            }
+        }
+        runCatching { cm.registerDefaultNetworkCallback(cb) }
+    }
+
+    private fun onNetworkTransition() {
+        val vpnActive = runCatching { vpnChecker.isActive() }.getOrDefault(false)
+        val prev = lastVpnActive
+        lastVpnActive = vpnActive
+        netExecutor.execute {
+            if (vpnActive && !prev) {
+                // System Tailscale VPN turned ON: stop built-in node to avoid double-tunnel conflict.
+                network.evictConnections()
+                if (_state.value.phase != TailnetPhase.Stopped) stop()
+            } else if (!vpnActive && prev) {
+                // System Tailscale VPN turned OFF: drop stale tun0 sockets and restart built-in node if signed in.
+                network.evictConnections()
+                if (_state.value.signedIn) {
+                    stop()
+                    start()
+                }
+            } else if (!vpnActive) {
+                network.evictConnections()
+            }
+        }
     }
 
     fun isAvailable(): Boolean = bridge.isLoaded()
@@ -54,6 +108,7 @@ class TailnetManager private constructor(context: Context) {
     }
 
     internal fun route(host: String): String? {
+        if (runCatching { vpnChecker.isActive() }.getOrDefault(false)) return null
         if (!ensureRunning()) return null
         return bridge.nativeRoute(host)
     }

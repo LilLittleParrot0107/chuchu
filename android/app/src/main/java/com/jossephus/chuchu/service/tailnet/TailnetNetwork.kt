@@ -47,7 +47,10 @@ class TailnetNetwork internal constructor(private val tailnet: TailnetManager) :
 
     val socketFactory: SocketFactory = TailnetSocketFactory(tailnet)
 
+    @Volatile private var httpClientInitialized = false
+
     val httpClient: OkHttpClient by lazy {
+        httpClientInitialized = true
         OkHttpClient.Builder()
             .dns(
                 object : Dns {
@@ -57,6 +60,12 @@ class TailnetNetwork internal constructor(private val tailnet: TailnetManager) :
             )
             .socketFactory(socketFactory)
             .build()
+    }
+
+    fun evictConnections() {
+        if (httpClientInitialized) {
+            runCatching { httpClient.connectionPool.evictAll() }
+        }
     }
 
     override fun dial(host: String, port: Int): Int? {
