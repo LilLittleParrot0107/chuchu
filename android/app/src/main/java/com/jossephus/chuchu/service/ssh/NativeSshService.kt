@@ -8,6 +8,7 @@ import java.nio.ByteOrder
 class NativeSshService(
     private val bridge: NativeSshBridge = NativeSshBridge(),
     private val hostKeyPolicy: HostKeyPolicy,
+    private val dialer: SocketDialer = SocketDialer.Direct,
 ) : Closeable {
     private companion object {
         // Absolute in-memory ceiling; callers request 16/32 MiB, so this is the effective download limit.
@@ -112,13 +113,14 @@ class NativeSshService(
         publicKeyOpenSsh: String = "",
         privateKeyPem: String = "",
         keyPassphrase: String = "",
+        direct: Boolean = false,
     ) {
         require(bridge.isLoaded()) { "Native SSH unavailable: ${bridge.nativeStatus()}" }
         close()
         handle = bridge.nativeCreateSession()
         check(handle != 0L) { "Failed to create native SSH session" }
 
-        if (!bridge.nativeConnect(handle, host, port, username)) {
+        if (!openConnection(handle, host, port, username, direct)) {
             throw IllegalStateException(
                 bridge.nativeGetLastError(handle) ?: "Native SSH connect failed"
             )
@@ -424,6 +426,19 @@ class NativeSshService(
                 bridge.nativeGetLastError(handle) ?: "Native SFTP delete directory failed"
             )
         }
+    }
+
+    /** [direct] skips [dialer]: callers like Mosh need a real IP peer, not a tailnet-relayed socket. */
+    private fun openConnection(
+        target: Long,
+        host: String,
+        port: Int,
+        username: String,
+        direct: Boolean = false,
+    ): Boolean {
+        val fd = (if (direct) null else dialer.dial(host, port))
+            ?: return bridge.nativeConnect(target, host, port, username)
+        return bridge.nativeConnectFd(target, fd, host, port, username)
     }
 
     override fun close() {

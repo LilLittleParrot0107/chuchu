@@ -2,11 +2,8 @@ const std = @import("std");
 const ghostty = @import("ghostty-vt");
 const zignal_png = @import("zignal_png.zig");
 
-const c = @cImport({
-    @cInclude("jni.h");
-    @cInclude("android/log.h");
-    @cInclude("chuchu_jni_internal.h");
-});
+const c = @import("c");
+const jni_io = @import("io.zig");
 
 const allocator = std.heap.c_allocator;
 const LOG_TAG = "ChuKittyNative";
@@ -33,6 +30,7 @@ const verbose_snapshot_perf_logs = false;
 //      long-press drag gestures to the app instead of starting a client-side
 //      grid selection. This is what lets tmux/zellij perform their own
 //      pane-scoped selection.)
+// NOTE: Kept at 14 to match Kohi's TerminalSnapshot.kt (HEADER_I32_COUNT = 14).
 const SNAPSHOT_HEADER_I32_COUNT = 14;
 const SNAPSHOT_CELL_SIZE_BYTES = 11;
 // Flag bit set on a cell whose codepoint has additional grapheme codepoints
@@ -42,15 +40,20 @@ const CELL_FLAG_HAS_GRAPHEME: u8 = 1 << 6;
 // These are serialized with codepoint=32 but should not force a shaping
 // run break between neighboring glyph cells.
 const CELL_FLAG_SPACER: u8 = 1 << 7;
-// 64 byte: 13 truong cu (52) + image_id (u32) + data_key (u64). data_len luon 0 —
-// pixel KHONG con nam trong snapshot: Kotlin goi nativeImagePixels(id) khi
-// BitmapCache miss. Truoc day moi frame memcpy toan bo RGBA cua moi placement
-// (anh 1000x800 = 3,2MB/frame ~ 190MB/s) vi nhanh .rgba (duong thuong gap sau
-// khi ghostty decode PNG luc transmit) bo qua cache (audit 4/9 P5).
+// 64 bytes: 12 legacy geometry fields (48) + image_id (u32) + data_key (u64) + data_len (u32 = 0).
+// Pixel payload is NOT embedded in the snapshot buffer; Kotlin calls nativeImagePixels(id) on
+// BitmapCache miss to avoid copying full RGBA buffers every frame.
 const IMAGE_HEADER_BYTES = 64;
 const MAX_KITTY_IMAGES = 64;
 const MAX_OSC52_CLIPBOARD_BYTES = 1024 * 1024;
+const MAX_PROGRAM_STATUS_BYTES = 64 * 1024;
+const PROGRAM_STATUS_FIELD_SEPARATOR = 0x1f;
+const PROGRAM_STATUS_RECORD_SEPARATOR = 0x1e;
+const PROGRAM_STATUS_CLEAR_ALL = "clear\x1f\x1f\x1f\x1f\x1f\x1f\x1e";
+const PROGRAM_STATUS_PROMPT = "prompt\x1f\x1f\x1f\x1f\x1f\x1f\x1e";
 const MAX_OSC7_PWD_BYTES = 4096;
+const KITTY_IMAGE_STORAGE_LIMIT = 64 * 1024 * 1024;
+const MAX_SNAPSHOT_CONTINUATION_BYTES = 1024 * 1024;
 // Kitty Unicode graphics placeholder (U+10EEEE). These cells only mark where an
 // image is composited; we blank them so the raw glyph never shows through a gap
 // the image doesn't fully cover.
@@ -85,7 +88,7 @@ const PlacementInfo = struct {
     img_w: u32,
     img_h: u32,
     image_id: u32,
-    /// instantKey(transmit_time): Kotlin ghep voi image_id lam khoa BitmapCache.
+    /// image.generation from Ghostty 1.4: monotonic stamp bumped on replace or animation frame change.
     data_key: u64,
     data_ptr: [*c]const u8,
     data_len: usize,
@@ -100,16 +103,13 @@ const PreparedImageData = struct {
     free_mode: ImageFreeMode,
 };
 
-/// Mot entry RGBA da decode, thuoc so huu cua image_decode_cache.
-/// src_ptr/src_len la van tay cua image.data goc: kitty retransmit cung
-/// image_id se doi buffer nguon → van tay lech → decode lai.
+/// Decoded RGBA cache entry owned by image_decode_cache.
+/// Keyed by image_id and validated against (src_ptr, src_len, src_gen) so
+/// retransmissions or animation frame advances invalidate stale pixels.
 const CachedImageDecode = struct {
     src_ptr: usize,
     src_len: usize,
-    /// transmit_time cua kitty: free roi alloc cung co thuong tra CUNG dia chi, nen
-    /// (ptr,len) mot minh coi retransmit cung id la "chua doi" -> hien anh cu
-    /// (yazi/presenterm, audit 4/9 #11). Moc thoi gian transmit thi luon moi.
-    src_time: u64,
+    src_gen: u64,
     img_w: u32,
     img_h: u32,
     data: []u8,
@@ -144,6 +144,7 @@ fn appHandlesSelectionDrag(event: anytype) bool {
 }
 
 const ChuchuTerminal = struct {
+    io: std.Io,
     terminal: ghostty.Terminal,
     render_state: ghostty.RenderState = .empty,
     stream_handler: ChuchuStreamHandler = undefined,
@@ -167,18 +168,21 @@ const ChuchuTerminal = struct {
     clipboard_len: usize = 0,
     clipboard_dirty: bool = false,
     bell_count: u32 = 0,
-    snapshot_buffer: std.ArrayListUnmanaged(u8) = .empty,
-    snapshot_extras_scratch: std.ArrayListUnmanaged(u32) = .empty,
-    image_snapshot_buffer: std.ArrayListUnmanaged(u8) = .empty,
-    // Cache RGBA da decode theo image_id: khong co no thi moi image snapshot
-    // (toi ~60/s) decode lai PNG/expand RGB tu dau cho ca anh tinh.
+    program_status_reports: std.ArrayList(u8) = .empty,
+    snapshot_buffer: std.ArrayList(u8) = .empty,
+    snapshot_extras_scratch: std.ArrayList(u32) = .empty,
+    image_snapshot_buffer: std.ArrayList(u8) = .empty,
     image_decode_cache: std.AutoHashMapUnmanaged(u32, CachedImageDecode) = .empty,
     image_decode_gen: u64 = 0,
-    pty_write_buffer: std.ArrayListUnmanaged(u8) = .empty,
+    pty_write_buffer: std.ArrayList(u8) = .empty,
     pty_write_len: usize = 0,
     snapshot_perf_calls: u64 = 0,
     snapshot_perf_total_ns: u64 = 0,
     snapshot_perf_last_log_ns: i64 = 0,
+    // DECSET 2026 (synchronized output) hold. The remote program asked us to
+    // stop updating the screen until it releases, so the host must not paint
+    // intermediate frames of a full repaint.
+    render_hold_active: bool = false,
 };
 
 const ChuchuStreamHandler = struct {
@@ -319,7 +323,7 @@ fn maybeLogSnapshotPerf(
     terminal.snapshot_perf_calls += 1;
     terminal.snapshot_perf_total_ns +%= total_u64;
 
-    const now: i64 = @intCast(std.time.nanoTimestamp());
+    const now: i64 = @intCast(jni_io.nowNs(terminal.io));
     const slow = total_ns >= 8 * std.time.ns_per_ms or update_ns >= 4 * std.time.ns_per_ms or build_ns >= 6 * std.time.ns_per_ms;
     const interval_elapsed = now - terminal.snapshot_perf_last_log_ns >= std.time.ns_per_s;
     if (!slow and !interval_elapsed) return;
@@ -362,7 +366,7 @@ fn logKittyState(stage: []const u8, terminal: *ChuchuTerminal) void {
     );
 }
 
-fn ensureListSize(list: *std.ArrayListUnmanaged(u8), size_needed: usize) ?[*]u8 {
+fn ensureListSize(list: *std.ArrayList(u8), size_needed: usize) ?[*]u8 {
     list.ensureTotalCapacityPrecise(allocator, size_needed) catch return null;
     list.items.len = size_needed;
     return list.items.ptr;
@@ -431,7 +435,7 @@ fn updateMetadata(terminal: *ChuchuTerminal) void {
     _ = updateString(&terminal.pwd, &terminal.pwd_len, &terminal.pwd_dirty, terminal.terminal.getPwd());
 }
 
-fn chuchuWritePty(handler: *ghostty.TerminalStream.Handler, data: [:0]const u8) void {
+fn chuchuWritePty(handler: *ghostty.TerminalStream.Handler, data: []const u8) void {
     const terminal = terminalFromHandler(handler);
     appendPtyWrite(terminal, data);
 }
@@ -441,8 +445,51 @@ fn chuchuBell(handler: *ghostty.TerminalStream.Handler) void {
     if (terminal.bell_count < std.math.maxInt(u32)) terminal.bell_count += 1;
 }
 
+fn chuchuProgramStatus(handler: *ghostty.TerminalStream.Handler, report: ghostty.osc.Command.ProgramStatus.Report) void {
+    const terminal = terminalFromHandler(handler);
+    var line_buf: [ghostty.osc.program_status.max_sequence_bytes]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&line_buf);
+    writeProgramStatus(&writer, report) catch return;
+    queueProgramStatus(terminal, writer.buffered());
+}
+
+fn chuchuSemanticPrompt(handler: *ghostty.TerminalStream.Handler, event: ghostty.TerminalStream.Handler.SemanticPrompt) void {
+    if (event.kind != .prompt_start or event.prompt_kind != .primary) return;
+    queueProgramStatus(terminalFromHandler(handler), PROGRAM_STATUS_PROMPT);
+}
+
+fn queueProgramStatus(terminal: *ChuchuTerminal, line: []const u8) void {
+    const reports = &terminal.program_status_reports;
+    if (reports.items.len + line.len > MAX_PROGRAM_STATUS_BYTES) {
+        reports.clearRetainingCapacity();
+        reports.appendSlice(allocator, PROGRAM_STATUS_CLEAR_ALL) catch return;
+    }
+    reports.appendSlice(allocator, line) catch return;
+}
+
+fn writeProgramStatus(writer: *std.Io.Writer, report: ghostty.osc.Command.ProgramStatus.Report) std.Io.Writer.Error!void {
+    try writer.writeAll(@tagName(report.state));
+    try writer.writeByte(PROGRAM_STATUS_FIELD_SEPARATOR);
+    try writer.writeAll(report.readOption(.id) orelse "");
+    try writer.writeByte(PROGRAM_STATUS_FIELD_SEPARATOR);
+    try writer.writeAll(report.readOption(.app) orelse "");
+    try writer.writeByte(PROGRAM_STATUS_FIELD_SEPARATOR);
+    if (report.readOption(.kind)) |kind| try writer.writeAll(@tagName(kind));
+    try writer.writeByte(PROGRAM_STATUS_FIELD_SEPARATOR);
+    if (report.readOption(.progress)) |progress| try writer.print("{d}", .{progress});
+    try writer.writeByte(PROGRAM_STATUS_FIELD_SEPARATOR);
+    try report.writeText(.title, writer);
+    try writer.writeByte(PROGRAM_STATUS_FIELD_SEPARATOR);
+    try report.writeText(.msg, writer);
+    try writer.writeByte(PROGRAM_STATUS_RECORD_SEPARATOR);
+}
+
 fn chuchuTitleChanged(handler: *ghostty.TerminalStream.Handler) void {
     updateMetadata(terminalFromHandler(handler));
+}
+
+fn chuchuRenderHold(handler: *ghostty.TerminalStream.Handler, active: bool) void {
+    terminalFromHandler(handler).render_hold_active = active;
 }
 
 fn chuchuColorScheme(handler: *ghostty.TerminalStream.Handler) ?ghostty.device_status.ColorScheme {
@@ -506,28 +553,36 @@ export fn update_render_state(terminal: ?*ChuchuTerminal) callconv(.c) void {
     updateMetadata(terminal.?);
 }
 
+fn kittyTempDir() []const u8 {
+    const tmpdir = c.getenv("TMPDIR");
+    if (tmpdir != null) return std.mem.span(tmpdir);
+    return "/tmp";
+}
+
 export fn chuchu_create_terminal(cols: c.jint, rows: c.jint, max_scrollback: c.jint) callconv(.c) c.jlong {
     ghostty.sys.decode_png = chuchuDecodePng;
 
+    const io = jni_io.get();
     const terminal = allocator.create(ChuchuTerminal) catch return 0;
     errdefer allocator.destroy(terminal);
 
     const init_cols: u16 = @intCast(clampI32(cols, 1, 80));
     const init_rows: u16 = @intCast(clampI32(rows, 1, 24));
-    var inner = ghostty.Terminal.init(allocator, .{
+    var inner = ghostty.Terminal.init(io, allocator, .{
         .cols = init_cols,
         .rows = init_rows,
-        .max_scrollback = @intCast(clampI32(max_scrollback, 0, 10000)),
-        .kitty_image_storage_limit = 64 * 1024 * 1024,
+        .max_scrollback_bytes = @intCast(clampI32(max_scrollback, 0, 10000)),
+        .kitty_image_storage_limit = KITTY_IMAGE_STORAGE_LIMIT,
         .kitty_image_loading_limits = .{
             .file = false,
-            .temporary_file = true,
+            .temporary_file = .{ .enabled = .{ .directory = kittyTempDir() } },
             .shared_memory = true,
         },
     }) catch return 0;
     errdefer inner.deinit(allocator);
 
     terminal.* = .{
+        .io = io,
         .terminal = inner,
         .stream_handler = undefined,
         .stream = undefined,
@@ -537,26 +592,64 @@ export fn chuchu_create_terminal(cols: c.jint, rows: c.jint, max_scrollback: c.j
         .cell_height = 1,
     };
 
-    var handler = terminal.terminal.vtHandler();
-    handler.effects = .{
-        .write_pty = chuchuWritePty,
-        .bell = chuchuBell,
-        .color_scheme = chuchuColorScheme,
-        .device_attributes = chuchuDeviceAttributes,
-        .enquiry = null,
-        .size = chuchuSize,
-        .title_changed = chuchuTitleChanged,
-        .xtversion = chuchuXtversion,
-    };
-    terminal.stream_handler = .{
-        .owner = terminal,
-        .inner = handler,
-    };
-    terminal.stream = ChuchuTerminalStream.initAlloc(allocator, &terminal.stream_handler);
+    attachStream(terminal);
     enableGraphemeClusterMode(terminal);
 
     update_render_state(terminal);
     return chuchuHandleFromPtr(terminal);
+}
+
+fn attachStream(terminal: *ChuchuTerminal) void {
+    var handler = terminal.terminal.vtHandler();
+    handler.effects = .readonly;
+    handler.effects.write_pty = chuchuWritePty;
+    handler.effects.bell = chuchuBell;
+    handler.effects.color_scheme = chuchuColorScheme;
+    handler.effects.device_attributes = chuchuDeviceAttributes;
+    handler.effects.size = chuchuSize;
+    handler.effects.title_changed = chuchuTitleChanged;
+    handler.effects.render_hold = chuchuRenderHold;
+    handler.effects.xtversion = chuchuXtversion;
+    handler.effects.program_status = chuchuProgramStatus;
+    handler.effects.semantic_prompt = chuchuSemanticPrompt;
+    terminal.stream_handler = .{
+        .owner = terminal,
+        .inner = handler,
+    };
+    terminal.stream = .init(.{ .handler = &terminal.stream_handler, .allocator = allocator });
+}
+
+export fn chuchu_restore_snapshot(handle: c.jlong, data_ptr: [*c]const u8, data_len: usize) callconv(.c) bool {
+    const terminal = chuchuFromHandle(handle) orelse return false;
+    if (data_ptr == null or data_len == 0) return false;
+
+    var reader: std.Io.Reader = .fixed(data_ptr[0..data_len]);
+    var decoded = ghostty.snapshot.decode(allocator, terminal.io, &reader, .{
+        .max_continuation_bytes = MAX_SNAPSHOT_CONTINUATION_BYTES,
+        .compress_history = true,
+        .kitty_image_storage_limit = KITTY_IMAGE_STORAGE_LIMIT,
+    }) catch |err| {
+        logWarn("restore_snapshot failed bytes={} err={}", .{ data_len, err });
+        return false;
+    };
+    defer decoded.deinit(allocator);
+
+    terminal.stream.deinit();
+    terminal.render_state.deinit(allocator);
+    terminal.render_state = .empty;
+    terminal.terminal.deinit(allocator);
+    terminal.terminal = decoded.toOwned();
+    terminal.cols = terminal.terminal.cols;
+    terminal.rows = terminal.terminal.rows;
+    attachStream(terminal);
+
+    switch (decoded.continuation) {
+        .ground => {},
+        .bytes => |bytes| terminal.stream.nextSlice(bytes),
+    }
+    terminal.pty_write_len = 0;
+    update_render_state(terminal);
+    return true;
 }
 
 export fn chuchu_destroy_terminal(handle: c.jlong) callconv(.c) void {
@@ -568,6 +661,7 @@ export fn chuchu_destroy_terminal(handle: c.jlong) callconv(.c) void {
     while (cache_it.next()) |entry| entry.value_ptr.freeData();
     terminal.image_decode_cache.deinit(allocator);
     terminal.pty_write_buffer.deinit(allocator);
+    terminal.program_status_reports.deinit(allocator);
     if (terminal.title) |buf| allocator.free(buf);
     if (terminal.pwd) |buf| allocator.free(buf);
     if (terminal.clipboard) |buf| allocator.free(buf);
@@ -622,6 +716,18 @@ export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeWriteRe
     env.*.*.ReleaseByteArrayElements.?(env, data, bytes, c.JNI_ABORT);
 }
 
+export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeRestoreSnapshot(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, data: c.jbyteArray) callconv(.c) c.jboolean {
+    _ = thiz;
+    if (data == null) return c.JNI_FALSE;
+    const len = env.*.*.GetArrayLength.?(env, data);
+    if (len <= 0) return c.JNI_FALSE;
+    var is_copy: c.jboolean = c.JNI_FALSE;
+    const bytes = env.*.*.GetByteArrayElements.?(env, data, &is_copy);
+    if (bytes == null) return c.JNI_FALSE;
+    defer env.*.*.ReleaseByteArrayElements.?(env, data, bytes, c.JNI_ABORT);
+    return if (chuchu_restore_snapshot(handle, @ptrCast(bytes), @intCast(len))) c.JNI_TRUE else c.JNI_FALSE;
+}
+
 export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeResize(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, cols: c.jint, rows: c.jint, cell_width: c.jint, cell_height: c.jint) callconv(.c) void {
     _ = env;
     _ = thiz;
@@ -656,11 +762,9 @@ export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeSnapsho
     return jniNewDirectByteBuffer(env, @ptrCast(buffer), @intCast(size));
 }
 
-/// Pixel RGBA cua anh kitty [image_id] — DirectByteBuffer tro THANG vao storage
-/// cua kitty hoac cache decode, khong chep. Chi hop le toi lenh JNI ke tiep tren
-/// cung terminal (cung dispatcher don luong): Kotlin phai copyPixelsFromBuffer
-/// ngay. Truong hop hiem decode khong vao duoc cache (het RAM): chep tam vao
-/// image_snapshot_buffer roi free ban decode — van tra duoc anh.
+/// RGBA pixels for Kitty image [image_id] as a DirectByteBuffer pointing straight
+/// into Ghostty storage or image_decode_cache (zero-copy). Valid only until the
+/// next JNI call on the same terminal; Kotlin must copyPixelsFromBuffer immediately.
 export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeImagePixels(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, image_id: c.jint) callconv(.c) c.jobject {
     _ = thiz;
     const terminal = chuchuFromHandle(handle) orelse return null;
@@ -714,11 +818,20 @@ export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeDrainBe
     return chuchu_drain_bell_count(handle);
 }
 
+export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeDrainProgramStatus(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) c.jbyteArray {
+    _ = thiz;
+    const terminal = chuchuFromHandle(handle) orelse return null;
+    const reports = &terminal.program_status_reports;
+    if (reports.items.len == 0) return null;
+    defer reports.clearRetainingCapacity();
+    return jniByteArrayFromBytes(env, reports.items);
+}
+
 export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeRenderHoldActive(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) c.jboolean {
     _ = env;
     _ = thiz;
     const terminal = chuchuFromHandle(handle) orelse return c.JNI_FALSE;
-    return if (terminal.terminal.modes.get(.synchronized_output)) c.JNI_TRUE else c.JNI_FALSE;
+    return if (terminal.render_hold_active) c.JNI_TRUE else c.JNI_FALSE;
 }
 
 export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeSetColorScheme(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, scheme: c.jint) callconv(.c) void {
@@ -736,8 +849,8 @@ export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeSetMous
 export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeEncodeKey(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, key: c.jint, codepoint: c.jint, mods: c.jint, action: c.jint, utf8_jstring: c.jstring) callconv(.c) c.jbyteArray {
     _ = thiz;
     const terminal = chuchuFromHandle(handle) orelse return jniEmptyByteArray(env);
-    const action_value: ghostty.input.KeyAction = std.meta.intToEnum(ghostty.input.KeyAction, action) catch return jniEmptyByteArray(env);
-    const key_value: ghostty.input.Key = std.meta.intToEnum(ghostty.input.Key, key) catch return jniEmptyByteArray(env);
+    const action_value: ghostty.input.KeyAction = std.enums.fromInt(ghostty.input.KeyAction, action) orelse return jniEmptyByteArray(env);
+    const key_value: ghostty.input.Key = std.enums.fromInt(ghostty.input.Key, key) orelse return jniEmptyByteArray(env);
 
     // Convert Java string to Zig slice for Ghostty's utf8 field.
     // For printable characters this allows the legacy encoding path to emit
@@ -807,8 +920,8 @@ export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeEncodeM
     var writer: std.Io.Writer = .fixed(&buf);
     var last_cell = terminal.last_mouse_cell;
     const event: ghostty.input.MouseEncodeEvent = .{
-        .action = @enumFromInt(action),
-        .button = if (button <= 0) null else @enumFromInt(button),
+        .action = @fromBackingInt(@intCast(action)),
+        .button = if (button <= 0) null else @fromBackingInt(@intCast(button)),
         .mods = @bitCast(@as(ghostty.input.KeyMods.Backing, @intCast(mods))),
         .pos = .{ .x = x, .y = y },
     };
@@ -842,7 +955,7 @@ export fn Java_com_jossephus_chuchu_service_terminal_GhosttyBridge_nativeSetDefa
     var fg_vals: [3]u8 = .{ 0, 0, 0 };
     var bg_vals: [3]u8 = .{ 0, 0, 0 };
     var cursor_vals: [3]u8 = .{ 0, 0, 0 };
-    var palette_vals: [256 * 3]u8 = [_]u8{0} ** (256 * 3);
+    var palette_vals: [256 * 3]u8 = @splat(0);
     var has_fg = false;
     var has_bg = false;
     var has_cursor = false;
@@ -942,9 +1055,9 @@ export fn chuchu_build_text_snapshot(handle: c.jlong, out_size: [*c]usize) callc
     const terminal = chuchuFromHandle(handle) orelse return null;
     if (out_size == null) return null;
 
-    const t_start = std.time.nanoTimestamp();
+    const t_start = jni_io.nowNs(terminal.io);
     update_render_state(terminal);
-    const t_after_update = std.time.nanoTimestamp();
+    const t_after_update = jni_io.nowNs(terminal.io);
 
     const cols: usize = terminal.render_state.cols;
     const rows: usize = terminal.render_state.rows;
@@ -1051,7 +1164,7 @@ export fn chuchu_build_text_snapshot(handle: c.jlong, out_size: [*c]usize) callc
     if (extras_records == 0) {
         out_size.* = base_total_size;
 
-        const t_end = std.time.nanoTimestamp();
+        const t_end = jni_io.nowNs(terminal.io);
         maybeLogSnapshotPerf(
             terminal,
             cols,
@@ -1092,7 +1205,7 @@ export fn chuchu_build_text_snapshot(handle: c.jlong, out_size: [*c]usize) callc
 
     out_size.* = total_size;
 
-    const t_end = std.time.nanoTimestamp();
+    const t_end = jni_io.nowNs(terminal.io);
     maybeLogSnapshotPerf(
         terminal,
         cols,
@@ -1107,63 +1220,33 @@ export fn chuchu_build_text_snapshot(handle: c.jlong, out_size: [*c]usize) callc
     return buffer;
 }
 
-fn placementViewportPos(
-    terminal: *ChuchuTerminal,
-    placement: ghostty.kitty.graphics.ImageStorage.Placement,
-    image: ghostty.kitty.graphics.Image,
-) ?struct { col: i32, row: i32 } {
-    const pin = switch (placement.location) {
-        .pin => |p| p,
-        .virtual => return null,
-    };
-
-    const pages = &terminal.terminal.screens.active.pages;
-    const pin_screen = pages.pointFromPin(.screen, pin.*) orelse return null;
-    const viewport_top = pages.pointFromPin(.screen, pages.getTopLeft(.viewport)) orelse return null;
-    const vp_row: i32 = @as(i32, @intCast(pin_screen.screen.y)) - @as(i32, @intCast(viewport_top.screen.y));
-    const vp_col: i32 = @as(i32, @intCast(pin_screen.screen.x)) - @as(i32, @intCast(viewport_top.screen.x));
-    const grid_size = placement.gridSize(image, &terminal.terminal);
-    if (vp_row + @as(i32, @intCast(grid_size.rows)) <= 0 or vp_row >= @as(i32, @intCast(terminal.terminal.rows))) {
-        return null;
-    }
-    return .{ .col = vp_col, .row = vp_row };
-}
-
-fn placementSourceRect(
-    placement: ghostty.kitty.graphics.ImageStorage.Placement,
-    image_w: u32,
-    image_h: u32,
-) struct { x: u32, y: u32, width: u32, height: u32 } {
-    const x = @min(placement.source_x, image_w);
-    const y = @min(placement.source_y, image_h);
-    const w = @min(if (placement.source_width > 0) placement.source_width else image_w, image_w - x);
-    const h = @min(if (placement.source_height > 0) placement.source_height else image_h, image_h - y);
-    return .{ .x = x, .y = y, .width = w, .height = h };
+fn drawsBefore(
+    _: void,
+    a: ghostty.RenderState.ImagePlacement,
+    b: ghostty.RenderState.ImagePlacement,
+) bool {
+    const a_layer = @backingInt(a.layer);
+    const b_layer = @backingInt(b.layer);
+    if (a_layer != b_layer) return a_layer < b_layer;
+    return a.z < b.z;
 }
 
 fn allocRgba(pixel_count: usize) ?[]u8 {
     return allocator.alloc(u8, pixel_count * 4) catch null;
 }
 
-/// std.time.Instant -> mot so de so sanh (ns tu epoch monotonic). Chi dung lam van tay.
-fn instantKey(t: std.time.Instant) u64 {
-    const sec: u64 = @intCast(@max(t.timestamp.sec, 0));
-    const nsec: u64 = @intCast(@max(t.timestamp.nsec, 0));
-    return sec *% 1_000_000_000 +% nsec;
-}
-
-/// Tra RGBA da san sang ve; uu tien cache cua terminal. Ket qua free_mode
-/// .none nghia la caller KHONG duoc free (cache hoac kitty storage so huu).
+/// Return RGBA pixels ready to draw, preferring terminal.image_decode_cache.
+/// free_mode == .none means caller must NOT free (owned by cache or Ghostty storage).
 fn prepareImageData(terminal: *ChuchuTerminal, image_id: u32, image: ghostty.kitty.graphics.Image) ?PreparedImageData {
-    // .rgba khong can transform: tra thang con tro vao storage cua kitty,
-    // khong cache (cache se giu con tro minh khong so huu).
+    // .rgba needs no transform: return pointer straight into Ghostty storage.
     if (image.format == .rgba) return decodeImageData(image_id, image);
 
-    const fp_ptr: usize = if (image.data.len == 0) 0 else @intFromPtr(image.data.ptr);
-    const fp_len: usize = image.data.len;
-    const fp_time: u64 = instantKey(image.transmit_time);
+    const bytes = image.renderData().bytes() orelse return null;
+    const fp_ptr: usize = if (bytes.len == 0) 0 else @intFromPtr(bytes.ptr);
+    const fp_len: usize = bytes.len;
+    const fp_gen: u64 = image.generation;
     if (terminal.image_decode_cache.getPtr(image_id)) |entry| {
-        if (entry.src_ptr == fp_ptr and entry.src_len == fp_len and entry.src_time == fp_time) {
+        if (entry.src_ptr == fp_ptr and entry.src_len == fp_len and entry.src_gen == fp_gen) {
             entry.gen = terminal.image_decode_gen;
             return .{
                 .data_ptr = entry.data.ptr,
@@ -1173,7 +1256,6 @@ fn prepareImageData(terminal: *ChuchuTerminal, image_id: u32, image: ghostty.kit
                 .free_mode = .none,
             };
         }
-        // Retransmit cung id: buffer nguon doi → entry cu vo hieu.
         entry.freeData();
         _ = terminal.image_decode_cache.remove(image_id);
     }
@@ -1183,13 +1265,13 @@ fn prepareImageData(terminal: *ChuchuTerminal, image_id: u32, image: ghostty.kit
     terminal.image_decode_cache.put(allocator, image_id, .{
         .src_ptr = fp_ptr,
         .src_len = fp_len,
-        .src_time = fp_time,
+        .src_gen = fp_gen,
         .img_w = decoded.img_w,
         .img_h = decoded.img_h,
         .data = @constCast(decoded.data_ptr[0..decoded.data_len]),
         .free_mode = decoded.free_mode,
         .gen = terminal.image_decode_gen,
-    }) catch return decoded; // het RAM cache: dung 1 lan, caller free
+    }) catch return decoded;
     return .{
         .data_ptr = decoded.data_ptr,
         .data_len = decoded.data_len,
@@ -1200,8 +1282,9 @@ fn prepareImageData(terminal: *ChuchuTerminal, image_id: u32, image: ghostty.kit
 }
 
 fn decodeImageData(image_id: u32, image: ghostty.kitty.graphics.Image) ?PreparedImageData {
-    var data_ptr: [*c]const u8 = if (image.data.len == 0) null else image.data.ptr;
-    var data_len: usize = image.data.len;
+    const bytes = image.renderData().bytes() orelse return null;
+    var data_ptr: [*c]const u8 = if (bytes.len == 0) null else bytes.ptr;
+    var data_len: usize = bytes.len;
     var img_w = image.width;
     var img_h = image.height;
     var free_mode: ImageFreeMode = .none;
@@ -1319,8 +1402,8 @@ fn decodeImageData(image_id: u32, image: ghostty.kitty.graphics.Image) ?Prepared
     };
 }
 
-/// Giu cache decode trong gioi han MAX_KITTY_IMAGES: bo entry khong duoc
-/// cham toi trong frame hien tai (anh da bi xoa/thay khoi man hinh).
+/// Keep image_decode_cache bounded to MAX_KITTY_IMAGES by evicting entries
+/// not touched in the current snapshot frame.
 fn pruneImageDecodeCache(terminal: *ChuchuTerminal) void {
     const cur = terminal.image_decode_gen;
     while (terminal.image_decode_cache.count() > MAX_KITTY_IMAGES) {
@@ -1347,113 +1430,43 @@ export fn chuchu_build_image_snapshot(handle: c.jlong, out_size: [*c]usize) call
     logKittyState("image_snapshot_begin", terminal);
     terminal.image_decode_gen +%= 1;
 
+    update_render_state(terminal);
+
+    var found: [MAX_KITTY_IMAGES]ghostty.RenderState.ImagePlacement = undefined;
+    var found_count: usize = 0;
+    var it = terminal.render_state.imagePlacementIterator();
+    while (found_count < MAX_KITTY_IMAGES) {
+        found[found_count] = it.next() orelse break;
+        found_count += 1;
+    }
+    std.sort.insertion(ghostty.RenderState.ImagePlacement, found[0..found_count], {}, drawsBefore);
+
+    const storage = &terminal.terminal.screens.active.kitty_images;
     var placements: [MAX_KITTY_IMAGES]PlacementInfo = undefined;
     var count: usize = 0;
-    var has_virtual = false;
-    var it = terminal.terminal.screens.active.kitty_images.placements.iterator();
-    while (it.next()) |entry| {
-        if (count >= MAX_KITTY_IMAGES) break;
-
-        const placement = entry.value_ptr.*;
-        if (placement.location == .virtual) {
-            has_virtual = true;
-            continue;
-        }
-
-        const image = terminal.terminal.screens.active.kitty_images.imageById(entry.key_ptr.image_id) orelse continue;
-        const viewport = placementViewportPos(terminal, placement, image) orelse {
-            logWarn(
-                "kitty placement skipped image_id={} reason=no_viewport location_virtual={}",
-                .{ entry.key_ptr.image_id, placement.location == .virtual },
-            );
-            continue;
-        };
-        const prepared = prepareImageData(terminal, entry.key_ptr.image_id, image) orelse continue;
-        const rect = placementSourceRect(placement, prepared.img_w, prepared.img_h);
-        const orig_grid_size = placement.gridSize(image, &terminal.terminal);
-        var grid_size = orig_grid_size;
-        if (orig_grid_size.cols == 0 or orig_grid_size.rows == 0) {
-            const cell_w: u32 = @max(terminal.cell_width, 1);
-            const cell_h: u32 = @max(terminal.cell_height, 1);
-            const width_with_offset: u32 = rect.width + placement.x_offset;
-            const height_with_offset: u32 = rect.height + placement.y_offset;
-            grid_size = .{
-                .cols = @max(@as(u32, 1), (width_with_offset + cell_w - 1) / cell_w),
-                .rows = @max(@as(u32, 1), (height_with_offset + cell_h - 1) / cell_h),
-            };
-        }
+    for (found[0..found_count]) |p| {
+        const image = storage.imageById(p.image_id) orelse continue;
+        const prepared = prepareImageData(terminal, p.image_id, image) orelse continue;
         placements[count] = .{
-            .cell_col = viewport.col,
-            .cell_row = viewport.row,
-            .cell_x_offset = placement.x_offset,
-            .cell_y_offset = placement.y_offset,
-            // Direct placement: image fills its whole cell grid (no aspect-fit).
-            .dest_w = grid_size.cols * terminal.cell_width,
-            .dest_h = grid_size.rows * terminal.cell_height,
-            .src_x = rect.x,
-            .src_y = rect.y,
-            .src_w = rect.width,
-            .src_h = rect.height,
+            .cell_col = p.x,
+            .cell_row = p.y,
+            .cell_x_offset = p.offset_x,
+            .cell_y_offset = p.offset_y,
+            .dest_w = p.width,
+            .dest_h = p.height,
+            .src_x = p.source_x,
+            .src_y = p.source_y,
+            .src_w = p.source_width,
+            .src_h = p.source_height,
             .img_w = prepared.img_w,
             .img_h = prepared.img_h,
-            .image_id = entry.key_ptr.image_id,
-            .data_key = instantKey(image.transmit_time),
+            .image_id = p.image_id,
+            .data_key = image.generation,
             .data_ptr = prepared.data_ptr,
             .data_len = prepared.data_len,
             .free_mode = prepared.free_mode,
         };
         count += 1;
-    }
-
-    if (has_virtual and count < MAX_KITTY_IMAGES) {
-        const pages = &terminal.terminal.screens.active.pages;
-        const top = pages.getTopLeft(.viewport);
-        const bot = pages.getBottomRight(.viewport) orelse top;
-        var virtual_it = ghostty.kitty.graphics.unicode.placementIterator(top, bot);
-        while (count < MAX_KITTY_IMAGES) {
-            const virtual_placement = virtual_it.next() orelse break;
-            const image = terminal.terminal.screens.active.kitty_images.imageById(virtual_placement.image_id) orelse continue;
-            const rendered = virtual_placement.renderPlacement(
-                &terminal.terminal.screens.active.kitty_images,
-                &image,
-                terminal.cell_width,
-                terminal.cell_height,
-            ) catch |err| {
-                logWarn("kitty virtual placement skipped image_id={} reason=render_failed err={}", .{ virtual_placement.image_id, err });
-                continue;
-            };
-            if (rendered.dest_width == 0 or rendered.dest_height == 0) continue;
-
-            const viewport = pages.pointFromPin(.viewport, rendered.top_left) orelse {
-                logWarn("kitty virtual placement skipped image_id={} reason=no_viewport", .{virtual_placement.image_id});
-                continue;
-            };
-
-            const prepared = prepareImageData(terminal, virtual_placement.image_id, image) orelse continue;
-            placements[count] = .{
-                .cell_col = @intCast(viewport.viewport.x),
-                .cell_row = @intCast(viewport.viewport.y),
-                // Virtual placement: libghostty aspect-fits the image into the
-                // grid and centers it via offset_x/offset_y; dest_width/height is
-                // the resulting scaled size the offsets are measured against.
-                .cell_x_offset = rendered.offset_x,
-                .cell_y_offset = rendered.offset_y,
-                .dest_w = rendered.dest_width,
-                .dest_h = rendered.dest_height,
-                .src_x = rendered.source_x,
-                .src_y = rendered.source_y,
-                .src_w = rendered.source_width,
-                .src_h = rendered.source_height,
-                .img_w = prepared.img_w,
-                .img_h = prepared.img_h,
-                .image_id = virtual_placement.image_id,
-                .data_key = instantKey(image.transmit_time),
-                .data_ptr = prepared.data_ptr,
-                .data_len = prepared.data_len,
-                .free_mode = prepared.free_mode,
-            };
-            count += 1;
-        }
     }
 
     if (count == 0) {
@@ -1490,10 +1503,8 @@ export fn chuchu_build_image_snapshot(handle: c.jlong, out_size: [*c]usize) call
         writeIntLe(u32, buf[0..total], offset + 48, p.image_id);
         writeIntLe(u32, buf[0..total], offset + 52, @truncate(p.data_key));
         writeIntLe(u32, buf[0..total], offset + 56, @truncate(p.data_key >> 32));
-        writeIntLe(u32, buf[0..total], offset + 60, 0); // data_len: pixel lay qua nativeImagePixels
+        writeIntLe(u32, buf[0..total], offset + 60, 0); // data_len: pixels fetched via nativeImagePixels
         offset += IMAGE_HEADER_BYTES;
-        // Du lieu decode ma cache khong nhan (het RAM) thi free ngay; con lai
-        // thuoc cache/kitty, nativeImagePixels tra thang con tro khi Kotlin can.
         switch (p.free_mode) {
             .malloc_buf => allocator.free(@constCast(p.data_ptr[0..p.data_len])),
             .zignal => zignal_png.freePixels(@ptrCast(@constCast(p.data_ptr)), p.img_w, p.img_h),
@@ -1572,8 +1583,11 @@ export fn chuchu_apply_default_colors(handle: c.jlong, has_fg: bool, fg: [*c]con
             const off = i * 3;
             colors[i] = .{ .r = palette[off], .g = palette[off + 1], .b = palette[off + 2] };
         }
-        terminal.terminal.colors.palette = .init(colors);
+        const next = ghostty.color.DynamicPalette.init(allocator, colors) catch return;
+        terminal.terminal.colors.palette.deinit(allocator);
+        terminal.terminal.colors.palette = next;
     } else {
+        terminal.terminal.colors.palette.deinit(allocator);
         terminal.terminal.colors.palette = .default;
     }
 
@@ -1606,24 +1620,29 @@ export fn chuchu_write_remote(handle: c.jlong, data_ptr: [*c]const u8, data_len:
     if (data_ptr == null or data_len == 0) return;
     const data = data_ptr[0..data_len];
     terminal.stream.nextSlice(data);
-    // KHONG update_render_state o day: ham nay chay theo nhip doc SSH (toi
-    // ~500 lan/s khi du lieu do ve) trong khi chi ~60 snapshot/s duoc dung —
-    // chuchu_build_text_snapshot da tu refresh render_state truoc khi doc.
+    // Defer update_render_state to chuchu_build_text_snapshot / chuchu_build_image_snapshot.
 }
 
 export fn chuchu_resize(handle: c.jlong, cols: c.jint, rows: c.jint, cell_width: c.jint, cell_height: c.jint) callconv(.c) void {
     const terminal = chuchuFromHandle(handle) orelse return;
     const new_cols: u16 = @intCast(clampI32(cols, 1, terminal.cols));
     const new_rows: u16 = @intCast(clampI32(rows, 1, terminal.rows));
-    terminal.terminal.resize(allocator, new_cols, new_rows) catch return;
+    const new_cell_width: u32 = @intCast(clampI32(cell_width, 1, 1));
+    const new_cell_height: u32 = @intCast(clampI32(cell_height, 1, 1));
+    const was_held = terminal.terminal.modes.get(.synchronized_output);
+    terminal.terminal.resize(allocator, .{
+        .cols = new_cols,
+        .rows = new_rows,
+        .cell_size_px = .{ .width = new_cell_width, .height = new_cell_height },
+    }) catch return;
+    // Terminal.resize clears synchronized_output without reporting a render hold
+    // end, so the host would keep skipping frames until the next hold cycle.
+    // Mirror what TerminalStream.Handler.resize does for the same situation.
+    if (was_held) terminal.render_hold_active = false;
     terminal.cols = new_cols;
     terminal.rows = new_rows;
-    terminal.cell_width = @intCast(clampI32(cell_width, 1, 1));
-    terminal.cell_height = @intCast(clampI32(cell_height, 1, 1));
-    terminal.terminal.width_px = @as(u32, new_cols) * terminal.cell_width;
-    terminal.terminal.height_px = @as(u32, new_rows) * terminal.cell_height;
-
-    terminal.terminal.modes.set(.synchronized_output, false);
+    terminal.cell_width = new_cell_width;
+    terminal.cell_height = new_cell_height;
 
     // Emit a DEC 2048 in-band size report on resize. TUIs like Textual disable
     // their SIGWINCH fallback once mode 2048 is on and rely on this report.
@@ -1679,7 +1698,7 @@ export fn chuchu_scroll(handle: c.jlong, delta: c.jint, x: c.jfloat, y: c.jfloat
         while (i < scroll_count) : (i += 1) {
             const press_event: ghostty.input.MouseEncodeEvent = .{
                 .action = .press,
-                .button = @enumFromInt(button),
+                .button = @fromBackingInt(@intCast(button)),
                 .mods = .{},
                 .pos = .{ .x = scroll_x, .y = scroll_y },
             };
@@ -1687,7 +1706,7 @@ export fn chuchu_scroll(handle: c.jlong, delta: c.jint, x: c.jfloat, y: c.jfloat
 
             const release_event: ghostty.input.MouseEncodeEvent = .{
                 .action = .release,
-                .button = @enumFromInt(button),
+                .button = @fromBackingInt(@intCast(button)),
                 .mods = .{},
                 .pos = .{ .x = scroll_x, .y = scroll_y },
             };
@@ -1714,8 +1733,11 @@ export fn chuchu_scroll_to_active(handle: c.jlong) callconv(.c) void {
 }
 
 const default_word_boundaries: [20]u21 = .{
-    0,   ' ', '\t', '\'', '"', '│', '`', '|', ':', ';', ',',
-    '(', ')', '[',  ']',  '{', '}',   '<', '>', '$',
+    0,   ' ', '\t', '\'', '"',
+    '│',
+    '`', '|', ':',  ';',  ',',
+    '(', ')', '[',  ']',  '{',
+    '}', '<', '>',  '$',
 };
 
 fn viewportCellToPin(terminal: *ChuchuTerminal, vp_x: u32, vp_y: u32) ?ghostty.Pin {

@@ -1,19 +1,10 @@
 const std = @import("std");
 
-const c = @cImport({
-    @cInclude("android/log.h");
-    @cInclude("jni.h");
-    @cInclude("libssh2.h");
-    @cInclude("libssh2_sftp.h");
-    @cInclude("sys/socket.h");
-    @cInclude("netdb.h");
-    @cInclude("arpa/inet.h");
-    @cInclude("unistd.h");
-    @cInclude("fcntl.h");
-    @cInclude("errno.h");
-    @cInclude("poll.h");
-});
+const c = @import("c");
+const jni_io = @import("io.zig");
 const ipc = @import("ipc.zig");
+const JumpRelay = @import("ssh_jump_relay.zig");
+const PortForwarder = @import("ssh_port_forwarder.zig");
 
 const allocator = std.heap.c_allocator;
 const LOG_TAG = "ChuKittySSH";
@@ -40,12 +31,9 @@ const io_wait_timeout_ms = 120;
 const sftp_idle_limit_ms: i64 = 15_000;
 
 const NativeSshSession = struct {
+    io: std.Io,
     socket_fd: c_int = -1,
     wake_fds: [2]c_int = .{ -1, -1 },
-    // Huy connect (9/9): Kotlin goi nativeAbortConnect tu thread khac -> dat co + ghi ong
-    // wake. Trong pha connecting (TCP connect, handshake, auth, mo kenh) moi vong poll
-    // nghe them ong nay; co phan biet "huy" voi wake thuong cua launchSession.
-    // Doc/ghi bang @atomicLoad/@atomicStore vi hai thread.
     connecting: bool = false,
     abort_connect: bool = false,
     session: ?*c.LIBSSH2_SESSION = null,
@@ -57,10 +45,11 @@ const NativeSshSession = struct {
     hostkey_len: usize = 0,
     hostkey_type: c_int = 0,
     hostkey_copy: ?[]u8 = null,
-    last_error: std.ArrayListUnmanaged(u8) = .empty,
-    // Buffer doc tai su dung: read() bi goi toi ~500 lan/s khi active, alloc
-    // 64KiB moi lan (ke ca poll rong) la malloc churn vo ich.
-    read_buffer: std.ArrayListUnmanaged(u8) = .empty,
+    last_error: std.ArrayList(u8) = .empty,
+    read_buffer: std.ArrayList(u8) = .empty,
+    jump: ?*NativeSshSession = null,
+    relay: ?*JumpRelay = null,
+    forwarder: ?*PortForwarder = null,
 };
 
 fn sessionFromHandle(handle: c.jlong) ?*NativeSshSession {
@@ -81,8 +70,7 @@ fn abortRequested(session: *NativeSshSession) bool {
 }
 
 fn setError(session: *NativeSshSession, comptime fmt: []const u8, args: anytype) void {
-    // Da huy thi giu "Connection cancelled": cac loi phu sinh ra sau do (handshake timed
-    // out, Socket connect failed...) chi la he qua cua viec huy, Kotlin can dung ly do.
+    // Once aborted, preserve "Connection cancelled" instead of follow-on errors.
     if (abortRequested(session)) {
         if (!std.mem.eql(u8, session.last_error.items, cancelled_msg)) {
             session.last_error.clearRetainingCapacity();
@@ -91,7 +79,7 @@ fn setError(session: *NativeSshSession, comptime fmt: []const u8, args: anytype)
         return;
     }
     session.last_error.clearRetainingCapacity();
-    std.fmt.format(session.last_error.writer(allocator), fmt, args) catch return;
+    session.last_error.print(allocator, fmt, args) catch return;
 }
 
 fn setLibssh2Error(session: *NativeSshSession, prefix: []const u8, rc: c_int) void {
@@ -213,11 +201,10 @@ fn waitSocket(session: *NativeSshSession, timeout_ms: c_int) bool {
     return pollSocket(session, timeout_ms) == .ready;
 }
 
-/// Poll fd + ong wake trong pha connect. 1 = fd san sang, 0 = het gio, -1 = bi huy.
-/// Wake thuong (launchSession xep viec, khong phai huy) chi lam poll tinh: xa ong roi
-/// cho tiep phan thoi gian con lai, khong cat cuoc cho.
+/// Poll fd + wake pipe during connect. 1 = fd ready, 0 = timeout, -1 = aborted.
+/// Normal wakes (not abort) drain the pipe and keep waiting for remaining time.
 fn waitFdOrAbort(session: *NativeSshSession, fd: c_int, events: c_short, timeout_ms: c_int) c_int {
-    const deadline = nowMs() + timeout_ms;
+    const deadline = jni_io.nowMs(session.io) + timeout_ms;
     while (true) {
         if (abortRequested(session)) return -1;
         const wfd = session.wake_fds[0];
@@ -226,7 +213,7 @@ fn waitFdOrAbort(session: *NativeSshSession, fd: c_int, events: c_short, timeout
             .{ .fd = wfd, .events = c.POLLIN, .revents = 0 },
         };
         const n: c.nfds_t = if (wfd >= 0) 2 else 1;
-        const left = deadline - nowMs();
+        const left = deadline - jni_io.nowMs(session.io);
         if (left <= 0) return 0;
         const rc = c.poll(&pfd, n, @intCast(@min(left, @as(i64, timeout_ms))));
         if (rc < 0) {
@@ -264,11 +251,15 @@ fn trySetChannelEnv(session: *NativeSshSession, channel: *c.LIBSSH2_CHANNEL, nam
     }
 }
 
-fn nowMs() i64 {
-    return std.time.milliTimestamp();
+fn releaseForwarder(session: *NativeSshSession) void {
+    if (session.forwarder) |forwarder| {
+        forwarder.deinit();
+        session.forwarder = null;
+    }
 }
 
 fn destroyNativeSshSession(session: *NativeSshSession) void {
+    releaseForwarder(session);
     if (session.upload_handle) |uh| {
         _ = closeSftpHandle(session, uh, "destroy upload handle");
         session.upload_handle = null;
@@ -286,11 +277,23 @@ fn destroyNativeSshSession(session: *NativeSshSession) void {
         _ = c.libssh2_session_free(ssh_session);
     }
     closeSocket(session.socket_fd);
+    releaseJump(session);
     if (session.username) |username| allocator.free(username);
     clearHostKeyCopy(session);
     session.last_error.deinit(allocator);
     session.read_buffer.deinit(allocator);
     allocator.destroy(session);
+}
+
+fn releaseJump(session: *NativeSshSession) void {
+    if (session.relay) |relay| {
+        relay.deinit();
+        session.relay = null;
+    }
+    if (session.jump) |jump| {
+        destroyNativeSshSession(jump);
+        session.jump = null;
+    }
 }
 
 fn ensureSftp(session: *NativeSshSession) ?*c.LIBSSH2_SFTP {
@@ -333,18 +336,18 @@ const SftpProgress = enum {
 fn awaitSftpProgress(session: *NativeSshSession, idle_since_ms: *i64) SftpProgress {
     switch (pollSocket(session, io_wait_timeout_ms)) {
         .ready => {
-            idle_since_ms.* = nowMs();
+            idle_since_ms.* = jni_io.nowMs(session.io);
             return .retry;
         },
         .failed => return .no_socket,
         .timeout => {},
     }
-    if (nowMs() - idle_since_ms.* > sftp_idle_limit_ms) return .stalled;
+    if (jni_io.nowMs(session.io) - idle_since_ms.* > sftp_idle_limit_ms) return .stalled;
     return .retry;
 }
 
 fn shutdownSftp(session: *NativeSshSession, sftp: *c.LIBSSH2_SFTP, reason: []const u8) bool {
-    var idle_since_ms = nowMs();
+    var idle_since_ms = jni_io.nowMs(session.io);
     while (true) {
         const rc = c.libssh2_sftp_shutdown(sftp);
         if (rc == 0) return true;
@@ -359,7 +362,7 @@ fn shutdownSftp(session: *NativeSshSession, sftp: *c.LIBSSH2_SFTP, reason: []con
                 return false;
             },
             .stalled => {
-                const idle_ms = nowMs() - idle_since_ms;
+                const idle_ms = jni_io.nowMs(session.io) - idle_since_ms;
                 setError(session, "SFTP shutdown stalled during {s} (idle {d}ms)", .{ reason, idle_ms });
                 logError("SFTP shutdown stalled during {s} idle={}ms", .{ reason, idle_ms });
                 return false;
@@ -369,7 +372,7 @@ fn shutdownSftp(session: *NativeSshSession, sftp: *c.LIBSSH2_SFTP, reason: []con
 }
 
 fn closeSftpHandle(session: *NativeSshSession, handle: *c.LIBSSH2_SFTP_HANDLE, reason: []const u8) bool {
-    var idle_since_ms = nowMs();
+    var idle_since_ms = jni_io.nowMs(session.io);
     while (true) {
         const rc = c.libssh2_sftp_close_handle(handle);
         if (rc == 0) return true;
@@ -384,7 +387,7 @@ fn closeSftpHandle(session: *NativeSshSession, handle: *c.LIBSSH2_SFTP_HANDLE, r
                 return false;
             },
             .stalled => {
-                const idle_ms = nowMs() - idle_since_ms;
+                const idle_ms = jni_io.nowMs(session.io) - idle_since_ms;
                 setError(session, "{s} stalled (idle {d}ms)", .{ reason, idle_ms });
                 logError("{s} stalled idle={}ms", .{ reason, idle_ms });
                 return false;
@@ -398,13 +401,13 @@ const SftpWait = struct {
     idle_since_ms: i64,
     eagain_count: u32,
 
-    fn init() SftpWait {
-        const now = nowMs();
+    fn init(session: *NativeSshSession) SftpWait {
+        const now = jni_io.nowMs(session.io);
         return .{ .started_ms = now, .idle_since_ms = now, .eagain_count = 0 };
     }
 
-    fn progressed(self: *SftpWait) void {
-        self.idle_since_ms = nowMs();
+    fn progressed(self: *SftpWait, session: *NativeSshSession) void {
+        self.idle_since_ms = jni_io.nowMs(session.io);
     }
 
     fn retry(self: *SftpWait, session: *NativeSshSession, operation: []const u8) bool {
@@ -419,14 +422,14 @@ const SftpWait = struct {
         if (pollSocketEvents(session, c.POLLIN, io_wait_timeout_ms) == .failed) {
             return self.giveUp(session, operation, .no_socket);
         }
-        if (nowMs() - self.idle_since_ms > sftp_idle_limit_ms) {
+        if (jni_io.nowMs(session.io) - self.idle_since_ms > sftp_idle_limit_ms) {
             return self.giveUp(session, operation, .stalled);
         }
         return true;
     }
 
     fn giveUp(self: *SftpWait, session: *NativeSshSession, operation: []const u8, progress: SftpProgress) bool {
-        const now = nowMs();
+        const now = jni_io.nowMs(session.io);
         const elapsed_ms = now - self.started_ms;
         const idle_ms = now - self.idle_since_ms;
         switch (progress) {
@@ -454,7 +457,7 @@ fn resetSftpAfterFailure(session: *NativeSshSession, reason: []const u8) void {
 }
 
 fn sftpOpenDir(session: *NativeSshSession, sftp: *c.LIBSSH2_SFTP, path_z: [:0]u8) ?*c.LIBSSH2_SFTP_HANDLE {
-    const started_ms = nowMs();
+    const started_ms = jni_io.nowMs(session.io);
     var idle_since_ms = started_ms;
     var eagain_count: u32 = 0;
     while (true) {
@@ -470,7 +473,7 @@ fn sftpOpenDir(session: *NativeSshSession, sftp: *c.LIBSSH2_SFTP, path_z: [:0]u8
         switch (awaitSftpProgress(session, &idle_since_ms)) {
             .retry => {},
             .no_socket, .stalled => {
-                const now = nowMs();
+                const now = jni_io.nowMs(session.io);
                 setError(
                     session,
                     "SFTP opendir timed out for {s} after {d}ms (idle {d}ms, EAGAIN={d})",
@@ -486,14 +489,10 @@ fn sftpOpenDir(session: *NativeSshSession, sftp: *c.LIBSSH2_SFTP, path_z: [:0]u8
     }
 }
 
-// ---- Ngu that thay vi hoi socket 4-15 lan/giay (pin, 7/9) ----------------------
-// wake_fds: ong pipe; Kotlin goi nativeWake() (tu bat ky thread nao) truoc khi xep
-// viec len dispatcher cua session -> poll() ben duoi tra ve ngay, read-loop nhuong
-// luot cho viec do. Khong co data lan phim thi thread ngu het timeout, CPU khong dong.
 fn ensureWakePipe(fds: *[2]c_int) void {
     if (fds[0] >= 0) return;
     var tmp: [2]c_int = .{ -1, -1 };
-    if (c.pipe(&tmp) != 0) return; // pipe2 khong co trong header bionic ma cimport thay
+    if (c.pipe(&tmp) != 0) return;
     for (tmp) |fd| {
         const fl = c.fcntl(fd, c.F_GETFL, @as(c_int, 0));
         if (fl >= 0) _ = c.fcntl(fd, c.F_SETFL, fl | c.O_NONBLOCK);
@@ -508,7 +507,7 @@ fn closeWakePipe(fds: *[2]c_int) void {
     fds.* = .{ -1, -1 };
 }
 
-/// 1 = fd co du lieu, 2 = bi danh thuc (wake), 0 = het gio, -1 = loi/khong co fd.
+/// 1 = fd readable, 2 = woken by wake pipe, 0 = timeout, -1 = error/no fd.
 fn waitReadableFd(fd: c_int, fds: *[2]c_int, timeout_ms: c_int) c_int {
     if (fd < 0) return -1;
     ensureWakePipe(fds);
@@ -551,9 +550,6 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeWake(env: 
     wakeFd(&session.wake_fds);
 }
 
-/// Huy cu connect/handshake/auth/mo kenh dang cho (9/9). Goi tu bat ky thread nao:
-/// dat co roi ghi ong wake de poll ben duoi tinh ngay; ket qua la nativeConnect (hoac
-/// buoc dang cho) tra false voi last_error = "Connection cancelled".
 export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeAbortConnect(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) void {
     _ = env;
     _ = thiz;
@@ -562,13 +558,15 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeAbortConne
     wakeFd(&session.wake_fds);
 }
 
-fn connectSocket(session: *NativeSshSession, host: [:0]const u8, port: u16) !c_int {
+const connect_timeout_ms: c_int = 10_000;
+
+fn connectSocket(session: *NativeSshSession, host: [:0]const u8, port: u16, family: c_int) !c_int {
     var hints: c.struct_addrinfo = std.mem.zeroes(c.struct_addrinfo);
-    hints.ai_family = c.AF_UNSPEC;
+    hints.ai_family = family;
     hints.ai_socktype = c.SOCK_STREAM;
 
     var service_buf: [16]u8 = undefined;
-    const service = try std.fmt.bufPrintZ(&service_buf, "{}", .{port});
+    const service = try std.fmt.bufPrintSentinel(&service_buf, "{}", .{port}, 0);
 
     var addr_list: ?*c.struct_addrinfo = null;
     const rc = c.getaddrinfo(host.ptr, service.ptr, &hints, &addr_list);
@@ -579,14 +577,9 @@ fn connectSocket(session: *NativeSshSession, host: [:0]const u8, port: u16) !c_i
     while (cur) |info| : (cur = info.ai_next) {
         const fd = c.socket(info.ai_family, info.ai_socktype, info.ai_protocol);
         if (fd < 0) continue;
-        // Non-blocking TRUOC connect (audit 4/9 #4). Truoc day socket chi duoc
-        // O_NONBLOCK o nativeOpenShell: connect() va recv() cua handshake/auth ket
-        // trong kernel, vong waitSocket(10s) khong bao gio ban -> doi Wi-Fi sang 4G
-        // giua luc ket noi la luong session treo hang phut, Kotlin khong huy duoc.
         setSocketNonBlocking(fd);
         if (c.connect(fd, info.ai_addr, info.ai_addrlen) == 0) return fd;
         if (c.__errno().* == c.EINPROGRESS) {
-            // Huy duoc (9/9): poll them ong wake; back/Retry/dong tab khong phai doi het 10s.
             const w = waitFdOrAbort(session, fd, c.POLLOUT, connect_timeout_ms);
             if (w > 0) {
                 var so_err: c_int = 0;
@@ -601,9 +594,6 @@ fn connectSocket(session: *NativeSshSession, host: [:0]const u8, port: u16) !c_i
     }
     return error.ConnectFailed;
 }
-
-/// TCP connect: 10s la du cho moi mang di dong; lau hon la mang da mat.
-const connect_timeout_ms: c_int = 10_000;
 
 fn jniDupString(env: *c.JNIEnv, s: c.jstring) ?[]u8 {
     if (s == null) return null;
@@ -666,13 +656,7 @@ fn writeChannel(session: *NativeSshSession, bytes: []const u8) c.jint {
         const rc = c.libssh2_channel_write_ex(channel, 0, @ptrCast(chunk.ptr), @intCast(chunk.len));
         if (rc == c.LIBSSH2_ERROR_EAGAIN or rc == 0) {
             stalled_loops +%= 1;
-            // Never silently drop the tail of a write: a burst of IME edits
-            // (delete + reinsert per keystroke, e.g. Vietnamese Telex) fills
-            // the channel window, EAGAIN fires, and the old 64-stall bail-out
-            // truncated the payload MID-CHARACTER — orphan UTF-8 lead bytes
-            // and vanished backspaces arrived on the remote side. Keep
-            // waiting (~5s worth); a stall that long means the connection is
-            // genuinely dead, so report an error instead of a fake success.
+            // Never silently drop the tail of a write (e.g. Vietnamese Telex bursts).
             if (stalled_loops > 40) {
                 setError(session, "Write stalled, connection unresponsive", .{});
                 return -1;
@@ -690,7 +674,7 @@ fn writeChannel(session: *NativeSshSession, bytes: []const u8) c.jint {
     return @intCast(total_written);
 }
 
-/// Ket qua tro vao session.read_buffer — chi hop le den lan readChannel sau.
+/// Result points into session.read_buffer — valid only until next readChannel call.
 fn readChannel(session: *NativeSshSession, max_bytes: usize) ?[]const u8 {
     const channel = session.channel orelse return null;
     const cap = @max(max_bytes, 1);
@@ -738,9 +722,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeCreateSess
     _ = thiz;
     _ = c.libssh2_init(0);
     const session = allocator.create(NativeSshSession) catch return 0;
-    session.* = .{};
-    // Tao ong wake NGAY o day: ensureWakePipe goi tu nhieu thread (wake tu UI, wait
-    // tu dispatcher) — lan dau hai ben cung tao la ro fd, wake vao ong chet (review 7/9).
+    session.* = .{ .io = jni_io.get() };
     ensureWakePipe(&session.wake_fds);
     return handleFromSession(session);
 }
@@ -753,10 +735,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeDestroySes
     destroyNativeSshSession(session);
 }
 
-/// Don dep fd + libssh2 session khi connect that bai giua chung. Truoc day
-/// cac duong loi sau khi da gan socket_fd/session cu the return thang, de
-/// tai nguyen song lay lat toi lan close()/destroy ke tiep.
-fn abortConnect(session: *NativeSshSession) c.jboolean {
+fn abortConnectCleanup(session: *NativeSshSession) bool {
     if (session.session) |ssh_session| {
         _ = c.libssh2_session_free(ssh_session);
         session.session = null;
@@ -765,63 +744,59 @@ fn abortConnect(session: *NativeSshSession) c.jboolean {
         closeSocket(session.socket_fd);
         session.socket_fd = -1;
     }
-    return c.JNI_FALSE;
+    return false;
 }
 
-export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeConnect(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, host: c.jstring, port: c.jint, username: c.jstring) callconv(.c) c.jboolean {
-    _ = thiz;
-    const session = sessionFromHandle(handle) orelse return c.JNI_FALSE;
+const ConnectTarget = struct {
+    host_z: [:0]u8,
+    port: u16,
+
+    fn deinit(self: ConnectTarget) void {
+        allocator.free(self.host_z);
+    }
+};
+
+fn beginConnect(session: *NativeSshSession, env: *c.JNIEnv, host: c.jstring, port: c.jint, username: c.jstring) ?ConnectTarget {
     const host_slice = jniDupString(env, host) orelse {
         setError(session, "Missing host", .{});
-        return c.JNI_FALSE;
+        return null;
     };
     defer allocator.free(host_slice);
     const host_z = dupSentinel(host_slice) orelse {
         setError(session, "Host alloc failed", .{});
-        return c.JNI_FALSE;
+        return null;
     };
-    defer allocator.free(host_z);
     const username_slice = jniDupString(env, username) orelse {
         setError(session, "Missing username", .{});
-        return c.JNI_FALSE;
+        allocator.free(host_z);
+        return null;
     };
     defer allocator.free(username_slice);
 
-    logInfo("nativeConnect host={s} port={} user={s}", .{ host_slice, port, username_slice });
+    logInfo("connect host={s} port={} user={s}", .{ host_slice, port, username_slice });
 
-    // Pha connecting keo dai qua handshake/auth/mo kenh (JNI rieng): tat o cuoi
-    // nativeOpenShell/OpenExec/OpenExecPty va nativeClose. Khong xoa abort_connect o day:
-    // session la moi (nativeCreateSession), huy toi truoc luc nay van phai co hieu luc.
     session.connecting = true;
     session.last_error.clearRetainingCapacity();
     clearHostKeyCopy(session);
     if (session.username) |old| allocator.free(old);
     session.username = allocator.dupe(u8, username_slice) catch {
         setError(session, "Username alloc failed", .{});
-        return c.JNI_FALSE;
+        allocator.free(host_z);
+        return null;
     };
+    return .{ .host_z = host_z, .port = @intCast(std.math.clamp(port, 0, std.math.maxInt(u16))) };
+}
 
-    const fd = connectSocket(session, host_z, @intCast(@max(port, 0))) catch |err| {
-        if (err == error.Aborted) {
-            logInfo("Socket connect cancelled host={s} port={}", .{ host_slice, port });
-            setError(session, cancelled_msg, .{});
-            return c.JNI_FALSE;
-        }
-        logError("Socket connect failed host={s} port={}", .{ host_slice, port });
-        setError(session, "Socket connect failed host={s} port={}", .{ host_slice, port });
-        return c.JNI_FALSE;
-    };
-    logInfo("Socket connected fd={}", .{fd});
+fn handshakeOnSocket(session: *NativeSshSession, fd: c_int) bool {
+    std.debug.assert(session.session == null);
     session.socket_fd = fd;
 
     const ssh_session = c.libssh2_session_init_ex(null, null, null, null) orelse {
         setError(session, "libssh2_session_init_ex failed", .{});
-        return abortConnect(session);
+        return abortConnectCleanup(session);
     };
     session.session = ssh_session;
     c.libssh2_session_set_blocking(ssh_session, 0);
-    // Cac buoc auth ben duoi tam set_blocking(1): tren socket non-blocking, libssh2 tu
-    // doi theo timeout nay thay vi ket vo han (LIBSSH2_ERROR_TIMEOUT thay vi treo).
     c.libssh2_session_set_timeout(ssh_session, 10_000);
     logInfo("Starting SSH handshake...", .{});
     while (true) {
@@ -830,31 +805,146 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeConnect(en
         if (handshake_rc != c.LIBSSH2_ERROR_EAGAIN) {
             logError("SSH handshake failed rc={}", .{handshake_rc});
             setLibssh2Error(session, "SSH handshake failed", handshake_rc);
-            return abortConnect(session);
+            return abortConnectCleanup(session);
         }
         if (!waitSocket(session, setup_wait_timeout_ms)) {
             logError("SSH handshake timed out", .{});
             setError(session, "SSH handshake timed out", .{});
-            return abortConnect(session);
+            return abortConnectCleanup(session);
         }
     }
     logInfo("SSH handshake completed", .{});
+    return copyHostKey(session, ssh_session);
+}
 
+fn copyHostKey(session: *NativeSshSession, ssh_session: *c.LIBSSH2_SESSION) bool {
     var hostkey_len: usize = 0;
     const hostkey_ptr = c.libssh2_session_hostkey(ssh_session, &hostkey_len, &session.hostkey_type);
     if (hostkey_ptr == null or hostkey_len == 0) {
         setError(session, "Missing server host key", .{});
-        return abortConnect(session);
+        return abortConnectCleanup(session);
     }
     const hostkey_copy = allocator.alloc(u8, hostkey_len) catch {
         setError(session, "Host key copy alloc failed", .{});
-        return abortConnect(session);
+        return abortConnectCleanup(session);
     };
     @memcpy(hostkey_copy, hostkey_ptr[0..hostkey_len]);
     session.hostkey_copy = hostkey_copy;
     session.hostkey_ptr = hostkey_copy.ptr;
     session.hostkey_len = hostkey_len;
-    return c.JNI_TRUE;
+    return true;
+}
+
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeConnect(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, host: c.jstring, port: c.jint, username: c.jstring) callconv(.c) c.jboolean {
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return c.JNI_FALSE;
+    const target = beginConnect(session, env, host, port, username) orelse return c.JNI_FALSE;
+    defer target.deinit();
+
+    const fd = connectSocket(session, target.host_z, target.port, c.AF_UNSPEC) catch |err| {
+        if (err == error.Aborted) {
+            logInfo("Socket connect cancelled host={s} port={}", .{ target.host_z, target.port });
+            setError(session, cancelled_msg, .{});
+            return c.JNI_FALSE;
+        }
+        logError("Socket connect failed host={s} port={} err={s}", .{ target.host_z, target.port, @errorName(err) });
+        setError(session, "Socket connect failed host={s} port={}", .{ target.host_z, target.port });
+        return c.JNI_FALSE;
+    };
+    logInfo("Socket connected fd={}", .{fd});
+    return if (handshakeOnSocket(session, fd)) c.JNI_TRUE else c.JNI_FALSE;
+}
+
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeConnectFd(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, fd: c.jint, host: c.jstring, port: c.jint, username: c.jstring) callconv(.c) c.jboolean {
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse {
+        if (fd >= 0) closeSocket(fd);
+        return c.JNI_FALSE;
+    };
+    const target = beginConnect(session, env, host, port, username) orelse {
+        if (fd >= 0) closeSocket(fd);
+        return c.JNI_FALSE;
+    };
+    defer target.deinit();
+    if (fd < 0) {
+        setError(session, "Missing socket for {s}:{}", .{ target.host_z, target.port });
+        return c.JNI_FALSE;
+    }
+    setSocketNonBlocking(fd);
+    logInfo("Using provided socket for {s}:{} fd={}", .{ target.host_z, target.port, fd });
+    return if (handshakeOnSocket(session, fd)) c.JNI_TRUE else c.JNI_FALSE;
+}
+
+fn openJumpChannel(session: *NativeSshSession, jump: *NativeSshSession, target: ConnectTarget) ?*c.LIBSSH2_CHANNEL {
+    const jump_session = jump.session orelse {
+        setError(session, "Jump host is not connected", .{});
+        return null;
+    };
+    while (true) {
+        const channel = c.libssh2_channel_direct_tcpip_ex(jump_session, target.host_z.ptr, target.port, "127.0.0.1", 22);
+        if (channel) |opened| return opened;
+        const rc = c.libssh2_session_last_errno(jump_session);
+        if (rc != c.LIBSSH2_ERROR_EAGAIN) {
+            var errmsg_ptr: [*c]u8 = null;
+            var errmsg_len: c_int = 0;
+            _ = c.libssh2_session_last_error(jump_session, &errmsg_ptr, &errmsg_len, 0);
+            const detail = if (errmsg_ptr != null and errmsg_len > 0) errmsg_ptr[0..@intCast(errmsg_len)] else "channel refused";
+            setError(session, "Jump host could not reach {s}:{}: {s} (rc={})", .{ target.host_z, target.port, detail, rc });
+            return null;
+        }
+        if (!waitSocket(jump, setup_wait_timeout_ms)) {
+            setError(session, "Jump host timed out opening a tunnel to {s}:{}", .{ target.host_z, target.port });
+            return null;
+        }
+    }
+}
+
+fn startJumpRelay(session: *NativeSshSession, jump: *NativeSshSession, channel: *c.LIBSSH2_CHANNEL) ?c_int {
+    var fds: [2]c_int = .{ -1, -1 };
+    if (c.socketpair(c.AF_UNIX, c.SOCK_STREAM, 0, &fds) != 0) {
+        setError(session, "Jump relay socketpair failed errno={}", .{c.__errno().*});
+        _ = c.libssh2_channel_free(channel);
+        return null;
+    }
+    setSocketNonBlocking(jump.socket_fd);
+    setSocketNonBlocking(fds[0]);
+    setSocketNonBlocking(fds[1]);
+    session.relay = JumpRelay.start(jump.session.?, jump.socket_fd, channel, fds[1]) catch |err| {
+        setError(session, "Jump relay start failed: {s}", .{@errorName(err)});
+        _ = c.libssh2_channel_free(channel);
+        closeSocket(fds[0]);
+        closeSocket(fds[1]);
+        return null;
+    };
+    return fds[0];
+}
+
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeConnectViaJump(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, jump_handle: c.jlong, host: c.jstring, port: c.jint, username: c.jstring) callconv(.c) c.jboolean {
+    _ = thiz;
+    const jump = sessionFromHandle(jump_handle) orelse return c.JNI_FALSE;
+    const session = sessionFromHandle(handle) orelse {
+        destroyNativeSshSession(jump);
+        return c.JNI_FALSE;
+    };
+    std.debug.assert(session != jump);
+    releaseJump(session);
+    session.jump = jump;
+
+    const target = beginConnect(session, env, host, port, username) orelse return c.JNI_FALSE;
+    defer target.deinit();
+
+    const channel = openJumpChannel(session, jump, target) orelse return c.JNI_FALSE;
+    const fd = startJumpRelay(session, jump, channel) orelse return c.JNI_FALSE;
+    logInfo("Jump tunnel open to {s}:{} fd={}", .{ target.host_z, target.port, fd });
+    return if (handshakeOnSocket(session, fd)) c.JNI_TRUE else c.JNI_FALSE;
+}
+
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeGetServerBanner(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) c.jstring {
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return null;
+    const ssh_session = session.session orelse return null;
+    const banner = c.libssh2_session_banner_get(ssh_session) orelse return null;
+    return jniNewStringOrNull(env, std.mem.span(banner));
 }
 
 export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeAuthenticateNone(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) c.jboolean {
@@ -877,7 +967,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeAuthentica
         return c.JNI_TRUE;
     }
 
-    const deadline_ms = nowMs() + setup_wait_timeout_ms;
+    const deadline_ms = jni_io.nowMs(session.io) + setup_wait_timeout_ms;
     var attempts: u32 = 0;
     while (true) {
         attempts += 1;
@@ -890,7 +980,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeAuthentica
                 if ((attempts % 32) == 0) {
                     logInfo("None auth waiting (EAGAIN) attempts={}", .{attempts});
                 }
-                if (nowMs() >= deadline_ms) {
+                if (jni_io.nowMs(session.io) >= deadline_ms) {
                     setError(session, "None auth timed out after {} attempts", .{attempts});
                     return c.JNI_FALSE;
                 }
@@ -952,7 +1042,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeAuthentica
     c.libssh2_session_set_blocking(ssh_session, 1);
     defer c.libssh2_session_set_blocking(ssh_session, 0);
     logInfo("Password auth attempt start username_len={} password_len={}", .{ username_slice.len, password_slice.len });
-    const password_deadline_ms = nowMs() + setup_wait_timeout_ms;
+    const password_deadline_ms = jni_io.nowMs(session.io) + setup_wait_timeout_ms;
     while (true) {
         const rc = c.libssh2_userauth_password_ex(ssh_session, username_slice.ptr, @intCast(username_slice.len), password_slice.ptr, @intCast(password_slice.len), null);
         if (rc == 0) {
@@ -964,7 +1054,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeAuthentica
             setLibssh2Error(session, "Password auth failed", rc);
             return c.JNI_FALSE;
         }
-        if (nowMs() >= password_deadline_ms) {
+        if (jni_io.nowMs(session.io) >= password_deadline_ms) {
             logError("Password auth timed out (keyboard-interactive fallback disabled for diagnostics)", .{});
             setError(session, "Password auth timed out", .{});
             return c.JNI_FALSE;
@@ -1005,7 +1095,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeAuthentica
     defer c.libssh2_session_set_blocking(ssh_session, 0);
 
     logInfo("Public key auth attempt key={s}", .{key_path_slice});
-    const deadline_ms = nowMs() + setup_wait_timeout_ms;
+    const deadline_ms = jni_io.nowMs(session.io) + setup_wait_timeout_ms;
     while (true) {
         const rc = c.libssh2_userauth_publickey_fromfile_ex(
             ssh_session,
@@ -1031,7 +1121,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeAuthentica
             }
             return c.JNI_FALSE;
         }
-        if (nowMs() >= deadline_ms) {
+        if (jni_io.nowMs(session.io) >= deadline_ms) {
             setError(session, "Public key auth timed out", .{});
             return c.JNI_FALSE;
         }
@@ -1066,7 +1156,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeAuthentica
         var it = std.mem.tokenizeAny(u8, trimmed_public, " \t\r\n");
         const t0 = it.next() orelse break :blk null;
         const t1 = it.next() orelse break :blk null;
-        break :blk std.fmt.allocPrint(allocator, "{s} {s}", .{ t0, t1 }) catch null;
+        break :blk allocator.print("{s} {s}", .{ t0, t1 }) catch null;
     };
     defer if (compact_public) |pk| allocator.free(pk);
 
@@ -1091,7 +1181,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeAuthentica
         .{ username_slice, if (compact_public) |pk| pk.len else @as(usize, 0), private_key_slice.len, if (passphrase_slice) |ps| ps.len else @as(usize, 0) },
     );
 
-    const deadline_ms = nowMs() + setup_wait_timeout_ms;
+    const deadline_ms = jni_io.nowMs(session.io) + setup_wait_timeout_ms;
     while (true) {
         const rc = c.libssh2_userauth_publickey_frommemory(
             ssh_session,
@@ -1117,7 +1207,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeAuthentica
             }
             return c.JNI_FALSE;
         }
-        if (nowMs() >= deadline_ms) {
+        if (jni_io.nowMs(session.io) >= deadline_ms) {
             setError(session, "Public key memory auth timed out", .{});
             return c.JNI_FALSE;
         }
@@ -1359,9 +1449,6 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeResize(env
     _ = thiz;
     const session = sessionFromHandle(handle) orelse return c.JNI_FALSE;
     const channel = session.channel orelse return c.JNI_FALSE;
-    // Ngan sach nhu writeChannel (120ms x 40 ~ 5s), KHONG doi 10s moi EAGAIN: ham
-    // nay chay tren chinh luong bom terminal, xoay man hinh luc mang lag la
-    // terminal dung 10s (audit 4/9 P11).
     var stalled_loops: u32 = 0;
     while (true) {
         const rc = c.libssh2_channel_request_pty_size_ex(channel, cols, rows, width_px, height_px);
@@ -1418,7 +1505,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeIpcExchang
             ipc.appendMessage(allocator, &response, .Data, bytes) catch {};
         },
         else => {
-            setError(session, "Unsupported IPC tag {}", .{@intFromEnum(frame.header.tag)});
+            setError(session, "Unsupported IPC tag {}", .{@backingInt(frame.header.tag)});
             appendErrorFrame(&response, session, "Unsupported IPC tag");
         },
     }
@@ -1426,11 +1513,34 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeIpcExchang
     return jniNewByteArrayOrNull(env, response.items);
 }
 
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeGetPeerAddress(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) c.jstring {
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return null;
+    if (session.socket_fd < 0) {
+        setError(session, "SSH peer address unavailable: not connected", .{});
+        return null;
+    }
+    var addr: c.struct_sockaddr_storage = undefined;
+    var addr_len: c.socklen_t = @sizeOf(c.struct_sockaddr_storage);
+    if (c.getpeername(session.socket_fd, @ptrCast(&addr), &addr_len) != 0) {
+        setError(session, "SSH peer address unavailable: getpeername errno={}", .{c.__errno().*});
+        return null;
+    }
+    var host_buf: [64]u8 = undefined;
+    const rc = c.getnameinfo(@ptrCast(&addr), addr_len, &host_buf, host_buf.len, null, 0, c.NI_NUMERICHOST);
+    if (rc != 0) {
+        setError(session, "SSH peer address unavailable: getnameinfo rc={}", .{rc});
+        return null;
+    }
+    return jniNewStringOrNull(env, std.mem.sliceTo(&host_buf, 0));
+}
+
 export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeClose(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) void {
     _ = env;
     _ = thiz;
     const session = sessionFromHandle(handle) orelse return;
     session.connecting = false;
+    releaseForwarder(session);
     // Best-effort SFTP teardown: even if it stalls (e.g. the peer is gone), we
     // must still free the channel, session, and socket below. libssh2_session_free
     // releases any remaining SFTP state, so a stalled shutdown is not fatal here.
@@ -1454,6 +1564,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeClose(env:
     }
     closeSocket(session.socket_fd);
     session.socket_fd = -1;
+    releaseJump(session);
 }
 
 export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpInit(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) c.jboolean {
@@ -1485,7 +1596,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpListDi
 
     var entry_buf: [1024]u8 = undefined;
     var attrs: c.LIBSSH2_SFTP_ATTRIBUTES = undefined;
-    const started_ms = nowMs();
+    const started_ms = jni_io.nowMs(session.io);
     var idle_since_ms = started_ms;
     var eagain_count: u32 = 0;
     var read_failed = false;
@@ -1507,7 +1618,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpListDi
             const size: u64 = if ((attrs.flags & c.LIBSSH2_SFTP_ATTR_SIZE) != 0) @intCast(attrs.filesize) else 0;
             const mtime: u64 = if ((attrs.flags & c.LIBSSH2_SFTP_ATTR_ACMODTIME) != 0) @intCast(attrs.mtime) else 0;
             const perms: u64 = if ((attrs.flags & c.LIBSSH2_SFTP_ATTR_PERMISSIONS) != 0) @intCast(attrs.permissions) else 0;
-            const line = std.fmt.allocPrint(allocator, "{s}\t{s}\t{}\t{}\t{}", .{ name, kind, size, mtime, perms }) catch {
+            const line = allocator.print("{s}\t{s}\t{}\t{}\t{}", .{ name, kind, size, mtime, perms }) catch {
                 setError(session, "SFTP list allocation failed after {} entries", .{names.items.len});
                 read_failed = true;
                 break;
@@ -1519,7 +1630,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpListDi
                 read_failed = true;
                 break;
             };
-            idle_since_ms = nowMs();
+            idle_since_ms = jni_io.nowMs(session.io);
             continue;
         }
         if (rc == 0) break;
@@ -1528,7 +1639,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpListDi
             switch (awaitSftpProgress(session, &idle_since_ms)) {
                 .retry => continue,
                 .no_socket, .stalled => {
-                    const now = nowMs();
+                    const now = jni_io.nowMs(session.io);
                     setError(
                         session,
                         "SFTP readdir timed out for {s} after {d}ms (idle {d}ms, EAGAIN={d}, entries={d})",
@@ -1578,7 +1689,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpRealpa
     defer allocator.free(path_z);
 
     var out_buf: [2048]u8 = undefined;
-    const started_ms = nowMs();
+    const started_ms = jni_io.nowMs(session.io);
     var idle_since_ms = started_ms;
     var eagain_count: u32 = 0;
     while (true) {
@@ -1594,7 +1705,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpRealpa
         switch (awaitSftpProgress(session, &idle_since_ms)) {
             .retry => {},
             .no_socket, .stalled => {
-                const now = nowMs();
+                const now = jni_io.nowMs(session.io);
                 setError(
                     session,
                     "SFTP realpath timed out for {s} after {d}ms (idle {d}ms, EAGAIN={d})",
@@ -1643,7 +1754,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpWriteC
     defer env.*.*.ReleaseByteArrayElements.?(env, data, data_ptr, c.JNI_ABORT);
     const ptr: [*]const u8 = @ptrCast(data_ptr);
     var written: usize = 0;
-    var wait: SftpWait = .init();
+    var wait: SftpWait = .init(session);
     while (written < @as(usize, @intCast(data_len))) {
         const remaining: usize = @as(usize, @intCast(data_len)) - written;
         const chunk_size: usize = @min(remaining, 32768);
@@ -1661,7 +1772,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpWriteC
             return -1;
         }
         written += @intCast(rc);
-        wait.progressed();
+        wait.progressed(session);
     }
 
     return @intCast(written);
@@ -1693,13 +1804,13 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpReadFi
     defer out.deinit(allocator);
     const limit: usize = if (max_bytes <= 0) 4096 else @intCast(max_bytes);
     var buf: [32768]u8 = undefined;
-    var wait: SftpWait = .init();
+    var wait: SftpWait = .init(session);
     while (out.items.len < limit) {
         const want = @min(buf.len, limit - out.items.len);
         const rc = c.libssh2_sftp_read(file, &buf, want);
         if (rc > 0) {
             out.appendSlice(allocator, buf[0..@intCast(rc)]) catch return null;
-            wait.progressed();
+            wait.progressed(session);
             continue;
         }
         if (rc == 0) break;
@@ -1714,7 +1825,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpReadFi
 
     if (out.items.len == limit) {
         var probe: [1]u8 = undefined;
-        var probe_wait: SftpWait = .init();
+        var probe_wait: SftpWait = .init(session);
         while (true) {
             const rc = c.libssh2_sftp_read(file, &probe, probe.len);
             if (rc > 0) {
@@ -1742,7 +1853,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpDelete
     defer allocator.free(path_bytes);
     const path_z = dupSentinel(path_bytes) orelse return c.JNI_FALSE;
     defer allocator.free(path_z);
-    var wait: SftpWait = .init();
+    var wait: SftpWait = .init(session);
     while (true) {
         const rc = c.libssh2_sftp_unlink_ex(sftp, path_z.ptr, @intCast(path_z.len));
         if (rc == 0) return c.JNI_TRUE;
@@ -1764,7 +1875,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpDelete
     defer allocator.free(path_bytes);
     const path_z = dupSentinel(path_bytes) orelse return c.JNI_FALSE;
     defer allocator.free(path_z);
-    var wait: SftpWait = .init();
+    var wait: SftpWait = .init(session);
     while (true) {
         const rc = c.libssh2_sftp_rmdir_ex(sftp, path_z.ptr, @intCast(path_z.len));
         if (rc == 0) return c.JNI_TRUE;
@@ -1786,9 +1897,8 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpMkdir(
     defer allocator.free(path_bytes);
     const path_z = dupSentinel(path_bytes) orelse return c.JNI_FALSE;
     defer allocator.free(path_z);
-    var wait: SftpWait = .init();
+    var wait: SftpWait = .init(session);
     while (true) {
-        // 0o755: thu muc nhan file upload, chu khong phai cho nguoi khac ghi vao.
         const rc = c.libssh2_sftp_mkdir_ex(sftp, path_z.ptr, @intCast(path_z.len), 0o755);
         if (rc == 0) return c.JNI_TRUE;
         if (rc == c.LIBSSH2_ERROR_EAGAIN) {
@@ -1796,15 +1906,13 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeSftpMkdir(
             resetSftpAfterFailure(session, "mkdir timeout");
             return c.JNI_FALSE;
         }
-        // Thu muc da ton tai cung roi vao day — nguoi goi coi that bai la
-        // "khong tao duoc", roi cu upload tiep; co san thi upload van chay.
         setLibssh2Error(session, "SFTP mkdir failed", @intCast(rc));
         return c.JNI_FALSE;
     }
 }
 
 fn sftpOpenFile(session: *NativeSshSession, sftp: *c.LIBSSH2_SFTP, path_z: [:0]u8, flags: c_ulong, mode: c_long) ?*c.LIBSSH2_SFTP_HANDLE {
-    var wait: SftpWait = .init();
+    var wait: SftpWait = .init(session);
     while (true) {
         const file = c.libssh2_sftp_open(sftp, path_z.ptr, flags, mode);
         if (file != null) return file;
@@ -1831,24 +1939,41 @@ const bcrypt = std.crypto.pwhash.bcrypt;
 const openssh_auth_magic = "openssh-key-v1\x00";
 const openssh_kdf_rounds: u32 = 16;
 const openssh_salt_len = 16;
+const openssh_pem_begin = "-----BEGIN OPENSSH PRIVATE KEY-----";
+const openssh_pem_end = "-----END OPENSSH PRIVATE KEY-----";
 // AES-256-CTR block size
 const aes_block_len = 16;
 
 /// Append a uint32 big-endian to an ArrayList.
-fn sshPutU32(list: *std.ArrayListUnmanaged(u8), value: u32) !void {
+fn sshPutU32(list: *std.ArrayList(u8), value: u32) !void {
     const bytes: [4]u8 = @bitCast(std.mem.nativeToBig(u32, value));
     try list.appendSlice(allocator, &bytes);
 }
 
 /// Append a length-prefixed SSH string to an ArrayList.
-fn sshPutString(list: *std.ArrayListUnmanaged(u8), data: []const u8) !void {
+fn sshPutString(list: *std.ArrayList(u8), data: []const u8) !void {
     try sshPutU32(list, @intCast(data.len));
     try list.appendSlice(allocator, data);
 }
 
+fn sshGetU32(data: []const u8, pos: *usize) !u32 {
+    if (pos.* + 4 > data.len) return error.Truncated;
+    const value = std.mem.readInt(u32, data[pos.*..][0..4], .big);
+    pos.* += 4;
+    return value;
+}
+
+fn sshGetString(data: []const u8, pos: *usize) ![]const u8 {
+    const len = try sshGetU32(data, pos);
+    if (pos.* + len > data.len) return error.Truncated;
+    const s = data[pos.*..][0..len];
+    pos.* += len;
+    return s;
+}
+
 /// Build the public key blob: string "ssh-ed25519" + string <32-byte pubkey>
 fn buildPublicKeyBlob(pub_key: [32]u8) ![]u8 {
-    var blob: std.ArrayListUnmanaged(u8) = .empty;
+    var blob: std.ArrayList(u8) = .empty;
     errdefer blob.deinit(allocator);
     try sshPutString(&blob, "ssh-ed25519");
     try sshPutString(&blob, &pub_key);
@@ -1862,7 +1987,7 @@ fn buildPrivateSection(
     comment: []const u8,
     check: u32,
 ) ![]u8 {
-    var section: std.ArrayListUnmanaged(u8) = .empty;
+    var section: std.ArrayList(u8) = .empty;
     errdefer section.deinit(allocator);
 
     // Two identical check integers
@@ -1935,20 +2060,69 @@ fn encodePem(
     return buf[0..pos];
 }
 
+/// Inverse of encodePem: strip the header/footer, drop whitespace, base64-decode.
+fn decodePem(pem: []const u8, begin: []const u8, end: []const u8) ![]u8 {
+    const begin_idx = std.mem.indexOf(u8, pem, begin) orelse return error.NotPem;
+    const body_start = begin_idx + begin.len;
+    const end_idx = std.mem.indexOfPos(u8, pem, body_start, end) orelse return error.NotPem;
+
+    var cleaned: std.ArrayList(u8) = .empty;
+    defer cleaned.deinit(allocator);
+    for (pem[body_start..end_idx]) |ch| {
+        if (!std.ascii.isWhitespace(ch)) try cleaned.append(allocator, ch);
+    }
+
+    const decoder = std.base64.standard.Decoder;
+    const decoded_len = try decoder.calcSizeForSlice(cleaned.items);
+    const out = try allocator.alloc(u8, decoded_len);
+    errdefer allocator.free(out);
+    try decoder.decode(out, cleaned.items);
+    return out;
+}
+
+fn formatPublicKeyLine(keytype: []const u8, pub_blob: []const u8, comment: []const u8) ![]u8 {
+    const b64_encoder = std.base64.standard.Encoder;
+    const b64_len = b64_encoder.calcSize(pub_blob.len);
+    const line_len = keytype.len + 1 + b64_len + 1 + comment.len + 1;
+    const line = try allocator.alloc(u8, line_len);
+    errdefer allocator.free(line);
+
+    var p: usize = 0;
+    @memcpy(line[p..][0..keytype.len], keytype);
+    p += keytype.len;
+    line[p] = ' ';
+    p += 1;
+    _ = b64_encoder.encode(line[p..][0..b64_len], pub_blob);
+    p += b64_len;
+    line[p] = ' ';
+    p += 1;
+    @memcpy(line[p..][0..comment.len], comment);
+    p += comment.len;
+    line[p] = '\n';
+
+    return line;
+}
+
 /// Generate an Ed25519 keypair and encode as OpenSSH format.
 /// If passphrase is non-empty, encrypt with bcrypt + aes256-ctr.
 /// Returns the private key PEM and public key OpenSSH string via out params.
 fn generateEd25519Key(
+    io: std.Io,
     comment: []const u8,
     passphrase: []const u8,
     out_private_pem: *[]u8,
     out_public_openssh: *[]u8,
 ) !void {
-    const key_pair = Ed25519.KeyPair.generate();
+    const key_pair = while (true) {
+        var seed: [Ed25519.KeyPair.seed_length]u8 = undefined;
+        defer std.crypto.secureZero(u8, &seed);
+        try io.randomSecure(&seed);
+        break Ed25519.KeyPair.generateDeterministic(seed) catch continue;
+    };
     const pub_key: [32]u8 = key_pair.public_key.bytes;
     const seed: [32]u8 = key_pair.secret_key.seed();
 
-    const check = std.crypto.random.int(u32);
+    const check = try jni_io.randomSecureInt(io, u32);
 
     // Build private section (plaintext)
     const private_section = try buildPrivateSection(seed, pub_key, comment, check);
@@ -1959,7 +2133,7 @@ fn generateEd25519Key(
     defer allocator.free(pub_blob);
 
     // Assemble the full openssh-key-v1 binary
-    var key_data: std.ArrayListUnmanaged(u8) = .empty;
+    var key_data: std.ArrayList(u8) = .empty;
     defer key_data.deinit(allocator);
 
     // Magic
@@ -1973,10 +2147,10 @@ fn generateEd25519Key(
         try sshPutString(&key_data, "bcrypt");
 
         // kdfoptions: string(salt) + uint32(rounds)
-        var kdf_opts: std.ArrayListUnmanaged(u8) = .empty;
+        var kdf_opts: std.ArrayList(u8) = .empty;
         defer kdf_opts.deinit(allocator);
         var salt: [openssh_salt_len]u8 = undefined;
-        std.crypto.random.bytes(&salt);
+        try io.randomSecure(&salt);
         try sshPutString(&kdf_opts, &salt);
         try sshPutU32(&kdf_opts, openssh_kdf_rounds);
         try sshPutString(&key_data, kdf_opts.items);
@@ -2016,28 +2190,12 @@ fn generateEd25519Key(
         try sshPutString(&key_data, private_section); // private section
     }
 
-    // Encode as PEM
     out_private_pem.* = try encodePem(
-        "-----BEGIN OPENSSH PRIVATE KEY-----\n",
-        "-----END OPENSSH PRIVATE KEY-----\n",
+        openssh_pem_begin ++ "\n",
+        openssh_pem_end ++ "\n",
         key_data.items,
     );
-
-    // Build "ssh-ed25519 <base64> <comment>" public key line
-    const b64_encoder = std.base64.standard.Encoder;
-    const b64_len = b64_encoder.calcSize(pub_blob.len);
-    // "ssh-ed25519 " + base64 + " " + comment + "\n"
-    const pub_line_len = 12 + b64_len + 1 + comment.len + 1;
-    const pub_line = try allocator.alloc(u8, pub_line_len);
-    errdefer allocator.free(pub_line);
-
-    @memcpy(pub_line[0..12], "ssh-ed25519 ");
-    _ = b64_encoder.encode(pub_line[12..][0..b64_len], pub_blob);
-    pub_line[12 + b64_len] = ' ';
-    @memcpy(pub_line[12 + b64_len + 1 ..][0..comment.len], comment);
-    pub_line[pub_line_len - 1] = '\n';
-
-    out_public_openssh.* = pub_line;
+    out_public_openssh.* = try formatPublicKeyLine("ssh-ed25519", pub_blob, comment);
 }
 
 /// JNI entry point: generate an Ed25519 key pair in OpenSSH format.
@@ -2061,7 +2219,7 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeGenerateEd
     var private_pem: []u8 = undefined;
     var public_openssh: []u8 = undefined;
 
-    generateEd25519Key(comment_slice, passphrase_slice, &private_pem, &public_openssh) catch |err| {
+    generateEd25519Key(jni_io.get(), comment_slice, passphrase_slice, &private_pem, &public_openssh) catch |err| {
         logError("Ed25519 keygen failed: {}", .{err});
         return null;
     };
@@ -2080,4 +2238,154 @@ export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeGenerateEd
     env.*.*.SetObjectArrayElement.?(env, result, 1, j_pub);
 
     return result;
+}
+
+/// Derive the OpenSSH public key line and algorithm from an OpenSSH-format
+/// private key. The public key blob is stored in cleartext in the container,
+/// so this works without the passphrase and for any key type (ed25519, rsa,
+/// ecdsa, ...). Returns via out params, both owned by the caller.
+fn derivePublicKeyOpenSsh(
+    private_pem: []const u8,
+    out_algorithm: *[]u8,
+    out_public_openssh: *[]u8,
+) !void {
+    const bin = try decodePem(private_pem, openssh_pem_begin, openssh_pem_end);
+    defer allocator.free(bin);
+
+    if (bin.len < openssh_auth_magic.len or
+        !std.mem.eql(u8, bin[0..openssh_auth_magic.len], openssh_auth_magic))
+    {
+        return error.BadMagic;
+    }
+
+    var pos: usize = openssh_auth_magic.len;
+    _ = try sshGetString(bin, &pos); // ciphername
+    _ = try sshGetString(bin, &pos); // kdfname
+    _ = try sshGetString(bin, &pos); // kdfoptions
+    const num_keys = try sshGetU32(bin, &pos);
+    if (num_keys == 0) return error.NoKeys;
+
+    const pub_blob = try sshGetString(bin, &pos);
+    var blob_pos: usize = 0;
+    const keytype = try sshGetString(pub_blob, &blob_pos);
+
+    out_algorithm.* = try allocator.dupe(u8, keytype);
+    errdefer allocator.free(out_algorithm.*);
+    out_public_openssh.* = try formatPublicKeyLine(keytype, pub_blob, "imported");
+}
+
+/// JNI entry point: derive [algorithm, publicKeyOpenSsh] from an OpenSSH-format
+/// private key PEM. Returns null if the key is not OpenSSH format or malformed.
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeDerivePublicKey(
+    env: *c.JNIEnv,
+    thiz: c.jobject,
+    j_private_pem: c.jstring,
+) callconv(.c) c.jobjectArray {
+    _ = thiz;
+
+    const pem_owned = jniDupString(env, j_private_pem) orelse return null;
+    defer allocator.free(pem_owned);
+
+    var algorithm: []u8 = undefined;
+    var public_openssh: []u8 = undefined;
+    derivePublicKeyOpenSsh(pem_owned, &algorithm, &public_openssh) catch |err| {
+        logError("Derive public key failed: {}", .{err});
+        return null;
+    };
+    defer allocator.free(algorithm);
+    defer allocator.free(public_openssh);
+
+    const string_class = env.*.*.FindClass.?(env, "java/lang/String") orelse return null;
+    const result = env.*.*.NewObjectArray.?(env, 2, string_class, null) orelse return null;
+
+    const j_algo = jniNewStringOrNull(env, algorithm);
+    const j_pub = jniNewStringOrNull(env, public_openssh);
+    if (j_algo == null or j_pub == null) return null;
+
+    env.*.*.SetObjectArrayElement.?(env, result, 0, j_algo);
+    env.*.*.SetObjectArrayElement.?(env, result, 1, j_pub);
+
+    return result;
+}
+
+fn portForwardSetupMessage(err: PortForwarder.SetupError) []const u8 {
+    return switch (err) {
+        error.TooManyRules => "can't be added: too many port forwards",
+        error.PortInUse => "is already in use on this device",
+        error.PortNotPermitted => "is below 1024 and can't be opened on this device",
+        error.LocalListenFailed => "could not be opened on this device",
+        error.RemoteListenRefused => "was refused by the server",
+        error.RemoteListenTimedOut => "got no answer from the server",
+        error.OutOfMemory => "can't be added: out of memory",
+    };
+}
+
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeAddPortForward(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong, kind: c.jint, bind_port: c.jint, target_host: c.jstring, target_port: c.jint) callconv(.c) c.jboolean {
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return c.JNI_FALSE;
+    const ssh_session = session.session orelse {
+        setError(session, "SSH session not connected", .{});
+        return c.JNI_FALSE;
+    };
+    if (bind_port <= 0 or bind_port > std.math.maxInt(u16) or target_port <= 0 or target_port > std.math.maxInt(u16)) {
+        setError(session, "Port forward ports must be between 1 and 65535", .{});
+        return c.JNI_FALSE;
+    }
+    const host = jniDupString(env, target_host) orelse {
+        setError(session, "Missing port forward host", .{});
+        return c.JNI_FALSE;
+    };
+    defer allocator.free(host);
+    const forwarder = session.forwarder orelse created: {
+        const created = PortForwarder.init(ssh_session, session.socket_fd) catch {
+            setError(session, "Port forwarder alloc failed", .{});
+            return c.JNI_FALSE;
+        };
+        session.forwarder = created;
+        break :created created;
+    };
+    const bind: u16 = @intCast(bind_port);
+    const target: u16 = @intCast(target_port);
+    const result = switch (kind) {
+        0 => forwarder.addLocal(bind, host, target),
+        1 => forwarder.addRemote(bind, host, target),
+        else => {
+            setError(session, "Unknown port forward kind {}", .{kind});
+            return c.JNI_FALSE;
+        },
+    };
+    result catch |err| {
+        if (err == error.RemoteListenRefused) {
+            var prefix_buf: [64]u8 = undefined;
+            const prefix = std.fmt.bufPrint(&prefix_buf, "Server refused to listen on port {}", .{bind}) catch "Server refused to listen";
+            setLibssh2Error(session, prefix, c.libssh2_session_last_errno(ssh_session));
+        } else {
+            setError(session, "Port {} {s}", .{ bind, portForwardSetupMessage(err) });
+        }
+        return c.JNI_FALSE;
+    };
+    return c.JNI_TRUE;
+}
+
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeStartPortForwarding(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) c.jboolean {
+    _ = env;
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return c.JNI_FALSE;
+    const forwarder = session.forwarder orelse {
+        setError(session, "No port forwards configured", .{});
+        return c.JNI_FALSE;
+    };
+    forwarder.start() catch |err| {
+        setError(session, "Port forwarding thread failed: {s}", .{@errorName(err)});
+        return c.JNI_FALSE;
+    };
+    return c.JNI_TRUE;
+}
+
+export fn Java_com_jossephus_chuchu_service_ssh_NativeSshBridge_nativeIsPortForwardingRunning(env: *c.JNIEnv, thiz: c.jobject, handle: c.jlong) callconv(.c) c.jboolean {
+    _ = env;
+    _ = thiz;
+    const session = sessionFromHandle(handle) orelse return c.JNI_FALSE;
+    const forwarder = session.forwarder orelse return c.JNI_FALSE;
+    return if (forwarder.isRunning()) c.JNI_TRUE else c.JNI_FALSE;
 }

@@ -556,6 +556,8 @@ private fun GeneralSettings(
             ChuText("send test bubble", style = typography.label, color = colors.textMuted)
         }
     }
+    Spacer(modifier = Modifier.height(16.dp))
+    TailnetSettingsSection()
 }
 
 /**

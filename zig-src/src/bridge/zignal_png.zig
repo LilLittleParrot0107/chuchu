@@ -1,9 +1,7 @@
 //! Zig wrapper around zigimg PNG decoding.
 const std = @import("std");
 const zigimg = @import("zigimg");
-const c = @cImport({
-    @cInclude("android/log.h");
-});
+const c = @import("c");
 
 comptime {
     _ = @import("chuchu_snapshot.zig");
@@ -11,6 +9,7 @@ comptime {
     _ = @import("chuchu_mosh.zig");
     _ = @import("chuchu_local_shell.zig");
     _ = @import("chuchu_backup.zig");
+    if (@import("build_options").tailnet) _ = @import("chuchu_tailnet.zig");
 }
 
 const c_allocator = std.heap.c_allocator;

@@ -54,6 +54,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import com.jossephus.chuchu.service.tailnet.TailnetHttp
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -337,7 +338,7 @@ private suspend fun loadChatImage(context: android.content.Context, url: String)
     }
 
 private suspend fun fetchImageBytes(url: String): ByteArray? = runCatching {
-    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+    val conn = TailnetHttp.open(URL(url)).apply {
         connectTimeout = 8_000
         readTimeout = 12_000
         instanceFollowRedirects = true

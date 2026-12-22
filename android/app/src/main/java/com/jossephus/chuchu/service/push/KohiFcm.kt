@@ -8,6 +8,7 @@ import com.google.firebase.messaging.RemoteMessage
 import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.service.agents.AgentAlertKind
 import com.jossephus.chuchu.service.agents.AgentWatch
+import com.jossephus.chuchu.service.tailnet.TailnetHttp
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -69,7 +70,7 @@ object KohiFcm {
             .toString()
         io.execute {
             runCatching {
-                val conn = (URL("$base/push/register").openConnection() as HttpURLConnection).apply {
+                val conn = TailnetHttp.open(URL("$base/push/register")).apply {
                     requestMethod = "POST"
                     connectTimeout = 5_000
                     readTimeout = 8_000

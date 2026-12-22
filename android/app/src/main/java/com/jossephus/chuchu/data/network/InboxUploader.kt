@@ -1,14 +1,20 @@
 package com.jossephus.chuchu.data.network
 
 import android.net.Uri
+import com.jossephus.chuchu.service.tailnet.TailnetHttp
 import java.io.IOException
 import java.io.InputStream
-import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody
+import okio.BufferedSink
 
 /**
  * Day file vao inbox qua dufs — HTTP PUT tren tailnet (14/9, user chot "duong dufs luon mo").
@@ -42,35 +48,43 @@ class InboxUploader(
         val uploadName = if (remoteExists(safeName)) uniqueName(safeName) else safeName
         val url = "${normalizedBase()}/${Uri.encode(uploadName)}"
         return try {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = connectTimeoutMs
-                readTimeout = readTimeoutMs
-                requestMethod = "PUT"
-                doOutput = true
-                instanceFollowRedirects = false
-                setRequestProperty("Content-Type", "application/octet-stream")
-                if (length > 0) setFixedLengthStreamingMode(length) else setChunkedStreamingMode(BUFFER)
-            }
-            try {
-                conn.outputStream.use { out ->
+            val mediaType = "application/octet-stream".toMediaType()
+            val body = object : RequestBody() {
+                override fun contentType(): MediaType = mediaType
+                override fun contentLength(): Long = if (length > 0) length else -1L
+                override fun writeTo(sink: BufferedSink) {
                     val buf = ByteArray(BUFFER)
                     var sent = 0L
                     var sinceReport = 0L
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
-                        out.write(buf, 0, n)
-                        sent += n; sinceReport += n
-                        if (sinceReport >= REPORT_EVERY) { sinceReport = 0; onProgress(sent) }
+                        sink.write(buf, 0, n)
+                        sent += n
+                        sinceReport += n
+                        if (sinceReport >= REPORT_EVERY) {
+                            sinceReport = 0
+                            onProgress(sent)
+                        }
                     }
-                    out.flush()
+                    sink.flush()
                     onProgress(sent)
                 }
-                val code = conn.responseCode
-                if (code in 200..299) Result.Ok(uploadName)
-                else Result.Failed("dufs PUT $code${conn.responseMessage?.let { " $it" } ?: ""}")
-            } finally {
-                conn.disconnect()
+            }
+            val client = TailnetHttp.client().newBuilder()
+                .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .writeTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+            val request = Request.Builder()
+                .url(url)
+                .put(body)
+                .build()
+            client.newCall(request).execute().use { resp ->
+                if (resp.isSuccessful) Result.Ok(uploadName)
+                else Result.Failed("dufs PUT ${resp.code}${resp.message.takeIf { it.isNotBlank() }?.let { " $it" } ?: ""}")
             }
         } catch (e: SocketTimeoutException) {
             Result.Failed("PUT timed out — check Tailscale")
@@ -87,7 +101,7 @@ class InboxUploader(
      */
     private fun remoteExists(name: String): Boolean {
         return try {
-            val conn = (URL("${normalizedBase()}/${Uri.encode(name)}").openConnection() as HttpURLConnection).apply {
+            val conn = TailnetHttp.open(URL("${normalizedBase()}/${Uri.encode(name)}")).apply {
                 requestMethod = "HEAD"
                 connectTimeout = connectTimeoutMs
                 readTimeout = connectTimeoutMs

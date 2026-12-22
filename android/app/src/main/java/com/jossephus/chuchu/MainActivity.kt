@@ -19,6 +19,10 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.service.push.KohiFcm
+import com.jossephus.chuchu.service.tailnet.TailnetHttp
+import com.jossephus.chuchu.service.tailnet.TailnetManager
+import com.jossephus.chuchu.service.terminal.ProgramStatusNotifier
+import com.jossephus.chuchu.service.terminal.TerminalSessionRepository
 import com.jossephus.chuchu.ui.ApplicationNavController
 import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTheme
@@ -96,7 +100,7 @@ class MainActivity : FragmentActivity() {
             val focusUrl = "https://$TRUSTED_HOOK_HOST/kohi-focus/focus?pane=" + Uri.encode(pane)
             lifecycleScope.launch(Dispatchers.IO) {
                 runCatching {
-                    val conn = URL(focusUrl).openConnection() as HttpURLConnection
+                    val conn = TailnetHttp.open(URL(focusUrl))
                     conn.connectTimeout = 4000
                     conn.readTimeout = 4000
                     try {
@@ -125,16 +129,25 @@ class MainActivity : FragmentActivity() {
         DeepLinkBus.pendingChatPane.value = pane
     }
 
+    private fun showRequestedTab(intent: Intent?) {
+        val tabId = intent?.getStringExtra(ProgramStatusNotifier.EXTRA_TAB_ID) ?: return
+        intent.removeExtra(ProgramStatusNotifier.EXTRA_TAB_ID)
+        TerminalSessionRepository.getInstance(application).showTab(tabId)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         captureDeepLink(intent)
         captureChatPaneIntent(intent)
+        showRequestedTab(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TailnetHttp.init(TailnetManager.getInstance(applicationContext).network)
         captureDeepLink(intent)
         captureChatPaneIntent(intent)
+        if (savedInstanceState == null) showRequestedTab(intent)
         val settings = SettingsRepository.getInstance(this)
         // Lấy FCM token ngay khi mở app, không đợi ON_STOP. Nếu chưa bật alert
         // thì không đăng ký để tránh wakeup vô ích.

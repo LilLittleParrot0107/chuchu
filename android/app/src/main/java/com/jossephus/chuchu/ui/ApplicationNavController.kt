@@ -267,6 +267,28 @@ fun ApplicationNavController() {
         navController.navigate(sessionQueueRoute(pane)) { launchSingleTop = true }
     }
 
+    val sessionRepository = remember(application) {
+        com.jossephus.chuchu.service.terminal.TerminalSessionRepository.getInstance(application)
+    }
+    val tabToShow by sessionRepository.tabToShow.collectAsStateWithLifecycle()
+    LaunchedEffect(tabToShow) {
+        val tab = tabToShow ?: return@LaunchedEffect
+        sessionRepository.tabShown()
+        val hostId = tab.spec.hostId
+        val current = navController.currentBackStackEntry
+        val showing =
+            if (hostId == null) {
+                current?.destination?.route == "terminal/local"
+            } else {
+                current?.destination?.route?.startsWith("terminal/{id}") == true && current.arguments?.getLong("id") == hostId
+            }
+        if (!showing) {
+            navController.navigate(if (hostId == null) "terminal/local" else "terminal/$hostId") {
+                popUpTo("servers")
+            }
+        }
+    }
+
     val backStackEntry by navController.currentBackStackEntryAsState()
     // route pattern cua queue la "queue?pane={pane}" — cat phan query de khop tab.
     val currentRoute = backStackEntry?.destination?.route?.substringBefore('?')

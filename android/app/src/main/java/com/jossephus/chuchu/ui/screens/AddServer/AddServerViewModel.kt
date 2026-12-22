@@ -18,6 +18,7 @@ import com.jossephus.chuchu.service.ssh.HostKeyCheck
 import com.jossephus.chuchu.service.ssh.HostKeyPolicy
 import com.jossephus.chuchu.service.ssh.HostKeyStore
 import com.jossephus.chuchu.service.ssh.NativeSshService
+import com.jossephus.chuchu.service.tailnet.TailnetManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -211,7 +212,10 @@ class AddServerViewModel(
                             }
                         }
                     }
-                    NativeSshService(hostKeyPolicy = policy).use { nativeSsh ->
+                    NativeSshService(
+                        hostKeyPolicy = policy,
+                        dialer = TailnetManager.getInstance(getApplication()).network,
+                    ).use { nativeSsh ->
                         check(nativeSsh.isAvailable()) { "Native SSH unavailable" }
                         nativeSsh.connect(
                             host = host,

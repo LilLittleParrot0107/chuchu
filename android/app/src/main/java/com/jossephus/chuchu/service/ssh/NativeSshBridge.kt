@@ -23,6 +23,14 @@ class NativeSshBridge {
 
     external fun nativeConnect(handle: Long, host: String, port: Int, username: String): Boolean
 
+    external fun nativeConnectFd(
+        handle: Long,
+        fd: Int,
+        host: String,
+        port: Int,
+        username: String,
+    ): Boolean
+
     external fun nativeGetLastError(handle: Long): String?
 
     external fun nativeGetHostKey(handle: Long): ByteArray?

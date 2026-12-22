@@ -3,6 +3,7 @@ package com.jossephus.chuchu.ui.screens.Queue
 import com.jossephus.chuchu.data.model.machine.MachineSnapshot
 import com.jossephus.chuchu.data.model.machine.parseMachineSnapshot
 import com.jossephus.chuchu.data.network.normalizeQueueBaseUrl
+import com.jossephus.chuchu.service.tailnet.TailnetHttp
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -75,7 +76,7 @@ class QueueClient(
     private fun openEventsOnce(bearerToken: String?): EventsOpen {
         val endpoint = normalizeQueueBaseUrl(baseUrl)
         val conn = try {
-            (URL(endpoint + "/events").openConnection() as HttpURLConnection).apply {
+            TailnetHttp.open(URL(endpoint + "/events")).apply {
                 connectTimeout = connectTimeoutMs
                 // > heartbeat 15s của qsrv: im quá 90s = đứt, đọc sẽ ném timeout để nối lại.
                 readTimeout = 90_000
@@ -739,7 +740,7 @@ class QueueClient(
         onConnection: ((HttpURLConnection?) -> Unit)? = null,
     ): Pair<Int, String> {
         val endpoint = normalizeQueueBaseUrl(baseUrl)
-        val conn = (URL(endpoint + path).openConnection() as HttpURLConnection).apply {
+        val conn = TailnetHttp.open(URL(endpoint + path)).apply {
             connectTimeout = connectTimeoutMs
             this.readTimeout = readTimeout
             instanceFollowRedirects = true

@@ -3,6 +3,7 @@ package com.jossephus.chuchu.service.agents
 import android.content.Context
 import android.util.Log
 import com.jossephus.chuchu.data.repository.SettingsRepository
+import com.jossephus.chuchu.service.tailnet.TailnetHttp
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -47,7 +48,7 @@ internal object BubbleDiag {
         val token = settings.queueToken.value.trim()
         io.execute {
             runCatching {
-                val conn = (URL("$base/diag").openConnection() as HttpURLConnection).apply {
+                val conn = TailnetHttp.open(URL("$base/diag")).apply {
                     requestMethod = "POST"
                     connectTimeout = 2_500
                     readTimeout = 2_500

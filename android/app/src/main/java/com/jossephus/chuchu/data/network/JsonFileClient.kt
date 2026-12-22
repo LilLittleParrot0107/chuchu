@@ -1,6 +1,7 @@
 package com.jossephus.chuchu.data.network
 
 import com.jossephus.chuchu.data.model.dbtop.DbtopJson
+import com.jossephus.chuchu.service.tailnet.TailnetHttp
 import kotlinx.serialization.KSerializer
 import java.net.HttpURLConnection
 import java.net.URL
@@ -38,7 +39,7 @@ class JsonFileClient<T>(
         val target = endpointUrl.trim()
         if (target.isBlank()) return FetchResult.Failed
         return runCatching<FetchResult<T>> {
-            val conn = (URL(target).openConnection() as HttpURLConnection).apply {
+            val conn = TailnetHttp.open(URL(target)).apply {
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
                 requestMethod = "GET"

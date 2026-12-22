@@ -36,6 +36,8 @@ import com.jossephus.chuchu.service.terminal.TabSession
 import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuText
+import com.jossephus.chuchu.ui.components.ProgramStatusMarker
+import com.jossephus.chuchu.ui.components.programStatusDescription
 import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
 
@@ -79,6 +81,12 @@ fun TerminalTabStrip(
         }.collectAsStateWithLifecycle(initialValue = null)
         title
     }
+    val programStatuses = tabs.map { tab ->
+        val status by remember(tab) {
+            tab.programStatus
+        }.collectAsStateWithLifecycle(initialValue = null)
+        status
+    }
     val titlePrefixCounts = titles
         .filterNotNull()
         .groupingBy { it.take(TAB_TITLE_COLLISION_PREFIX_LENGTH) }
@@ -110,11 +118,13 @@ fun TerminalTabStrip(
                 val isActive = tab.id == activeTabId
                 val alias = terminalTabDisplayLabel(tab)
                 val title = titles[index]
+                val programStatus = programStatuses[index]
                 val label = when {
                     title == null -> alias
                     titlePrefixCounts.getValue(title.take(TAB_TITLE_COLLISION_PREFIX_LENGTH)) == 1 -> title
                     else -> "$alias · $title"
                 }
+                val description = programStatusDescription(programStatus)?.let { "$label, $it" } ?: label
 
                 Box(
                     modifier = Modifier
@@ -122,7 +132,7 @@ fun TerminalTabStrip(
                             val start = coords.positionInParent().x.roundToInt()
                             tabBounds[tab.id] = start until start + coords.size.width
                         }
-                        .semantics { contentDescription = label }
+                        .semantics { contentDescription = description }
                         .defaultMinSize(minHeight = 32.dp)
                         .widthIn(min = 44.dp, max = 160.dp)
                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
@@ -134,13 +144,19 @@ fun TerminalTabStrip(
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    ChuText(
-                        text = label,
-                        style = typography.labelSmall,
-                        color = if (isActive) colors.accent else colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        ProgramStatusMarker(programStatus)
+                        ChuText(
+                            text = label,
+                            style = typography.labelSmall,
+                            color = if (isActive) colors.accent else colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (isActive) {
                         Box(
                             modifier = Modifier

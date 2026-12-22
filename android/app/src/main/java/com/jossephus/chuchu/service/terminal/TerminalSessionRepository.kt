@@ -10,6 +10,8 @@ import com.jossephus.chuchu.service.multiplexer.MultiplexerRegistry
 import com.jossephus.chuchu.service.multiplexer.RemoteMultiplexerSession
 import com.jossephus.chuchu.service.ssh.HostKeyStore
 import com.jossephus.chuchu.service.ssh.TailscaleStatusChecker
+import com.jossephus.chuchu.service.tailnet.TailnetHttp
+import com.jossephus.chuchu.service.tailnet.TailnetManager
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -55,6 +57,7 @@ class TerminalSessionRepository private constructor(application: Application) {
     private val hostKeyStore =
         HostKeyStore(appContext.getSharedPreferences(HostKeyStore.PREFS_NAME, Application.MODE_PRIVATE))
     private val tailscaleStatusChecker = TailscaleStatusChecker(appContext)
+    private val tailnet = TailnetManager.getInstance(appContext).also { TailnetHttp.init(it.network) }
     private val clipboard = appContext.getSystemService(ClipboardManager::class.java)
     private val settingsRepository = SettingsRepository.getInstance(appContext)
 
@@ -136,6 +139,12 @@ class TerminalSessionRepository private constructor(application: Application) {
             }
             .stateIn(scope, SharingStarted.Eagerly, emptySet())
 
+    private val _tabToShow = MutableStateFlow<TabSession?>(null)
+    val tabToShow: StateFlow<TabSession?> = _tabToShow.asStateFlow()
+
+    private val programStatusNotifier = ProgramStatusNotifier(appContext)
+    private val programStates = mutableMapOf<String, Pair<String, ProgramState>?>()
+
     private var attachedClients = 0
     // App có đang ở foreground không (nav báo qua ON_START/ON_STOP). TerminalScreen
     // vẫn attached khi màn tắt nên attachedClients một mình không đủ để tắt vẽ.
@@ -161,11 +170,66 @@ class TerminalSessionRepository private constructor(application: Application) {
                     }
                 }
         }
+        scope.launch {
+            _tabs
+                .flatMapLatest { tabs ->
+                    if (tabs.isEmpty()) {
+                        flowOf(emptyList())
+                    } else {
+                        combine(
+                            tabs.map { tab ->
+                                tab.programStatusUpdates().map { status -> tab to status }
+                            },
+                        ) { it.toList() }
+                    }
+                }
+                .collect(::notifyProgramStatus)
+        }
+    }
+
+    private fun TabSession.programStatusUpdates(): Flow<ProgramStatus?> =
+        programStatus.distinctUntilChanged { old, new -> old?.identity() == new?.identity() }
+
+    private fun ProgramStatus.identity(): Pair<String, ProgramState> = id to state
+
+    private fun notifyProgramStatus(tabs: List<Pair<TabSession, ProgramStatus?>>) {
+        val open = tabs.map { it.first.id }.toSet()
+        (programStates.keys - open).forEach { id ->
+            programStates.remove(id)
+            programStatusNotifier.cancel(id)
+        }
+        for ((tab, status) in tabs) {
+            val previous = programStates.put(tab.id, status?.identity())
+            if (status?.identity() == previous) continue
+            if (status == null || status.state == ProgramState.Working || status.state == ProgramState.Idle) {
+                programStatusNotifier.cancel(tab.id)
+                continue
+            }
+            if (foreground && attachedClients > 0 && _activeTabId.value == tab.id) continue
+            programStatusNotifier.notify(tab.id, tab.notificationTitle(), status)
+        }
+    }
+
+    private fun TabSession.notificationTitle(): String {
+        val host = spec.tabLabel
+        val pane = sessionState.value.title?.takeIf { it.isNotBlank() && it != host } ?: return host
+        return "$pane · $host"
     }
 
     fun attachClient() {
         attachedClients += 1
+        _activeTabId.value?.let(programStatusNotifier::cancel)
         syncRenderGates()
+    }
+
+    fun showTab(id: String) {
+        val tab = _tabs.value.firstOrNull { it.id == id } ?: return
+        selectTab(id)
+        _tabToShow.value = tab
+    }
+
+    fun tabShown() {
+        _tabToShow.value = null
     }
 
     fun detachClient() {
@@ -180,6 +244,7 @@ class TerminalSessionRepository private constructor(application: Application) {
     fun setForeground(value: Boolean) {
         if (foreground == value) return
         foreground = value
+        if (value && attachedClients > 0) _activeTabId.value?.let(programStatusNotifier::cancel)
         syncRenderGates()
     }
 
@@ -276,6 +341,7 @@ class TerminalSessionRepository private constructor(application: Application) {
                 newLocalShellService(),
                 hostKeyStore,
                 tailscaleStatusChecker,
+                tailnet.network,
                 onHostKeyVerificationRequired = { prompt, keyBytes ->
                     verification = PreflightHostKeyVerification(prompt, keyBytes)
                 },
@@ -324,6 +390,7 @@ class TerminalSessionRepository private constructor(application: Application) {
                 newLocalShellService(),
                 hostKeyStore,
                 tailscaleStatusChecker,
+                tailnet.network,
             )
         val tab = TabSession(id, spec, engine)
         _tabs.value = _tabs.value + tab
@@ -351,12 +418,15 @@ class TerminalSessionRepository private constructor(application: Application) {
     fun selectTab(id: String) {
         if (_tabs.value.any { it.id == id }) {
             _activeTabId.value = id
+            programStatusNotifier.cancel(id)
             syncRenderGates()
         }
     }
 
     fun closeTab(id: String) {
         val tab = _tabs.value.firstOrNull { it.id == id } ?: return
+        programStates.remove(id)
+        programStatusNotifier.cancel(id)
         val remaining = _tabs.value.filterNot { it.id == id }
         _tabs.value = remaining
         if (_activeTabId.value == id) {
@@ -416,6 +486,8 @@ class TerminalSessionRepository private constructor(application: Application) {
         val tabs = _tabs.value
         _tabs.value = emptyList()
         _activeTabId.value = null
+        programStates.keys.toList().forEach(programStatusNotifier::cancel)
+        programStates.clear()
         syncRenderGates()
         tabs.forEach { it.engine.dispose() }
     }

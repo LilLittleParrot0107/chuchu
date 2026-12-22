@@ -48,6 +48,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.jossephus.chuchu.service.tailnet.TailnetHttp
 import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuText
@@ -197,7 +198,7 @@ fun WebPortalScreen(
         val listUrl = baseUrl + "/" + encodedPath(path) + "?json"
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                val conn = URL(listUrl).openConnection() as HttpURLConnection
+                val conn = TailnetHttp.open(URL(listUrl))
                 conn.connectTimeout = 8000
                 conn.readTimeout = 8000
                 val stream = conn.inputStream

@@ -19,7 +19,9 @@ import com.jossephus.chuchu.service.multiplexer.RemoteMultiplexerSession
 import com.jossephus.chuchu.service.ssh.HostKeyCheck
 import com.jossephus.chuchu.service.ssh.HostKeyStore
 import com.jossephus.chuchu.service.ssh.NativeSshService
+import com.jossephus.chuchu.service.ssh.SocketDialer
 import com.jossephus.chuchu.service.ssh.TailscaleStatusChecker
+import com.jossephus.chuchu.service.tailnet.looksLikeTailnetHost
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -56,6 +58,7 @@ data class SessionState(
     val title: String? = null,
     val pwd: String? = null,
     val bellCount: Int = 0,
+    val programStatus: ProgramStatus? = null,
     val nativeVersion: String? = null,
     val reconnectAttempt: Int = 0,
     val error: String? = null,
@@ -76,6 +79,7 @@ class TerminalSessionEngine(
     private val localShellService: NativeLocalShellService,
     private val hostKeyStore: HostKeyStore,
     private val tailscaleStatusChecker: TailscaleStatusChecker,
+    private val dialer: SocketDialer = SocketDialer.Direct,
     private val onHostKeyVerificationRequired: ((HostKeyPrompt, ByteArray) -> Unit)? = null,
 ) {
     private data class ConnectionParams(
@@ -114,7 +118,7 @@ class TerminalSessionEngine(
     @Volatile private var disposed = false
 
     private val bridge = GhosttyBridge()
-    private val nativeSsh = NativeSshService(hostKeyPolicy = ::verifyHostKey)
+    private val nativeSsh = NativeSshService(hostKeyPolicy = ::verifyHostKey, dialer = dialer)
     private val moshService = NativeMoshService()
 
     private var handle: Long = 0L
@@ -143,6 +147,7 @@ class TerminalSessionEngine(
     private val readWake = Channel<Unit>(Channel.CONFLATED)
     private var title: String? = null
     private var pwd: String? = null
+    private val programStatus = ProgramStatusRecords()
     private var images: List<ImagePlacement> = emptyList()
     private val parseScratch = TerminalSnapshot.ParseScratch()
     private val bitmapCache = TerminalSnapshot.BitmapCache()
@@ -682,6 +687,7 @@ class TerminalSessionEngine(
             renderHold.release()
             title = null
             pwd = null
+            programStatus.clear()
             images = emptyList()
             _state.value =
                 SessionState(
@@ -786,7 +792,8 @@ class TerminalSessionEngine(
                     ReadLoopExitAction.Disconnect -> {
                         localShellService.close()
                         if (!disconnectRequested && !failed) {
-                            _state.value = _state.value.copy(status = SessionStatus.Disconnected)
+                            programStatus.clear()
+                            _state.value = _state.value.copy(status = SessionStatus.Disconnected, programStatus = null)
                         }
                     }
                     ReadLoopExitAction.RequireManualReconnect -> {
@@ -985,6 +992,8 @@ class TerminalSessionEngine(
         moshService.close()
         localShellService.close()
         handle = bridge.nativeCreate(cols, rows, 1000)
+        programStatus.clear()
+        _state.value = _state.value.copy(programStatus = null)
         applyTerminalOptions()
 
         when (params.transport) {
@@ -1000,16 +1009,28 @@ class TerminalSessionEngine(
 
     private suspend fun establishSshConnection(params: ConnectionParams, username: String) {
         check(nativeSsh.isAvailable()) { "Native SSH unavailable" }
-        nativeSsh.connect(
-            host = params.host,
-            port = params.port,
-            username = username,
-            authMethod = params.authMethod,
-            password = if (params.authMethod == AuthMethod.Password) params.password else "",
-            publicKeyOpenSsh = params.publicKeyOpenSsh,
-            privateKeyPem = params.privateKeyPem,
-            keyPassphrase = params.keyPassphrase,
-        )
+        // Mosh's UDP goes straight to the host, so its SSH bootstrap must too: the built-in
+        // tailnet only relays TCP, and a relayed socket has no peer IP for the UDP endpoint.
+        try {
+            nativeSsh.connect(
+                host = params.host,
+                port = params.port,
+                username = username,
+                authMethod = params.authMethod,
+                password = if (params.authMethod == AuthMethod.Password) params.password else "",
+                publicKeyOpenSsh = params.publicKeyOpenSsh,
+                privateKeyPem = params.privateKeyPem,
+                keyPassphrase = params.keyPassphrase,
+                direct = true,
+            )
+        } catch (err: IllegalStateException) {
+            if (!looksLikeTailnetHost(params.host)) throw err
+            throw IllegalStateException(
+                "${err.message}. Mosh connects directly and can't use the built-in tailnet; " +
+                    "use SSH for this server, or turn on the Tailscale app.",
+                err,
+            )
+        }
         val startupCommand = params.multiplexerStartupCommand()?.trim().orEmpty()
         if (startupCommand.isNotEmpty()) {
             nativeSsh.openExecPty(startupCommand, cols, rows, ptyWidthPx(), ptyHeightPx())
@@ -1021,16 +1042,28 @@ class TerminalSessionEngine(
     private suspend fun establishMoshConnection(params: ConnectionParams, username: String) {
         Log.d("TerminalSession", "MOSH: Phase 1 — SSH bootstrap start")
         check(nativeSsh.isAvailable()) { "Native SSH unavailable for mosh bootstrap" }
-        nativeSsh.connect(
-            host = params.host,
-            port = params.port,
-            username = username,
-            authMethod = params.authMethod,
-            password = if (params.authMethod == AuthMethod.Password) params.password else "",
-            publicKeyOpenSsh = params.publicKeyOpenSsh,
-            privateKeyPem = params.privateKeyPem,
-            keyPassphrase = params.keyPassphrase,
-        )
+        // Mosh's UDP goes straight to the host, so its SSH bootstrap must too: the built-in
+        // tailnet only relays TCP, and a relayed socket has no peer IP for the UDP endpoint.
+        try {
+            nativeSsh.connect(
+                host = params.host,
+                port = params.port,
+                username = username,
+                authMethod = params.authMethod,
+                password = if (params.authMethod == AuthMethod.Password) params.password else "",
+                publicKeyOpenSsh = params.publicKeyOpenSsh,
+                privateKeyPem = params.privateKeyPem,
+                keyPassphrase = params.keyPassphrase,
+                direct = true,
+            )
+        } catch (err: IllegalStateException) {
+            if (!looksLikeTailnetHost(params.host)) throw err
+            throw IllegalStateException(
+                "${err.message}. Mosh connects directly and can't use the built-in tailnet; " +
+                    "use SSH for this server, or turn on the Tailscale app.",
+                err,
+            )
+        }
         // Use exec channel to bypass shell init noise and MOTD.
         // Falls back to shell if the remote server doesn't support exec.
         val moshCommand = MoshReconnectPolicy.bootstrapCommand()
@@ -1143,7 +1176,7 @@ class TerminalSessionEngine(
         command: String,
         timeoutMs: Long = 20_000,
     ): MultiplexerCommandResult {
-        val ssh = NativeSshService(hostKeyPolicy = ::verifyHostKey)
+        val ssh = NativeSshService(hostKeyPolicy = ::verifyHostKey, dialer = dialer)
         ssh.use { service ->
             service.connect(
                 host = params.host,
@@ -1454,7 +1487,11 @@ class TerminalSessionEngine(
 
     private fun requestSnapshot(force: Boolean = false) {
         if (handle == 0L) return
-        if (!renderEnabled) { snapshotDirty = true; return }
+        if (!renderEnabled) {
+            snapshotDirty = true
+            drainProgramStatus()
+            return
+        }
         val now = System.currentTimeMillis()
         val elapsed = now - lastSnapshotAtMs
         if (force || elapsed >= snapshotIntervalMs) {
@@ -1487,6 +1524,7 @@ class TerminalSessionEngine(
             val nextPwd = bridge.nativePollPwd(handle)
             val nextClipboard = bridge.nativePollClipboard(handle)
             val bellCount = bridge.nativeDrainBellCount(handle)
+            bridge.nativeDrainProgramStatus(handle)?.let(programStatus::apply)
             if (nextTitle != null) {
                 title = nextTitle
             }
@@ -1502,11 +1540,21 @@ class TerminalSessionEngine(
                     title = title,
                     pwd = pwd,
                     bellCount = bellCount,
+                    programStatus = programStatus.current,
                     nativeVersion = nativeVersion,
                     handle = handle,
                 )
         } catch (e: Exception) {
             Log.e("TerminalSession", "emitSnapshot failed", e)
+        }
+    }
+
+    private fun drainProgramStatus() {
+        val reports = bridge.nativeDrainProgramStatus(handle) ?: return
+        programStatus.apply(reports)
+        val current = programStatus.current
+        if (current != _state.value.programStatus) {
+            _state.value = _state.value.copy(programStatus = current)
         }
     }
 

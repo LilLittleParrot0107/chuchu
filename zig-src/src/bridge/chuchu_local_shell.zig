@@ -1,19 +1,7 @@
 //! JNI bridge for Chuchu's in-app Android local shell PTY backend.
 const std = @import("std");
 
-const c = @cImport({
-    @cInclude("android/log.h");
-    @cInclude("jni.h");
-    @cInclude("errno.h");
-    @cInclude("fcntl.h");
-    @cInclude("poll.h");
-    @cInclude("signal.h");
-    @cInclude("stdlib.h");
-    @cInclude("sys/ioctl.h");
-    @cInclude("sys/wait.h");
-    @cInclude("termios.h");
-    @cInclude("unistd.h");
-});
+const c = @import("c");
 
 const allocator = std.heap.c_allocator;
 const LOG_TAG = "ChuLocalShell";
@@ -26,12 +14,12 @@ const close_wait_us = 10_000;
 const NativeLocalShellSession = struct {
     master_fd: c_int = -1,
     child_pid: c.pid_t = -1,
-    last_error: std.ArrayListUnmanaged(u8) = .empty,
-    // Buffer doc tai su dung — nativeRead bi poll lien tuc, alloc 64KiB moi
-    // lan (ke ca khi khong co du lieu) la malloc churn vo ich.
+    last_error: std.ArrayList(u8) = .empty,
+    // Reused read buffer — nativeRead is polled frequently; allocating 64KiB
+    // every call (even when empty) causes unnecessary malloc churn.
     empty_reads: u32 = 0,
     wake_fds: [2]c_int = .{ -1, -1 },
-    read_buffer: std.ArrayListUnmanaged(u8) = .empty,
+    read_buffer: std.ArrayList(u8) = .empty,
 };
 
 const LocalShellArgs = struct {
@@ -74,7 +62,7 @@ fn isWouldBlock(err: c_int) bool {
 
 fn setError(session: *NativeLocalShellSession, comptime fmt: []const u8, args: anytype) void {
     session.last_error.clearRetainingCapacity();
-    std.fmt.format(session.last_error.writer(allocator), fmt, args) catch return;
+    session.last_error.print(allocator, fmt, args) catch return;
 }
 
 fn setErrnoError(session: *NativeLocalShellSession, prefix: []const u8) void {
@@ -257,7 +245,7 @@ fn childExec(
     _ = c.setenv("PATH", "/system/bin:/system/xbin:/vendor/bin:/product/bin:/apex/com.android.runtime/bin", 1);
 
     const argv = [_:null][*c]const u8{command};
-    _ = c.execv(command, @ptrCast(&argv));
+    _ = c.execv(command, @ptrCast(@constCast(&argv)));
     c._exit(127);
 }
 
@@ -266,19 +254,14 @@ export fn Java_com_jossephus_chuchu_service_terminal_NativeLocalShellBridge_nati
     _ = thiz;
     const session = allocator.create(NativeLocalShellSession) catch return 0;
     session.* = .{};
-    ensureWakePipe(&session.wake_fds);   // xem chuchu_ssh.zig: tranh race tao ong tu hai thread
+    ensureWakePipe(&session.wake_fds);
     return handleFromSession(session);
 }
 
-
-// ---- Ngu that thay vi hoi socket 4-15 lan/giay (pin, 7/9) ----------------------
-// wake_fds: ong pipe; Kotlin goi nativeWake() (tu bat ky thread nao) truoc khi xep
-// viec len dispatcher cua session -> poll() ben duoi tra ve ngay, read-loop nhuong
-// luot cho viec do. Khong co data lan phim thi thread ngu het timeout, CPU khong dong.
 fn ensureWakePipe(fds: *[2]c_int) void {
     if (fds[0] >= 0) return;
     var tmp: [2]c_int = .{ -1, -1 };
-    if (c.pipe(&tmp) != 0) return;            // pipe2 khong co trong header bionic ma cimport thay
+    if (c.pipe(&tmp) != 0) return;
     for (tmp) |fd| {
         const fl = c.fcntl(fd, c.F_GETFL, @as(c_int, 0));
         if (fl >= 0) _ = c.fcntl(fd, c.F_SETFL, fl | c.O_NONBLOCK);
@@ -293,7 +276,7 @@ fn closeWakePipe(fds: *[2]c_int) void {
     fds.* = .{ -1, -1 };
 }
 
-/// 1 = fd co du lieu, 2 = bi danh thuc (wake), 0 = het gio, -1 = loi/khong co fd.
+/// 1 = fd readable, 2 = woken by wake pipe, 0 = timeout, -1 = error/no fd.
 fn waitReadableFd(fd: c_int, fds: *[2]c_int, timeout_ms: c_int) c_int {
     if (fd < 0) return -1;
     ensureWakePipe(fds);
@@ -496,10 +479,8 @@ export fn Java_com_jossephus_chuchu_service_terminal_NativeLocalShellBridge_nati
     const fd = session.master_fd;
     if (fd < 0) return null;
 
-    // Khong poll(0) truoc read: fd da O_NONBLOCK nen read() tra EAGAIN ngay khi
-    // rong — mot syscall thay vi ba (poll + read + waitpid) o 500 vong/s luc
-    // active (audit 4/9 P12). Con exit thi thay qua read=0/EIO; waitpid(WNOHANG)
-    // chi chay thua thot de bat ca con thoat ma pty van mo (chau giu fd).
+    // Skip upfront poll(0): fd is O_NONBLOCK so read() returns EAGAIN when empty.
+    // Child exit is seen via read==0/EIO; waitpid(WNOHANG) runs throttled.
     const cap: usize = @intCast(@max(max_bytes, 1));
     const capped = @min(cap, 1024 * 1024);
     session.read_buffer.resize(allocator, capped) catch {

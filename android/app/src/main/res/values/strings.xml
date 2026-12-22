@@ -1,3 +1,31 @@
 <resources>
     <string name="app_name">Kohi</string>
+    <string name="action_cancel">cancel</string>
+    <string name="settings_tailnet_header">TAILNET</string>
+    <string name="settings_tailnet_sign_in">sign in</string>
+    <string name="settings_tailnet_connect">connect</string>
+    <string name="settings_tailnet_open_login">open login</string>
+    <string name="settings_tailnet_disconnect">disconnect</string>
+    <string name="settings_tailnet_sign_out">sign out</string>
+    <string name="settings_tailnet_status_signed_out">not signed in</string>
+    <string name="settings_tailnet_status_off">signed in · not connected</string>
+    <string name="settings_tailnet_status_starting">connecting…</string>
+    <string name="settings_tailnet_status_needs_login">finish signing in in your browser</string>
+    <string name="settings_tailnet_status_connected">connected · %1$s</string>
+    <string name="settings_tailnet_status_failed">could not connect</string>
+    <string name="add_server_tailnet_not_signed_in">not on your tailnet</string>
+    <string name="program_status_channel_name">Program status</string>
+    <string name="program_status_channel_description">Tells you when a program in another tab finishes, fails or needs you</string>
+    <string name="program_status_default_program">A program</string>
+    <string name="program_status_needs_permission">%1$s needs your permission</string>
+    <string name="program_status_has_question">%1$s has a question</string>
+    <string name="program_status_needs_sign_in">%1$s needs you to sign in</string>
+    <string name="program_status_needs_input">%1$s is waiting for you</string>
+    <string name="program_status_done">%1$s finished</string>
+    <string name="program_status_failed">%1$s failed</string>
+    <string name="program_status_working">%1$s is working</string>
+    <string name="program_status_a11y_working">working</string>
+    <string name="program_status_a11y_blocked">waiting for you</string>
+    <string name="program_status_a11y_done">finished</string>
+    <string name="program_status_a11y_error">failed</string>
 </resources>

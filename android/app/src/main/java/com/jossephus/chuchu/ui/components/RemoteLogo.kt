@@ -23,6 +23,7 @@ import com.jossephus.chuchu.ui.theme.ChuTypography
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import com.jossephus.chuchu.service.tailnet.TailnetHttp
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -113,7 +114,7 @@ private fun saveDiskLogo(context: android.content.Context, url: String, bytes: B
 }
 
 private fun fetchLogoBytes(url: String): ByteArray? = runCatching {
-    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+    val conn = TailnetHttp.open(URL(url)).apply {
         connectTimeout = 5_000
         readTimeout = 5_000
         requestMethod = "GET"

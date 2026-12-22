@@ -3,6 +3,7 @@ package com.jossephus.chuchu.data.network
 import com.jossephus.chuchu.data.model.dbtop.DataFreshness
 import com.jossephus.chuchu.data.model.dbtop.DbtopJson
 import com.jossephus.chuchu.data.model.dbtop.DbtopState
+import com.jossephus.chuchu.service.tailnet.TailnetHttp
 import java.io.IOException
 import java.net.ConnectException
 import java.net.HttpURLConnection
@@ -65,7 +66,7 @@ class DbtopClient(
 
         return try {
             val url = URL(targetUrl)
-            val conn = (url.openConnection() as HttpURLConnection).apply {
+            val conn = TailnetHttp.open(url).apply {
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
                 instanceFollowRedirects = true
