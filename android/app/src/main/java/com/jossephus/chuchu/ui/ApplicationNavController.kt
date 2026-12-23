@@ -699,6 +699,7 @@ private fun QueueDestination(
     val qToken by sharedQueueVm.queueToken.collectAsStateWithLifecycle()
     val chat by sharedQueueVm.chat.collectAsStateWithLifecycle()
     val chatPendingByPane by sharedQueueVm.pending.collectAsStateWithLifecycle()
+    val queuedMessagesByPane by sharedQueueVm.queuedMessages.collectAsStateWithLifecycle()
     val portProbeResults by sharedQueueVm.portProbeResults.collectAsStateWithLifecycle()
     // Reconnect khôn: nghe mạng ở tầng UI rồi đẩy vào VM. Dùng chung với bubble.
     ObserveQueueConnectivity(sharedQueueVm)
@@ -778,6 +779,12 @@ private fun QueueDestination(
         onHostSearchFiles = sharedQueueVm::searchHostFiles,
         onHostReadFile = sharedQueueVm::readHostFile,
         onFetchHostThumb = sharedQueueVm::fetchHostThumb,
+        onWatchHostFile = sharedQueueVm::watchHostFile,
+        onResolveChatPath = sharedQueueVm::resolveChatFilePath,
+        queuedMessages = queuedMessagesByPane,
+        onEnqueueMessage = sharedQueueVm::enqueueMessage,
+        onRemoveQueuedMessage = sharedQueueVm::removeQueuedMessage,
+        onSendAcpWithImages = sharedQueueVm::sendAcpWithImages,
         hostCacheKey = hostCacheKey,
         onBack = onBack,
     )

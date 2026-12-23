@@ -418,10 +418,12 @@ internal fun QueueComposer(
     focusRequester: FocusRequester? = null,
     /** Nút đứng GIỮA ô gõ và nút gửi (màn CHAT: ⊕ đính file). null = không có. */
     trailing: (@Composable () -> Unit)? = null,
+    /** Cho phép bấm SEND khi không có chữ nhưng đã đính ảnh ACP. */
+    hasAttachments: Boolean = false,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    val canSend = agent != null && value.isNotBlank() && !sending
+    val canSend = agent != null && (value.isNotBlank() || hasAttachments) && !sending
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
     // Màn CHAT bỏ "@agent": placeholder "Reply to <phiên>…" đã nói rõ người nhận,

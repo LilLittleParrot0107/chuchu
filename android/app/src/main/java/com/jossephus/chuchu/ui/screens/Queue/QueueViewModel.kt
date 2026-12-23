@@ -1,6 +1,11 @@
 package com.jossephus.chuchu.ui.screens.Queue
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
 import android.util.LruCache
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -14,6 +19,7 @@ import com.jossephus.chuchu.model.Transport
 import com.jossephus.chuchu.service.acp.AcpCommand
 import com.jossephus.chuchu.service.acp.AcpConfigOption
 import com.jossephus.chuchu.service.acp.AcpElicitationRequest
+import com.jossephus.chuchu.service.acp.AcpImageAttachment
 import com.jossephus.chuchu.service.acp.AcpPastSession
 import com.jossephus.chuchu.service.acp.AcpPlanEntry
 import com.jossephus.chuchu.service.acp.AcpRepository
@@ -61,6 +67,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -241,6 +249,44 @@ class QueueViewModel(
     private val _pending = MutableStateFlow<Map<String, List<PendingSend>>>(emptyMap())
     val pending: StateFlow<Map<String, List<PendingSend>>> = _pending.asStateFlow()
     private val pendingSeq = AtomicLong(0)
+
+    private val _queuedMessages = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+    val queuedMessages: StateFlow<Map<String, List<String>>> = _queuedMessages.asStateFlow()
+    private val prevAcpTurnActive = HashMap<String, Boolean>()
+
+    fun enqueueMessage(pane: String, text: String) {
+        val trimmed = text.trim()
+        if (pane.isBlank() || trimmed.isEmpty()) return
+        _queuedMessages.update { cur ->
+            val list = cur[pane].orEmpty() + trimmed
+            cur + (pane to list)
+        }
+    }
+
+    fun removeQueuedMessage(pane: String, index: Int) {
+        _queuedMessages.update { cur ->
+            val list = cur[pane] ?: return@update cur
+            if (index !in list.indices) return@update cur
+            val next = list.toMutableList().apply { removeAt(index) }
+            if (next.isEmpty()) cur - pane else cur + (pane to next)
+        }
+    }
+
+    fun clearQueuedMessages(pane: String) {
+        _queuedMessages.update { it - pane }
+    }
+
+    private fun popNextQueuedMessage(pane: String): String? {
+        var popped: String? = null
+        _queuedMessages.update { cur ->
+            val list = cur[pane]
+            if (list.isNullOrEmpty()) return@update cur
+            popped = list.first()
+            val rest = list.drop(1)
+            if (rest.isEmpty()) cur - pane else cur + (pane to rest)
+        }
+        return popped
+    }
 
     init {
         // Transcript của pane đang mở đổi → tin chờ nào đã vào thì gỡ.
@@ -599,6 +645,7 @@ class QueueViewModel(
         portsWatchJob = null
         closeHerdrService()
         hostThumbCache.evictAll()
+        prevAcpTurnActive.clear()
         _herdrAgents.value = emptyList()
         _hostPorts.value = emptyList()
         _portProbeResults.value = emptyMap()
@@ -656,9 +703,14 @@ class QueueViewModel(
         val cacheKey = "${settings.hostLinkHostId.value}|$maxPx|$path"
         hostThumbCache.get(cacheKey)?.let { return it }
         return withContext(Dispatchers.IO) {
-            runCatching { mgr.withLink { link -> HostFilesService(link).thumb(path, maxPx) } }
-                .getOrNull()
-                ?.takeIf { it.isNotEmpty() }
+            val bytes = try {
+                mgr.withLink { link -> HostFilesService(link).thumb(path, maxPx) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            bytes?.takeIf { it.isNotEmpty() }
                 ?.also { hostThumbCache.put(cacheKey, it) }
         }
     }
@@ -822,6 +874,9 @@ class QueueViewModel(
 
     fun killAcpSession(keeperId: String) {
         val repo = acpRepo ?: return
+        val pane = acpPaneId(keeperId)
+        prevAcpTurnActive.remove(pane)
+        clearQueuedMessages(pane)
         viewModelScope.launch {
             runCatching { withContext(Dispatchers.IO) { repo.killKeeper(keeperId) } }
                 .onFailure { t ->
@@ -1509,6 +1564,24 @@ class QueueViewModel(
         if (windowedUiState.rev.isNotBlank()) {
             markChatSeen(pane, windowedUiState.rev)
         }
+        val prevTurnActive = prevAcpTurnActive.put(pane, state.turnActive) ?: false
+        if (prevTurnActive && !state.turnActive && state.error == null) {
+            val keeperId = keeperIdFromPane(pane)
+            if (keeperId != null && _queuedMessages.value[pane].orEmpty().isNotEmpty()) {
+                val busyKey = "chat-send:$pane"
+                viewModelScope.launch {
+                    val ready = withTimeoutOrNull(2_000L) {
+                        _ui.first { busyKey !in it.busyOps }
+                        true
+                    } ?: false
+                    if (!ready || _chat.value.pane != pane) return@launch
+                    val client = acpRepo?.clientFor(keeperId) ?: return@launch
+                    if (client.state.value.turnActive || client.state.value.error != null) return@launch
+                    val next = popNextQueuedMessage(pane) ?: return@launch
+                    sendAcpChat(pane, keeperId, next, fromChat = true)
+                }
+            }
+        }
     }
 
     /**
@@ -1726,6 +1799,8 @@ class QueueViewModel(
         val currentPane = _chat.value.pane
         if (currentPane != null && keeperIdFromPane(currentPane) == null) {
             chatSnapshots.store(currentPane, _chat.value)
+        } else if (currentPane != null) {
+            prevAcpTurnActive.remove(currentPane)
         }
         acpChatJob?.cancel(); acpChatJob = null
         chatJob?.cancel(); chatJob = null
@@ -2354,6 +2429,126 @@ class QueueViewModel(
         }
     }
 
+    fun sendAcpWithImages(pane: String, text: String, imageUris: List<Uri>) {
+        if (pane.isBlank()) return
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() && imageUris.isEmpty()) return
+        val keeperId = keeperIdFromPane(pane) ?: run {
+            if (trimmed.isNotEmpty()) sendToPane(pane, trimmed, fromChat = _chat.value.pane == pane)
+            return
+        }
+        if (imageUris.isEmpty()) {
+            sendAcpChat(pane, keeperId, trimmed, fromChat = _chat.value.pane == pane)
+            return
+        }
+        val repo = acpRepo ?: run {
+            postFeedback("", "HostLink is unavailable", QueueFeedbackTone.Error)
+            return
+        }
+        val app = application ?: run {
+            postFeedback("", "Context unavailable", QueueFeedbackTone.Error)
+            return
+        }
+        val key = "chat-send:$pane"
+        if (key in _ui.value.busyOps || repo.clientFor(keeperId)?.state?.value?.turnActive == true) {
+            postFeedback("", "Agent is busy — tap STOP first", QueueFeedbackTone.Warning)
+            return
+        }
+        val fromChat = _chat.value.pane == pane
+        _ui.update { it.copy(busyOps = it.busyOps + key) }
+        if (fromChat) _chat.update { it.copy(sending = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val attachments = withContext(Dispatchers.IO) {
+                    imageUris.mapIndexed { idx, uri -> encodeAcpImage(app, uri, idx) }
+                }
+                val client = withContext(Dispatchers.IO) {
+                    repo.clientFor(keeperId) ?: repo.attachKeeper(keeperId)
+                }
+                if (client.state.value.turnActive) {
+                    postFeedback("", "Agent is busy — tap STOP first", QueueFeedbackTone.Warning)
+                    return@launch
+                }
+                withContext(Dispatchers.IO) { client.prompt(trimmed, attachments) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val msg = t.message ?: "ACP image send failed"
+                if (_chat.value.pane == pane) {
+                    _chat.update { it.copy(error = msg) }
+                }
+                postFeedback(msg, "Send failed", QueueFeedbackTone.Error)
+            } finally {
+                _ui.update { it.copy(busyOps = it.busyOps - key) }
+                if (fromChat && _chat.value.pane == pane) _chat.update { it.copy(sending = false) }
+            }
+        }
+    }
+
+    private fun encodeAcpImage(app: Application, uri: Uri, index: Int): AcpImageAttachment {
+        val resolver = app.contentResolver
+        var displayName: String? = null
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val col = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (col >= 0 && !c.isNull(col)) displayName = c.getString(col)
+                }
+            }
+        }
+        val name = displayName?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "image_${index + 1}.jpg"
+
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        } ?: throw IllegalStateException("Could not open $name")
+
+        val rawW = boundsOpts.outWidth
+        val rawH = boundsOpts.outHeight
+        if (rawW <= 0 || rawH <= 0) {
+            throw IllegalStateException("Could not decode $name")
+        }
+        var sampleSize = 1
+        while (maxOf(rawW / sampleSize, rawH / sampleSize) > ACP_IMAGE_MAX_DIM_PX * 2) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = resolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: throw IllegalStateException("Could not decode $name")
+
+        var scaled: Bitmap? = null
+        val jpegBytes = try {
+            val maxDim = maxOf(decoded.width, decoded.height)
+            val outputBitmap = if (maxDim > ACP_IMAGE_MAX_DIM_PX) {
+                val scale = ACP_IMAGE_MAX_DIM_PX.toFloat() / maxDim.toFloat()
+                val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                    if (it !== decoded) scaled = it
+                }
+            } else {
+                decoded
+            }
+            ByteArrayOutputStream().use { out ->
+                // Re-encoding Bitmap as JPEG strips EXIF metadata.
+                if (!outputBitmap.compress(Bitmap.CompressFormat.JPEG, ACP_IMAGE_JPEG_QUALITY, out)) {
+                    throw IllegalStateException("Could not compress $name")
+                }
+                out.toByteArray()
+            }
+        } finally {
+            scaled?.recycle()
+            decoded.recycle()
+        }
+
+        val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+        return AcpImageAttachment(mimeType = "image/jpeg", base64Data = b64, name = name)
+    }
+
     /** Keep polling off while the app is paused, regardless of the visible route. */
     fun setAppActive(active: Boolean) {
         val wasActive = isAppActive
@@ -2791,6 +2986,8 @@ class QueueViewModel(
         private const val HOSTLINK_FOREGROUND_GAP_MS = 5_000L
         private const val ACP_MESSAGE_WINDOW_STEP = 80
         private const val MAX_ACP_RECONNECT_ATTEMPTS = 5
+        private const val ACP_IMAGE_MAX_DIM_PX = 1600
+        private const val ACP_IMAGE_JPEG_QUALITY = 82
         private val FILE_PATH_LINE_COL_SUFFIX = Regex(":\\d+(?::\\d+)?$")
 
         fun factory(application: Application): ViewModelProvider.Factory =

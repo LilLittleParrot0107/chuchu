@@ -15,6 +15,13 @@
     <!-- Nhịp trực nền bằng alarm (13/10): xin quyền exact-alarm để nhịp đúng giờ khi máy
          idle; chưa cấp thì vẫn chạy inexact (trễ vài phút), Settings có nút xin. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- In-app updater (6.5): allow installing verified APK updates downloaded to cacheDir/updates. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 3-tab Attach Sheet (3.7): recent gallery photos grid inside chat composer. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <!-- Gửi broadcast tường minh tới app Tailscale (bật/tắt VPN bằng nút) cần khai gói này từ API 30. -->
     <queries>

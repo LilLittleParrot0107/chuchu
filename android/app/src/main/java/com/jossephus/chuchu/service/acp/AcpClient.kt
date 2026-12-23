@@ -27,6 +27,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class AcpImageAttachment(
+    val mimeType: String,
+    val base64Data: String,
+    val name: String = "",
+)
+
 class AcpRpcException(
     val code: Int,
     override val message: String,
@@ -517,28 +523,53 @@ class AcpClient(
         }
     }
 
-    suspend fun prompt(text: String): String {
+    suspend fun prompt(
+        text: String,
+        images: List<AcpImageAttachment> = emptyList(),
+    ): String {
+        require(text.isNotBlank() || images.isNotEmpty()) {
+            "ACP prompt requires text or at least one image attachment"
+        }
         cancelling = false
         val sid = synchronized(stateLock) { liveAccumulator.sessionId }
         if (sid.isBlank()) {
             throw IOException("ACP session is not initialized")
         }
+        val imageSummary = when (images.size) {
+            0 -> ""
+            1 -> "[image]"
+            else -> "[${images.size} images]"
+        }
+        val echoText = when {
+            text.isNotBlank() && images.isNotEmpty() -> "$text\n$imageSummary"
+            text.isNotBlank() -> text
+            else -> imageSummary
+        }
         val echoId = synchronized(stateLock) {
-            val id = liveAccumulator.appendUserEcho(text)
+            val id = liveAccumulator.appendUserEcho(echoText)
             liveAccumulator.markTurnStarted()
             publishStateNowLocked()
             id
         }
+        val promptBlocks = JSONArray()
+        if (text.isNotBlank()) {
+            promptBlocks.put(
+                JSONObject()
+                    .put("type", "text")
+                    .put("text", text),
+            )
+        }
+        for (img in images) {
+            promptBlocks.put(
+                JSONObject()
+                    .put("type", "image")
+                    .put("mimeType", img.mimeType)
+                    .put("data", img.base64Data),
+            )
+        }
         val params = JSONObject()
             .put("sessionId", sid)
-            .put(
-                "prompt",
-                JSONArray().put(
-                    JSONObject()
-                        .put("type", "text")
-                        .put("text", text),
-                ),
-            )
+            .put("prompt", promptBlocks)
         return try {
             val result = sendRequest("session/prompt", params, timeoutMs = null)
             val stopReason = result.optCleanString("stopReason").ifBlank { "end_turn" }

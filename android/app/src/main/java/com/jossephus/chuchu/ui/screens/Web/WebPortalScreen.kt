@@ -60,6 +60,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.jossephus.chuchu.service.hostwire.FileWatchEvent
 import com.jossephus.chuchu.service.hostwire.HostFileEntry
 import com.jossephus.chuchu.service.tailnet.TailnetHttp
 import com.jossephus.chuchu.ui.components.ChuButton
@@ -71,8 +72,11 @@ import com.jossephus.chuchu.ui.screens.Queue.FileHit
 import com.jossephus.chuchu.ui.screens.Queue.FileSearchResult
 import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -126,12 +130,20 @@ private fun formatFileDayMonth(mtimeMs: Long): String {
 
 private object WebPortalCache {
     private val cache = android.util.LruCache<String, List<PortalEntry>>(50)
+    private val thumbCache = android.util.LruCache<String, ImageBitmap>(32)
 
     fun get(hostCacheKey: String, url: String, path: String): List<PortalEntry>? =
         cache.get("$hostCacheKey:$url:$path")
 
     fun put(hostCacheKey: String, url: String, path: String, entries: List<PortalEntry>) {
         cache.put("$hostCacheKey:$url:$path", entries)
+    }
+
+    fun getThumb(hostCacheKey: String, hostPath: String): ImageBitmap? =
+        thumbCache.get("$hostCacheKey|$hostPath")
+
+    fun putThumb(hostCacheKey: String, hostPath: String, bitmap: ImageBitmap) {
+        thumbCache.put("$hostCacheKey|$hostPath", bitmap)
     }
 }
 
@@ -156,6 +168,7 @@ fun WebPortalScreen(
     hostSearch: (suspend (String, String, Int?) -> FileSearchResult?)? = null,
     hostRead: (suspend (String) -> ByteArray?)? = null,
     hostThumb: (suspend (String, Int) -> ByteArray?)? = null,
+    hostWatchFile: ((String) -> Flow<FileWatchEvent>)? = null,
     hostCacheKey: String = "",
 ) {
     val colors = ChuColors.current
@@ -191,11 +204,32 @@ fun WebPortalScreen(
     val hostReadFn = rememberUpdatedState(hostRead)
     val hostThumbFn = rememberUpdatedState(hostThumb)
     var photosMode by remember { mutableStateOf(false) }
+    LaunchedEffect(path, hostCacheKey) { photosMode = false }
     val imageEntries = remember(entries) {
         entries.filter { !it.isDir && it.name.substringAfterLast('.', "").lowercase() in THUMB_IMAGE_EXT }
     }
-    val showPhotosToggle = hostThumb != null && imageEntries.isNotEmpty()
+    val showPhotosToggle = usedHostLink && hostThumb != null && imageEntries.isNotEmpty()
     val showPhotosGrid = showPhotosToggle && photosMode
+    val hostWatchFn = rememberUpdatedState(hostWatchFile)
+    LaunchedEffect(usedHostLink, path, hostCacheKey, hostWatchFile != null) {
+        val watch = hostWatchFn.value ?: return@LaunchedEffect
+        if (!usedHostLink) return@LaunchedEffect
+        val watchedPath = if (path.isEmpty()) "~" else "~/$path"
+        var lastRefreshMs = 0L
+        try {
+            watch(watchedPath).conflate().collect {
+                val now = System.currentTimeMillis()
+                if (now - lastRefreshMs >= 300L) {
+                    lastRefreshMs = now
+                    reloadTick += 1
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Host may not support fs.watch; manual refresh remains available.
+        }
+    }
     val searchAvailable = onSearch != null || hostSearch != null
     LaunchedEffect(query, activeScope, modifiedFilterSec) {
         val q = query.trim()
@@ -757,15 +791,30 @@ private fun PhotoThumbTile(
 ) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
-    var bitmap by remember(hostCacheKey, hostPath) { mutableStateOf<ImageBitmap?>(null) }
+    var bitmap by remember(hostCacheKey, hostPath) {
+        mutableStateOf(WebPortalCache.getThumb(hostCacheKey, hostPath))
+    }
     var failed by remember(hostCacheKey, hostPath) { mutableStateOf(false) }
     LaunchedEffect(hostCacheKey, hostPath) {
+        val cached = WebPortalCache.getThumb(hostCacheKey, hostPath)
+        if (cached != null) {
+            bitmap = cached
+            failed = false
+            return@LaunchedEffect
+        }
         failed = false
         val decoded = withContext(Dispatchers.IO) {
-            runCatching {
-                val bytes = fetchThumb(hostPath) ?: return@runCatching null
+            try {
+                val bytes = fetchThumb(hostPath) ?: return@withContext null
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-            }.getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        if (decoded != null) {
+            WebPortalCache.putThumb(hostCacheKey, hostPath, decoded)
         }
         bitmap = decoded
         failed = decoded == null

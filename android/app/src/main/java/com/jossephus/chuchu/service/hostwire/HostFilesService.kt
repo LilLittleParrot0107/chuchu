@@ -255,11 +255,18 @@ class HostFilesService(
                                 parseWatchEvent(msg)?.let { emit(it) }
                             }
                         }
+                        is HostStreamEvent.MsgArray -> {
+                            val arr = event.array
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.optJSONObject(i) ?: continue
+                                parseWatchEvent(obj)?.let { emit(it) }
+                            }
+                        }
                         is HostStreamEvent.End -> {
                             sawEnd = true
                             HostLink.checkEndError(event.json)
                         }
-                        is HostStreamEvent.Data, is HostStreamEvent.MsgArray -> Unit
+                        is HostStreamEvent.Data -> Unit
                     }
                 }
                 if (!sawEnd) {

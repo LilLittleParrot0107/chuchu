@@ -271,6 +271,7 @@ internal fun QueueChatView(
     val tone = remember(kind) { kind.chatTone() }
     val sessionColor = kind.sessionColor(chat.name)
     val blocked = chat.blocked
+    val armedSignatures = remember(chat.pane) { mutableStateMapOf<String, Boolean>() }
     val elicitationFields = remember(activeElicitation?.rpcId) {
         parseSimpleElicitationFields(activeElicitation)
     }
@@ -502,6 +503,8 @@ internal fun QueueChatView(
                         prompt = blocked,
                         answered = chat.answered,
                         answering = chat.answering,
+                        armed = armedSignatures[blocked.signature] == true,
+                        onArmed = { armedSignatures[blocked.signature] = true },
                         textSize = textSize,
                         onAnswer = onAnswerBlocked,
                         onSubmit = onSubmitBlocked,
@@ -675,6 +678,8 @@ private fun BlockedCard(
     prompt: BlockedPrompt,
     answered: Int?,
     answering: Boolean,
+    armed: Boolean,
+    onArmed: () -> Unit,
     textSize: TextUnit,
     onAnswer: (BlockedOption) -> Unit,
     onSubmit: (List<Int>) -> Unit = {},
@@ -682,11 +687,13 @@ private fun BlockedCard(
     val colors = ChuColors.current
     val type = ChuTypography.current
     val locked = answering || answered != null
-    // 400ms tap-guard keyed by prompt.signature so accidental taps during transition never approve.
-    var armed by remember(prompt.signature) { mutableStateOf(false) }
-    LaunchedEffect(prompt.signature) {
-        delay(400L)
-        armed = true
+    // 400ms tap-guard keyed by prompt.signature, hoisted in QueueChatView so
+    // scrolling off-screen and back does not re-lock an already armed card.
+    LaunchedEffect(prompt.signature, armed) {
+        if (!armed) {
+            delay(400L)
+            onArmed()
+        }
     }
     // Bộ ô đang tích (form chọn nhiều): khởi từ trạng thái terminal, đổi tại chỗ khi chạm.
     var picked by remember(prompt.signature) { mutableStateOf(prompt.options.filter { it.checked }.map { it.n }.toSet()) }

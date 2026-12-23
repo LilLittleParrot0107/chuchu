@@ -39,20 +39,29 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import com.jossephus.chuchu.BuildConfig
 import com.jossephus.chuchu.model.HostProfile
 import com.jossephus.chuchu.service.agents.AgentNotifier
 import com.jossephus.chuchu.service.hostwire.HostLinkState
 import com.jossephus.chuchu.service.push.KohiFcm
+import com.jossephus.chuchu.service.update.AppUpdater
+import com.jossephus.chuchu.service.update.UpdateInfo
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuSwitch
@@ -656,6 +665,204 @@ private fun GeneralSettings(
     }
     Spacer(modifier = Modifier.height(16.dp))
     TailnetSettingsSection()
+    Spacer(modifier = Modifier.height(16.dp))
+    AppUpdateSection()
+}
+
+@Composable
+private fun AppUpdateSection() {
+    val typography = ChuTypography.current
+    val colors = ChuColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val updater = remember(context) { AppUpdater(context.applicationContext) }
+    val currentVersion = BuildConfig.VERSION_NAME
+
+    var checking by remember { mutableStateOf(false) }
+    var downloading by remember { mutableStateOf(false) }
+    var progressPct by remember { mutableIntStateOf(0) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var downloadedApk by remember { mutableStateOf<File?>(null) }
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        ChuText("── ", style = typography.labelSmall, color = colors.textMuted)
+        ChuText("APP UPDATE", style = typography.labelSmall, color = colors.textMuted)
+        ChuText(" ", style = typography.labelSmall, color = colors.textMuted)
+        Box(modifier = Modifier.height(1.dp).background(colors.textMuted).fillMaxWidth())
+    }
+    Spacer(modifier = Modifier.height(12.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            ChuText("v$currentVersion", style = typography.label)
+            val sub = statusText ?: "github releases · sha-256 verified"
+            ChuText(
+                sub,
+                style = typography.bodySmall,
+                color = when {
+                    statusIsError -> colors.error
+                    downloadedApk != null -> colors.success
+                    availableUpdate != null -> colors.accent
+                    else -> colors.textMuted
+                },
+            )
+        }
+        ChuButton(
+            onClick = {
+                if (checking || downloading) return@ChuButton
+                checking = true
+                statusText = "checking…"
+                statusIsError = false
+                availableUpdate = null
+                downloadedApk = null
+                progressPct = 0
+                scope.launch {
+                    try {
+                        val latest = updater.checkLatest()
+                        if (latest == null) {
+                            statusText = "no release published"
+                        } else if (updater.isNewer(latest.versionName, currentVersion)) {
+                            availableUpdate = latest
+                            statusText = "update available: v${latest.versionName}"
+                        } else {
+                            statusText = "up to date (v$currentVersion)"
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        statusIsError = true
+                        statusText = t.message ?: "check failed"
+                    } finally {
+                        checking = false
+                    }
+                }
+            },
+            enabled = !checking && !downloading,
+            variant = ChuButtonVariant.Outlined,
+            bracketed = true,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            ChuText(if (checking) "…" else "CHECK", style = typography.label)
+        }
+    }
+
+    availableUpdate?.let { info ->
+        Spacer(modifier = Modifier.height(8.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.surfaceVariant, RoundedCornerShape(4.dp))
+                .border(1.dp, colors.border, RoundedCornerShape(4.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ChuText(info.tagName.ifBlank { "v${info.versionName}" }, style = typography.label, color = colors.accent)
+                ChuText(
+                    if (info.expectedSha256 != null) "sha-256 present" else "no checksum",
+                    style = typography.labelSmall,
+                    color = if (info.expectedSha256 != null) colors.success else colors.textMuted,
+                )
+            }
+            if (info.notes.isNotBlank()) {
+                ChuText(
+                    info.notes.trim(),
+                    style = typography.bodySmall,
+                    color = colors.textSecondary,
+                    maxLines = 6,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (downloading) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(colors.background),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(fraction = (progressPct / 100f).coerceIn(0f, 1f))
+                                .height(6.dp)
+                                .background(colors.accent),
+                        )
+                    }
+                    ChuText("downloading $progressPct%", style = typography.labelSmall, color = colors.textMuted)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                val apkFile = downloadedApk
+                if (apkFile != null) {
+                    ChuButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(updater.buildInstallIntent(apkFile))
+                            }.onFailure { t ->
+                                statusIsError = true
+                                statusText = t.message ?: "install failed"
+                            }
+                        },
+                        variant = ChuButtonVariant.Outlined,
+                        borderColor = colors.success,
+                        bracketed = true,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        ChuText("INSTALL", style = typography.label, color = colors.success)
+                    }
+                } else {
+                    ChuButton(
+                        onClick = {
+                            if (downloading) return@ChuButton
+                            downloading = true
+                            progressPct = 0
+                            statusIsError = false
+                            statusText = "downloading v${info.versionName}…"
+                            scope.launch {
+                                try {
+                                    val file = updater.downloadAndVerify(info) { pct ->
+                                        progressPct = pct
+                                    }
+                                    downloadedApk = file
+                                    statusText = if (info.expectedSha256 != null) {
+                                        "verified sha-256 · ready to install"
+                                    } else {
+                                        "downloaded · ready to install"
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (t: Throwable) {
+                                    statusIsError = true
+                                    statusText = t.message ?: "download failed"
+                                } finally {
+                                    downloading = false
+                                }
+                            }
+                        },
+                        enabled = !downloading,
+                        variant = ChuButtonVariant.Outlined,
+                        bracketed = true,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        ChuText(if (downloading) "$progressPct%" else "DOWNLOAD", style = typography.label)
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**
