@@ -310,7 +310,6 @@ fun QueueScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var searchCursor by remember { mutableIntStateOf(0) }
     var attachSheetOpen by remember { mutableStateOf(false) }
-    var pathFinderOpen by remember { mutableStateOf(false) }
     var madeSheetOpen by remember { mutableStateOf(false) }
     var swarmSheetOpen by remember { mutableStateOf(false) }
     LaunchedEffect(chat.pane) {
@@ -320,7 +319,6 @@ fun QueueScreen(
         searchQuery = ""
         searchCursor = 0
         attachSheetOpen = false
-        pathFinderOpen = false
         madeSheetOpen = false
         swarmSheetOpen = false
     }
@@ -442,15 +440,21 @@ fun QueueScreen(
     }
     val hasAcpOpts = chat.isAcp && (
         modeConfigOpt != null ||
-            nonModelConfigOpts.isNotEmpty()
+            nonModelConfigOpts.isNotEmpty() ||
+            (chat.supportsFork && onForkAcpSession != null)
         )
-    if (optsSheet && chatOpen && hasAcpOpts) {
+    if (optsSheet && chatOpen && (hasAcpOpts || chat.messages.isNotEmpty())) {
         KohiBottomSheet(onDismiss = { optsSheet = false }) {
             AcpOptionsSheetContent(
                 currentModeId = chat.currentModeId,
                 modeConfigOption = modeConfigOpt,
                 configOptions = nonModelConfigOpts,
                 supportsFork = chat.supportsFork,
+                showSearch = chat.messages.isNotEmpty(),
+                onSearchChat = {
+                    optsSheet = false
+                    searchOpen = true
+                },
                 onSetConfigOption = onSetAcpConfigOption,
                 onForkSession = if (chat.supportsFork && onForkAcpSession != null) {
                     {
@@ -564,7 +568,7 @@ fun QueueScreen(
             AttachSheetContent(
                 isAcp = chat.isAcp && onSendAcpWithImages != null,
                 cwd = chat.cwd,
-                existingPhotoCount = selectedAcpPhotos.size,
+                existingPhotos = selectedAcpPhotos.toSet(),
                 onPickDeviceFiles = {
                     attachSheetOpen = false
                     attachLauncher.launch("*/*")
@@ -691,30 +695,6 @@ fun QueueScreen(
             SubagentSwarmSheetContent(
                 subagents = chat.subagents,
                 backgroundTasks = chat.backgroundTasks,
-            )
-        }
-    }
-    if (pathFinderOpen && chatOpen && onResolveChatPath != null) {
-        KohiBottomSheet(onDismiss = { pathFinderOpen = false }) {
-            SmartPathFinderSheetContent(
-                cwd = chat.cwd,
-                onResolve = onResolveChatPath,
-                onInsertPath = { resolved ->
-                    val token = "@$resolved"
-                    prompt = when {
-                        prompt.isBlank() -> "$token "
-                        prompt.endsWith(' ') || prompt.endsWith('\n') -> "$prompt$token "
-                        else -> "${prompt.trimEnd()} $token "
-                    }
-                    pathFinderOpen = false
-                },
-                onOpenInFiles = { resolved ->
-                    clipboard.setText(AnnotatedString(resolved))
-                    onShowFeedback("Copied $resolved", QueueFeedbackTone.Info)
-                    pathFinderOpen = false
-                    onCloseChat()
-                    goTo(QueueMode.Files)
-                },
             )
         }
     }
@@ -860,23 +840,8 @@ fun QueueScreen(
                     18.sp
                 },
             ) {
-                if (chatOpen) {
-                    KohiCompactAction(
-                        label = "⌕",
-                        onClick = {
-                            searchOpen = !searchOpen
-                            if (!searchOpen) {
-                                searchQuery = ""
-                                searchCursor = 0
-                            }
-                        },
-                    )
-                }
-                if (chatOpen && hasAcpOpts) {
+                if (chatOpen && (hasAcpOpts || chatMessages.isNotEmpty())) {
                     KohiCompactAction(label = "OPTS", onClick = { optsSheet = true })
-                }
-                if (chatOpen && chat.isAcp && chat.supportsFork && onForkAcpSession != null) {
-                    KohiCompactAction(label = "FORK", onClick = onForkAcpSession)
                 }
                 if (chatOpen && chat.isAcp && chat.turnActive && onCancelAcpTurn != null) {
                     KohiCompactAction(label = "STOP", onClick = onCancelAcpTurn)
@@ -1130,9 +1095,8 @@ fun QueueScreen(
                                     .padding(horizontal = 8.dp, vertical = 4.dp),
                             )
                         }
-                        val voiceTag = if (voiceLang == "vi-VN") "VI" else "EN"
                         ChuText(
-                            "MIC $voiceTag",
+                            "MIC",
                             style = ChuTypography.current.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = colors.textSecondary,
                             modifier = Modifier
@@ -1148,32 +1112,6 @@ fun QueueScreen(
                                 )
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
-                        val queuePane = chat.pane
-                        if (chat.isAcp && chat.turnActive && prompt.isNotBlank() && onEnqueueMessage != null && queuePane != null) {
-                            KohiCompactAction(
-                                label = "QUEUE",
-                                onClick = {
-                                    val q = prompt.trim()
-                                    if (q.isNotEmpty()) {
-                                        onEnqueueMessage(queuePane, q)
-                                        prompt = ""
-                                        warnedUnknownCmd = null
-                                    }
-                                },
-                            )
-                        }
-                        if (onResolveChatPath != null) {
-                            ChuText(
-                                "PATH",
-                                style = ChuTypography.current.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = colors.textSecondary,
-                                modifier = Modifier
-                                    .background(colors.surfaceVariant, BoxShape)
-                                    .border(1.dp, colors.border.copy(alpha = CHU_HAIRLINE_ALPHA), BoxShape)
-                                    .noRippleClickable { pathFinderOpen = true }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
                         if (prompt.isBlank()) {
                             learnedPhrases.forEach { phrase ->
                                 ChuText(
@@ -1196,6 +1134,8 @@ fun QueueScreen(
                         }
                     }
                 }
+                val canQueueNow = chat.isAcp && chat.turnActive && !chat.sending &&
+                    selectedAcpPhotos.isEmpty() && onEnqueueMessage != null && chat.pane != null
                 QueueComposer(
                     value = prompt,
                     onValueChange = {
@@ -1203,11 +1143,11 @@ fun QueueScreen(
                         warnedUnknownCmd = null
                     },
                     agent = chatAgent,
-                    sending = composerBusy,
+                    sending = if (canQueueNow) false else composerBusy,
                     hasAttachments = chat.isAcp && selectedAcpPhotos.isNotEmpty(),
                     focusRequester = composerFocus,
                     placeholder = "Reply to ${cleanSessionName(chat.name)}…",
-                    sendLabel = "[SEND ↵]",
+                    sendLabel = if (canQueueNow) "[QUEUE ↵]" else "[SEND ↵]",
                     showAgentMention = false,
                     trailing = {
                         Row(
@@ -1236,10 +1176,18 @@ fun QueueScreen(
                         }
                     },
                     onSend = {
-                        if (composerBusy) return@QueueComposer
                         val text = prompt.trim()
                         val photos = selectedAcpPhotos
                         val activePane = chat.pane
+                        if (canQueueNow && activePane != null) {
+                            if (text.isNotEmpty()) {
+                                onEnqueueMessage?.invoke(activePane, text)
+                                prompt = ""
+                                warnedUnknownCmd = null
+                            }
+                            return@QueueComposer
+                        }
+                        if (composerBusy) return@QueueComposer
                         if (chat.isAcp && photos.isNotEmpty() && activePane != null && onSendAcpWithImages != null) {
                             warnedUnknownCmd = null
                             val accepted = onSendAcpWithImages(activePane, text, photos)
@@ -1826,6 +1774,8 @@ private fun AcpOptionsSheetContent(
     modeConfigOption: AcpConfigOption?,
     configOptions: List<AcpConfigOption>,
     supportsFork: Boolean,
+    showSearch: Boolean = false,
+    onSearchChat: (() -> Unit)? = null,
     onSetConfigOption: ((String, Any) -> Unit)?,
     onForkSession: (() -> Unit)?,
 ) {
@@ -2008,12 +1958,17 @@ private fun AcpOptionsSheetContent(
                 }
             }
         }
-        if (supportsFork && onForkSession != null) {
+        if ((showSearch && onSearchChat != null) || (supportsFork && onForkSession != null)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
-                KohiCompactAction(label = "FORK SESSION", onClick = onForkSession)
+                if (showSearch && onSearchChat != null) {
+                    KohiCompactAction(label = "SEARCH CHAT", onClick = onSearchChat)
+                }
+                if (supportsFork && onForkSession != null) {
+                    KohiCompactAction(label = "FORK SESSION", onClick = onForkSession)
+                }
             }
         }
     }
@@ -2199,7 +2154,7 @@ private fun SelectedPhotoChip(
 private fun AttachSheetContent(
     isAcp: Boolean,
     cwd: String,
-    existingPhotoCount: Int = 0,
+    existingPhotos: Set<Uri> = emptySet(),
     onPickDeviceFiles: () -> Unit,
     onAddAcpPhotos: (List<Uri>) -> Unit,
     onInsertHostPath: (String) -> Unit,
@@ -2226,7 +2181,12 @@ private fun AttachSheetContent(
     } else {
         ContextCompat.checkSelfPermission(context, photoPerms.first()) == PackageManager.PERMISSION_GRANTED
     }
+    fun checkPartialPhotoPerm(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) != PackageManager.PERMISSION_GRANTED &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
     var hasPhotoPerm by remember { mutableStateOf(checkPhotoPerm()) }
+    var isPartialPhotoPerm by remember { mutableStateOf(checkPartialPhotoPerm()) }
+    var photoReloadTick by remember { mutableIntStateOf(0) }
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
@@ -2237,6 +2197,8 @@ private fun AttachSheetContent(
         } else {
             grants[photoPerms.first()] == true || checkPhotoPerm()
         }
+        isPartialPhotoPerm = checkPartialPhotoPerm()
+        photoReloadTick += 1
     }
     var recentPhotos by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var loadingPhotos by remember { mutableStateOf(false) }
@@ -2245,7 +2207,7 @@ private fun AttachSheetContent(
     var hostResults by remember { mutableStateOf<List<String>>(emptyList()) }
     var hostSearching by remember { mutableStateOf(false) }
 
-    LaunchedEffect(tab, hasPhotoPerm) {
+    LaunchedEffect(tab, hasPhotoPerm, photoReloadTick) {
         if (tab != AttachTab.Photos || !hasPhotoPerm) return@LaunchedEffect
         loadingPhotos = true
         try {
@@ -2323,7 +2285,7 @@ private fun AttachSheetContent(
             }
             Spacer(Modifier.weight(1f))
             if (tab == AttachTab.Photos && isAcp) {
-                val totalCount = (existingPhotoCount + pickedPhotos.size).coerceAtMost(QueueViewModel.MAX_ACP_IMAGES)
+                val totalCount = (existingPhotos.size + pickedPhotos.size).coerceAtMost(QueueViewModel.MAX_ACP_IMAGES)
                 ChuText(
                     "$totalCount/${QueueViewModel.MAX_ACP_IMAGES}",
                     style = type.labelSmall,
@@ -2373,6 +2335,19 @@ private fun AttachSheetContent(
                         KohiCompactAction(label = "DEVICE PICKER", onClick = onPickDeviceFiles)
                     }
                 } else {
+                    if (isPartialPhotoPerm) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ChuText("Showing selected photos", style = type.labelSmall, color = colors.textMuted)
+                            KohiCompactAction(
+                                label = "SELECT MORE",
+                                onClick = { permLauncher.launch(photoPerms) },
+                            )
+                        }
+                    }
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(3),
                         modifier = Modifier
@@ -2382,14 +2357,16 @@ private fun AttachSheetContent(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         gridItems(recentPhotos, key = { it.toString() }) { uri ->
-                            val selected = uri in pickedPhotos
+                            val alreadyAttached = uri in existingPhotos
+                            val selected = alreadyAttached || uri in pickedPhotos
                             AttachPhotoTile(
                                 uri = uri,
                                 selected = selected,
                                 onClick = {
-                                    val remaining = (QueueViewModel.MAX_ACP_IMAGES - existingPhotoCount).coerceAtLeast(0)
+                                    if (alreadyAttached) return@AttachPhotoTile
+                                    val remaining = (QueueViewModel.MAX_ACP_IMAGES - existingPhotos.size).coerceAtLeast(0)
                                     pickedPhotos = when {
-                                        selected -> pickedPhotos - uri
+                                        uri in pickedPhotos -> pickedPhotos - uri
                                         pickedPhotos.size < remaining -> pickedPhotos + uri
                                         else -> pickedPhotos
                                     }
@@ -2511,113 +2488,6 @@ private fun AttachPhotoTile(
                 )
                 .padding(horizontal = 4.dp, vertical = 1.dp),
         )
-    }
-}
-
-@Composable
-private fun SmartPathFinderSheetContent(
-    cwd: String,
-    onResolve: suspend (String, String) -> List<String>,
-    onInsertPath: (String) -> Unit,
-    onOpenInFiles: (String) -> Unit,
-) {
-    val colors = ChuColors.current
-    val type = ChuTypography.current
-    val scope = rememberCoroutineScope()
-    var input by remember { mutableStateOf("") }
-    var searching by remember { mutableStateOf(false) }
-    var candidates by remember { mutableStateOf<List<String>>(emptyList()) }
-    var lookedUp by remember { mutableStateOf(false) }
-    var lookupJob by remember { mutableStateOf<Job?>(null) }
-
-    fun runLookup() {
-        val raw = input.trim()
-        if (raw.isEmpty()) return
-        lookupJob?.cancel()
-        searching = true
-        lookedUp = true
-        lookupJob = scope.launch {
-            try {
-                candidates = onResolve(raw, cwd)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                candidates = emptyList()
-            } finally {
-                searching = false
-            }
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-            .heightIn(max = 420.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ChuText(
-                "PATH FINDER",
-                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = colors.textSecondary,
-                modifier = Modifier.weight(1f),
-            )
-            KohiCompactAction(label = "FIND", onClick = ::runLookup)
-        }
-        ChuTextField(
-            value = input,
-            onValueChange = { input = it },
-            label = "",
-            placeholder = "src/Foo.kt:42 or filename…",
-            singleLine = true,
-            showLabel = false,
-            autoFocus = true,
-            verticalPadding = 8.dp,
-        )
-        when {
-            searching -> ChuText("Resolving…", style = type.labelSmall, color = colors.textMuted)
-            lookedUp && candidates.isEmpty() -> ChuText(
-                "No matches on host",
-                style = type.labelSmall,
-                color = colors.textMuted,
-            )
-            candidates.isNotEmpty() -> LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 260.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                items(candidates, key = { it }) { resolved ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.surfaceVariant, BoxShape)
-                            .border(1.dp, colors.border.copy(alpha = CHU_HAIRLINE_ALPHA), BoxShape)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        ChuText(
-                            resolved,
-                            style = type.labelSmall,
-                            color = colors.textPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .weight(1f)
-                                .noRippleClickable { onInsertPath(resolved) },
-                        )
-                        KohiCompactAction(label = "INSERT", onClick = { onInsertPath(resolved) })
-                        KohiCompactAction(label = "FILES", onClick = { onOpenInFiles(resolved) })
-                    }
-                }
-            }
-        }
     }
 }
 

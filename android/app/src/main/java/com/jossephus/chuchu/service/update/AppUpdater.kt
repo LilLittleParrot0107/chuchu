@@ -57,8 +57,11 @@ class AppUpdater(
             }
 
             val base = parseReleaseJson(json) ?: return@withContext null
+            val selectedApkName = json.optJSONArray("assets")
+                ?.let { selectApkAsset(it)?.optString("name", "") }
+                ?.takeIf { it.isNotBlank() }
             val resolvedSha = base.expectedSha256
-                ?: shaAssetUrl?.let { url -> runCatching { fetchSha256Asset(url) }.getOrNull() }
+                ?: shaAssetUrl?.let { url -> runCatching { fetchSha256Asset(url, selectedApkName) }.getOrNull() }
             if (resolvedSha != null && resolvedSha != base.expectedSha256) {
                 base.copy(expectedSha256 = resolvedSha)
             } else {
@@ -170,7 +173,7 @@ class AppUpdater(
         }
     }
 
-    private fun fetchSha256Asset(url: String): String? {
+    private fun fetchSha256Asset(url: String, apkName: String? = null): String? {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
@@ -178,7 +181,14 @@ class AppUpdater(
             .build()
         return httpClient.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) return@use null
-            extractSha256Hash(resp.body?.string().orEmpty())
+            val body = resp.body?.string().orEmpty()
+            if (!apkName.isNullOrBlank()) {
+                val matchLine = body.lineSequence().firstOrNull { it.contains(apkName, ignoreCase = true) }
+                if (matchLine != null) {
+                    extractSha256Hash(matchLine)?.let { return@use it }
+                }
+            }
+            extractSha256Hash(body)
         }
     }
 

@@ -277,6 +277,19 @@ class QueueViewModel(
             val list = cur[pane].orEmpty() + trimmed
             cur + (pane to list)
         }
+        val keeperId = keeperIdFromPane(pane) ?: return
+        val clientState = acpRepo?.clientFor(keeperId)?.state?.value ?: return
+        if (!clientState.turnActive && clientState.error == null) {
+            dispatchQueuedIfIdle(pane, keeperId)
+        }
+    }
+
+    private fun requeueFront(pane: String, text: String) {
+        val trimmed = text.trim()
+        if (pane.isBlank() || trimmed.isEmpty()) return
+        _queuedMessages.update { cur ->
+            cur + (pane to (listOf(trimmed) + cur[pane].orEmpty()))
+        }
     }
 
     fun removeQueuedMessage(pane: String, index: Int) {
@@ -670,6 +683,9 @@ class QueueViewModel(
         closeHerdrService()
         hostThumbCache.evictAll()
         prevAcpTurnActive.clear()
+        queuedDispatchJobs.values.forEach { it.cancel() }
+        queuedDispatchJobs.clear()
+        _queuedMessages.value = emptyMap()
         _herdrAgents.value = emptyList()
         _hostPorts.value = emptyList()
         _portProbeResults.value = emptyMap()
@@ -1624,7 +1640,7 @@ class QueueViewModel(
                 val client = acpRepo?.clientFor(keeperId) ?: return@launch
                 if (client.state.value.turnActive || client.state.value.error != null) return@launch
                 val next = popNextQueuedMessage(pane) ?: return@launch
-                sendAcpChat(pane, keeperId, next, fromChat = (_chat.value.pane == pane))
+                sendAcpChat(pane, keeperId, next, fromChat = (_chat.value.pane == pane), fromQueue = true)
             } finally {
                 queuedDispatchJobs.remove(pane, job)
             }
@@ -2502,14 +2518,17 @@ class QueueViewModel(
         keeperId: String,
         text: String,
         fromChat: Boolean,
+        fromQueue: Boolean = false,
     ) {
         val repo = acpRepo ?: run {
+            if (fromQueue) requeueFront(pane, text)
             postFeedback("", "HostLink is unavailable", QueueFeedbackTone.Error)
             return
         }
         val key = "chat-send:$pane"
         if (key in _ui.value.busyOps || repo.clientFor(keeperId)?.state?.value?.turnActive == true) {
-            postFeedback("", "Agent is busy — tap STOP first", QueueFeedbackTone.Warning)
+            if (fromQueue) requeueFront(pane, text)
+            else postFeedback("", "Agent is busy — tap STOP first", QueueFeedbackTone.Warning)
             return
         }
         _ui.update { it.copy(busyOps = it.busyOps + key) }
@@ -2520,13 +2539,19 @@ class QueueViewModel(
                     repo.clientFor(keeperId) ?: repo.attachKeeper(keeperId)
                 }
                 if (client.state.value.turnActive) {
-                    postFeedback("", "Agent is busy — tap STOP first", QueueFeedbackTone.Warning)
+                    if (fromQueue) requeueFront(pane, text)
+                    else postFeedback("", "Agent is busy — tap STOP first", QueueFeedbackTone.Warning)
                     return@launch
                 }
                 withContext(Dispatchers.IO) { client.prompt(text) }
             } catch (e: CancellationException) {
+                if (fromQueue) requeueFront(pane, text)
                 throw e
             } catch (t: Throwable) {
+                if (fromQueue && t is com.jossephus.chuchu.service.acp.AcpRpcException && t.code == com.jossephus.chuchu.service.acp.AcpClient.BUSY_ERROR_CODE) {
+                    requeueFront(pane, text)
+                    return@launch
+                }
                 val msg = t.message ?: "ACP prompt failed"
                 if (_chat.value.pane == pane) {
                     _chat.update { it.copy(error = msg) }
