@@ -232,7 +232,7 @@ fun TerminalTabManager(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(
-                                        if (isFocused) colors.surface
+                                        if (isFocused) colors.accent.copy(alpha = 0.12f)
                                         else Color.Transparent
                                     )
                                     .border(
@@ -296,6 +296,8 @@ fun TerminalTabManager(
                                             label,
                                             style = typography.bodySmall,
                                             color = colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                     Row(
@@ -305,12 +307,16 @@ fun TerminalTabManager(
                                             userHost,
                                             style = typography.labelSmall,
                                             color = colors.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                         if (workingDirectory != null) {
                                             ChuText(
                                                 workingDirectory,
                                                 style = typography.labelSmall,
                                                 color = colors.textMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                     }

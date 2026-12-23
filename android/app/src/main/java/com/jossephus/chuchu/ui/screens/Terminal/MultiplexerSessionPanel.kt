@@ -2,6 +2,7 @@ package com.jossephus.chuchu.ui.screens.Terminal
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,11 +21,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jossephus.chuchu.service.multiplexer.RemoteMultiplexerSession
 import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuText
+import com.jossephus.chuchu.ui.theme.CHU_HAIRLINE_ALPHA
 import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
 
@@ -39,9 +46,14 @@ fun MultiplexerSessionPanel(
 ) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
-    val visibleSessions = if (loading) emptyList() else sessions
 
     Column(modifier = modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
+        )
         Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ChuText("multiplexer sessions", style = typography.body, color = colors.textSecondary)
@@ -49,7 +61,7 @@ fun MultiplexerSessionPanel(
                 if (loading) {
                     ChuText("…", style = typography.labelSmall, color = colors.textMuted)
                 } else {
-                    ChuText("${visibleSessions.size}", style = typography.labelSmall, color = colors.textMuted)
+                    ChuText("${sessions.size}", style = typography.labelSmall, color = colors.textMuted)
                 }
             }
         }
@@ -61,17 +73,32 @@ fun MultiplexerSessionPanel(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             )
         }
-        if (visibleSessions.isNotEmpty()) {
-            LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                items(visibleSessions) { session ->
-                    MultiplexerSessionRow(
-                        session = session,
-                        onAttach = {
-                            onAttach(session.name)
-                            onDismiss()
-                        },
-                    )
+        when {
+            sessions.isNotEmpty() -> {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .weight(1f, fill = false),
+                ) {
+                    items(sessions, key = { it.name }) { session ->
+                        MultiplexerSessionRow(
+                            session = session,
+                            onAttach = {
+                                onAttach(session.name)
+                                onDismiss()
+                            },
+                        )
+                    }
                 }
+            }
+            !loading && error == null -> {
+                ChuText(
+                    "No sessions",
+                    style = typography.labelSmall,
+                    color = colors.textMuted,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
             }
         }
         Row(
@@ -80,10 +107,11 @@ fun MultiplexerSessionPanel(
         ) {
             ChuButton(
                 onClick = onRefresh,
+                modifier = Modifier.defaultMinSize(minHeight = 36.dp),
                 variant = ChuButtonVariant.Ghost,
                 bracketed = true,
                 borderColor = colors.textMuted,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 ChuText("refresh", style = typography.labelSmall, color = colors.textMuted)
             }
@@ -92,10 +120,11 @@ fun MultiplexerSessionPanel(
                     onNew()
                     onDismiss()
                 },
+                modifier = Modifier.defaultMinSize(minHeight = 36.dp),
                 variant = ChuButtonVariant.Ghost,
                 bracketed = true,
                 borderColor = colors.textMuted,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 ChuText("new", style = typography.labelSmall, color = colors.textMuted)
             }
@@ -111,14 +140,17 @@ private fun MultiplexerSessionRow(
 ) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
+    val description = if (session.attached) "${session.name}, attached" else session.name
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .border(
                 1.dp,
-                colors.border.copy(alpha = if (session.attached) 0.65f else 0.35f),
+                colors.border.copy(alpha = if (session.attached) 0.65f else CHU_HAIRLINE_ALPHA),
             )
+            .clickable(onClick = onAttach)
+            .semantics { contentDescription = description }
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -132,14 +164,13 @@ private fun MultiplexerSessionRow(
             session.name,
             style = typography.body,
             color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (session.attached) {
-            ChuText("attached", style = typography.labelSmall, color = colors.textMuted)
-        }
         ChuButton(
             onClick = onAttach,
-            modifier = Modifier.defaultMinSize(minHeight = 48.dp, minWidth = 48.dp),
+            modifier = Modifier.defaultMinSize(minHeight = 36.dp, minWidth = 48.dp),
             variant = ChuButtonVariant.Ghost,
             bracketed = true,
             borderColor = colors.textMuted,

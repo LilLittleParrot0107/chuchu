@@ -116,6 +116,8 @@ sealed interface AccessoryAction {
 
     data object OpenFiles : AccessoryAction
 
+    data object ToggleChuchuKey : AccessoryAction
+
     /** Mo picker anh/file cua may roi upload thang vao thu muc cua phien. */
     data object AttachFile : AccessoryAction
 
@@ -191,6 +193,7 @@ object TerminalAccessoryDispatcher {
         is AccessoryAction.OpenComposeBox,
         is AccessoryAction.OpenQueue,
         is AccessoryAction.OpenFiles,
+        is AccessoryAction.ToggleChuchuKey,
         is AccessoryAction.OpenSettings -> AccessoryDispatchResult(
             modifierState = modifierState,
         )
@@ -199,12 +202,13 @@ object TerminalAccessoryDispatcher {
 
 object TerminalAccessoryLayoutStore {
     private val catalogItems: List<AccessoryKeyItem> = listOf(
-        AccessoryKeyItem("keyboard", "⌨", AccessoryAction.SummonKeyboard, "bàn phím ảo"),
-        AccessoryKeyItem("compose", "✎", AccessoryAction.OpenComposeBox, "hộp soạn snippet"),
-        AccessoryKeyItem("queue", "⚡", AccessoryAction.OpenQueue, "hàng đợi queue"),
-        AccessoryKeyItem("files", "kohi", AccessoryAction.OpenFiles, "web portal / file"),
-        AccessoryKeyItem("settings", "⚙", AccessoryAction.OpenSettings, "cài đặt"),
-        AccessoryKeyItem("attach", "⊕", AccessoryAction.AttachFile, "gửi ảnh/file lên máy"),
+        AccessoryKeyItem("keyboard", "⌨", AccessoryAction.SummonKeyboard, "on-screen keyboard"),
+        AccessoryKeyItem("compose", "✎", AccessoryAction.OpenComposeBox, "snippet compose box"),
+        AccessoryKeyItem("queue", "⚡", AccessoryAction.OpenQueue, "chat & queue"),
+        AccessoryKeyItem("chuchu_key", "⌘", AccessoryAction.ToggleChuchuKey, "command prefix key"),
+        AccessoryKeyItem("files", "kohi", AccessoryAction.OpenFiles, "file browser"),
+        AccessoryKeyItem("settings", "⚙", AccessoryAction.OpenSettings, "settings"),
+        AccessoryKeyItem("attach", "⊕", AccessoryAction.AttachFile, "upload file to host"),
         AccessoryKeyItem("tab", "Tab", AccessoryAction.SendSpecialKey(TerminalSpecialKey.Tab)),
         AccessoryKeyItem("shift_tab", "S-Tab", AccessoryAction.SendSpecialKey(TerminalSpecialKey.Tab, extraMods = SHIFT_MOD)),
         AccessoryKeyItem("ctrl_b", "C-b", AccessoryAction.SendText("\u0002")),

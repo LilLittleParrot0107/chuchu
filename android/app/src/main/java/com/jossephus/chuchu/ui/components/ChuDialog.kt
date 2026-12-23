@@ -64,13 +64,15 @@ fun ChuDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
-                ChuButton(
-                    onClick = onDismiss,
-                    variant = ChuButtonVariant.Ghost,
-                    bracketed = true,
-                    borderColor = colors.textMuted,
-                ) {
-                    ChuText(dismissLabel, style = typography.label, color = colors.textMuted)
+                if (dismissLabel.isNotBlank()) {
+                    ChuButton(
+                        onClick = onDismiss,
+                        variant = ChuButtonVariant.Ghost,
+                        bracketed = true,
+                        borderColor = colors.textMuted,
+                    ) {
+                        ChuText(dismissLabel, style = typography.label, color = colors.textMuted)
+                    }
                 }
                 ChuButton(
                     onClick = onConfirm,

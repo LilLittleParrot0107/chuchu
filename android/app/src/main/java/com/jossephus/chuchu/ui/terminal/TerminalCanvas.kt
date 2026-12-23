@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jossephus.chuchu.service.terminal.TerminalSnapshot
+import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.LocalChuFont
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -60,9 +61,9 @@ fun TerminalCanvas(
     fontSizeSp: Float = 14f,
     fitSnapshotToCanvas: Boolean = false,
     enableGestures: Boolean = true,
-    cursorColor: Color = Color.White.copy(alpha = 0.28f),
+    cursorColor: Color = ChuColors.current.textPrimary.copy(alpha = 0.28f),
     cursorTextColor: Color? = null,
-    selectionBackgroundColor: Color = Color(0x663B82F6),
+    selectionBackgroundColor: Color = ChuColors.current.accent.copy(alpha = 0.45f),
     selectionForegroundColor: Color? = null,
     // Hoisted: the host owns selection state so it can render drag handles
     // and mutate either endpoint independently.
@@ -1115,10 +1116,11 @@ fun TerminalCanvas(
     // explain. Its own Canvas redraws just the ring.
     trackpadIndicator?.let { pos ->
         val axisHint = trackpadAxisHint
+        val fgColor = Color(snapshot.defaultFgArgb)
         Canvas(modifier = Modifier.fillMaxSize()) {
             val r = 26.dp.toPx()
             drawCircle(
-                color = Color.White.copy(alpha = 0.55f),
+                color = fgColor.copy(alpha = 0.55f),
                 radius = r,
                 center = pos,
                 style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()),
@@ -1131,7 +1133,7 @@ fun TerminalCanvas(
                 val tick = 7.dp.toPx()
                 val gap = r - 5.dp.toPx()
                 val w = 2.dp.toPx()
-                val c = Color.White.copy(alpha = 0.75f)
+                val c = fgColor.copy(alpha = 0.75f)
                 for (dir in intArrayOf(-1, 1)) {
                     val from: Offset
                     val to: Offset
@@ -1235,7 +1237,7 @@ internal fun TerminalSnapshot.glyphAt(cellIndex: Int): String {
     return builder.toString()
 }
 
-private const val FAINT_TEXT_ALPHA: Int = 96
+private const val FAINT_TEXT_ALPHA: Int = 160
 
 private const val TEXT_STYLE_MASK: Int =
     TerminalSnapshot.CELL_FLAG_BOLD or

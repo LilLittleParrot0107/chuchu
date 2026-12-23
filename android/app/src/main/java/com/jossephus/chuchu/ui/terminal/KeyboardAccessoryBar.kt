@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -73,33 +74,35 @@ fun KeyboardAccessoryBar(
     verticalPadding: Dp = 5.dp,
     modifier: Modifier = Modifier,
 ) {
-    // Single-row mode gets roomier buttons: it is the phone-first layout and
-    // the 30dp keys were fiddly to hit there. (Whole bar trimmed ~15% on
-    // user request, 18/8.)
-    val buttonHeight = if (useSingleRow) 32.dp else 26.dp
+    val buttonHeight = if (useSingleRow) 38.dp else 34.dp
     val buttonPadding = if (useSingleRow) {
         PaddingValues(start = 11.dp, end = 11.dp, top = 4.dp, bottom = 4.dp)
     } else {
         PaddingValues(start = 9.dp, end = 9.dp, top = 2.dp, bottom = 2.dp)
     }
     var expandedGroupId by remember { mutableStateOf<String?>(null) }
+    var lastExpandedGroup by remember { mutableStateOf<AccessoryKeyGroup?>(null) }
+    val expandedGroup = entries
+        .firstOrNull { it is ResolvedAccessoryEntry.Group && it.group.id == expandedGroupId }
+        as? ResolvedAccessoryEntry.Group
+    if (expandedGroup != null) {
+        lastExpandedGroup = expandedGroup.group
+    }
+    val hasExplicitChuchuKey = remember(entries) { entries.any { it.id == "chuchu_key" } }
     val onChildAction: (AccessoryAction) -> Unit = { action ->
         onAction(action)
     }
 
     val colors = ChuColors.current
-    // Solid panel background. colors.background matches the terminal behind
-    // it exactly, so the bar still read as see-through; surface is the
-    // elevated panel tone (same family as the compose-box fields) and makes
-    // the bar a visibly solid strip.
     Column(modifier = modifier.background(colors.surface)) {
-        expandedGroupId?.let { groupId ->
-            val expandedGroup =
-                entries.firstOrNull { it is ResolvedAccessoryEntry.Group && it.group.id == groupId }
-                    as? ResolvedAccessoryEntry.Group
-            if (expandedGroup != null) {
+        AnimatedVisibility(
+            visible = expandedGroup != null,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            lastExpandedGroup?.let { group ->
                 GroupPopover(
-                    group = expandedGroup.group,
+                    group = group,
                     modifierState = modifierState,
                     onAction = onChildAction,
                     buttonHeight = buttonHeight,
@@ -130,6 +133,7 @@ fun KeyboardAccessoryBar(
                         onSettings = onSettings,
                         onChuchuKey = onChuchuKey,
                         chuchuKeyActive = chuchuKeyActive,
+                        includeLegacyChuchuKeyOnFiles = !hasExplicitChuchuKey,
                         onOpenFiles = onOpenFiles,
                         onOpenQueue = onOpenQueue,
                         onComposeBox = onComposeBox,
@@ -139,8 +143,6 @@ fun KeyboardAccessoryBar(
                     )
                 }
             }
-            // Keep the return scoped to Column instead of exiting
-            // KeyboardAccessoryBar during composition.
             return@Column
         }
 
@@ -162,6 +164,7 @@ fun KeyboardAccessoryBar(
                     onSettings = onSettings,
                     onChuchuKey = onChuchuKey,
                     chuchuKeyActive = chuchuKeyActive,
+                    includeLegacyChuchuKeyOnFiles = !hasExplicitChuchuKey,
                     onOpenFiles = onOpenFiles,
                     onOpenQueue = onOpenQueue,
                     onComposeBox = onComposeBox,
@@ -248,6 +251,7 @@ private fun RenderAccessoryItem(
     onSettings: (() -> Unit)?,
     onChuchuKey: (() -> Unit)?,
     chuchuKeyActive: Boolean,
+    includeLegacyChuchuKeyOnFiles: Boolean,
     onOpenFiles: (() -> Unit)?,
     onOpenQueue: ((String?) -> Unit)?,
     onComposeBox: (() -> Unit)?,
@@ -271,8 +275,14 @@ private fun RenderAccessoryItem(
             buttonHeight = buttonHeight,
             buttonPadding = buttonPadding,
         )
-        "files" -> FilesButton(
+        "chuchu_key" -> ChuchuKeyButton(
             onChuchuKey = onChuchuKey,
+            chuchuKeyActive = chuchuKeyActive,
+            buttonHeight = buttonHeight,
+            buttonPadding = buttonPadding,
+        )
+        "files" -> FilesButton(
+            onChuchuKey = if (includeLegacyChuchuKeyOnFiles) onChuchuKey else null,
             chuchuKeyActive = chuchuKeyActive,
             onOpenFiles = onOpenFiles,
             buttonHeight = buttonHeight,
@@ -306,6 +316,7 @@ private fun KeyboardButton(
     ChuButton(
         onClick = onSummonKeyboard,
         variant = ChuButtonVariant.Outlined,
+        contentDescription = "Summon keyboard",
         modifier = Modifier.height(buttonHeight),
         contentPadding = buttonPadding,
     ) {
@@ -324,10 +335,36 @@ private fun ComposeBoxButton(
     ChuButton(
         onClick = onComposeBox,
         variant = ChuButtonVariant.Outlined,
+        contentDescription = "Open compose box",
         modifier = Modifier.height(buttonHeight),
         contentPadding = buttonPadding,
     ) {
         ChuText("✎", style = typography.label)
+    }
+}
+
+@Composable
+private fun ChuchuKeyButton(
+    onChuchuKey: (() -> Unit)?,
+    chuchuKeyActive: Boolean,
+    buttonHeight: Dp,
+    buttonPadding: PaddingValues,
+) {
+    val colors = ChuColors.current
+    val typography = ChuTypography.current
+    if (onChuchuKey == null) return
+    ChuButton(
+        onClick = onChuchuKey,
+        variant = if (chuchuKeyActive) ChuButtonVariant.Filled else ChuButtonVariant.Outlined,
+        contentDescription = "Command prefix key",
+        modifier = Modifier.height(buttonHeight),
+        contentPadding = buttonPadding,
+    ) {
+        ChuText(
+            "⌘",
+            style = typography.label,
+            color = if (chuchuKeyActive) colors.onAccent else colors.textPrimary,
+        )
     }
 }
 
@@ -341,30 +378,25 @@ private fun GroupPopover(
     horizontalPadding: Dp,
 ) {
     val colors = ChuColors.current
-    AnimatedVisibility(
-        visible = true,
-        enter = fadeIn() + expandVertically(),
-        exit = fadeOut() + shrinkVertically(),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding, vertical = 4.dp)
+            .background(colors.surface)
+            .border(1.dp, colors.border)
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = horizontalPadding, vertical = 4.dp)
-                .background(colors.surface)
-                .padding(horizontal = 6.dp, vertical = 6.dp)
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            group.children.forEach { child ->
-                AccessoryButton(
-                    item = child,
-                    modifierState = modifierState,
-                    onAction = onAction,
-                    buttonHeight = buttonHeight,
-                    buttonPadding = buttonPadding,
-                )
-            }
+        group.children.forEach { child ->
+            AccessoryButton(
+                item = child,
+                modifierState = modifierState,
+                onAction = onAction,
+                buttonHeight = buttonHeight,
+                buttonPadding = buttonPadding,
+            )
         }
     }
 }
@@ -474,23 +506,18 @@ private fun FilesButton(
     val colors = ChuColors.current
     val typography = ChuTypography.current
     if (onChuchuKey != null) {
-        ChuButton(
-            onClick = onChuchuKey,
-            variant = if (chuchuKeyActive) ChuButtonVariant.Filled else ChuButtonVariant.Outlined,
-            modifier = Modifier.height(buttonHeight),
-            contentPadding = buttonPadding,
-        ) {
-            ChuText(
-                "⌘",
-                style = typography.label,
-                color = if (chuchuKeyActive) colors.onAccent else colors.textPrimary,
-            )
-        }
+        ChuchuKeyButton(
+            onChuchuKey = onChuchuKey,
+            chuchuKeyActive = chuchuKeyActive,
+            buttonHeight = buttonHeight,
+            buttonPadding = buttonPadding,
+        )
     }
     if (onOpenFiles == null) return
     ChuButton(
         onClick = onOpenFiles,
         variant = ChuButtonVariant.Outlined,
+        contentDescription = "Open files",
         modifier = Modifier.height(buttonHeight),
         contentPadding = buttonPadding,
     ) {
@@ -520,6 +547,7 @@ private fun QueueAccessoryButton(
     ChuButton(
         onClick = { onOpenQueue(null) },
         variant = ChuButtonVariant.Outlined,
+        contentDescription = "Open chat and queue",
         modifier = Modifier.height(buttonHeight),
         contentPadding = buttonPadding,
     ) {
@@ -538,6 +566,7 @@ private fun SettingsButton(
     ChuButton(
         onClick = onSettings,
         variant = ChuButtonVariant.Outlined,
+        contentDescription = "Open settings",
         modifier = Modifier.height(buttonHeight),
         contentPadding = buttonPadding,
     ) {
@@ -616,7 +645,6 @@ private fun ToggleButton(
 ) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
-    val activeLabel = if (enabled) "• $label" else label
     ChuButton(
         onClick = onClick,
         modifier = modifier,
@@ -624,7 +652,7 @@ private fun ToggleButton(
         variant = if (enabled) ChuButtonVariant.Filled else ChuButtonVariant.Outlined,
     ) {
         ChuText(
-            activeLabel,
+            label,
             style = typography.label,
             color = if (enabled) colors.onAccent else colors.textSecondary,
         )

@@ -63,6 +63,7 @@ fun ChuTextField(
     // terminal: viền thường, CÓ CHỮ mới ánh vàng nhạt — user chốt 28/8).
     // isError vẫn thắng để validation không bị che.
     borderColor: Color? = null,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
 ) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
@@ -126,6 +127,7 @@ fun ChuTextField(
                 .padding(horizontal = 10.dp, vertical = verticalPadding),
             enabled = enabled,
             singleLine = singleLine,
+            maxLines = if (singleLine) 1 else maxLines,
             textStyle = typography.body.copy(
                 color = if (enabled) colors.textPrimary else colors.disabledText,
                 textAlign = textAlign,

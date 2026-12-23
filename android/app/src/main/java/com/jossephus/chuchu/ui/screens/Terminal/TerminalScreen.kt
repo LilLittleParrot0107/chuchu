@@ -73,6 +73,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -132,7 +133,9 @@ import com.jossephus.chuchu.ui.terminal.joinSelectionLines
 import com.jossephus.chuchu.ui.terminal.modifierStateForCustomAction
 import com.jossephus.chuchu.ui.terminal.toGhosttyKey
 import com.jossephus.chuchu.ui.theme.ChuColors
+import com.jossephus.chuchu.ui.theme.ChuShapes
 import com.jossephus.chuchu.ui.theme.ChuTypography
+import com.jossephus.chuchu.ui.theme.isLightColor
 import com.jossephus.chuchu.ui.theme.GhosttyThemeRegistry
 import com.jossephus.chuchu.ui.theme.resolveActiveThemeName
 import com.jossephus.chuchu.ui.theme.toRgbIntArray
@@ -430,7 +433,7 @@ fun TerminalScreen(
         }
     val ghosttyTheme =
         remember(context, resolvedThemeName) { GhosttyThemeRegistry.getTheme(context, resolvedThemeName) }
-    val isDarkTheme = (ghosttyTheme?.background ?: colors.background).luminance() < 0.5f
+    val isDarkTheme = !(ghosttyTheme?.background ?: colors.background).isLightColor()
     var selection by remember { mutableStateOf<TerminalSelection?>(null) }
     var selectionState by remember { mutableStateOf<TerminalSelectionState?>(null) }
     var showPassphrasePrompt by remember { mutableStateOf(false) }
@@ -780,12 +783,7 @@ fun TerminalScreen(
     }
 
     LaunchedEffect(sessionState.status, sessionState.error) {
-        val previous = lastSessionStatus
         lastSessionStatus = sessionState.status
-        if (sessionState.status == SessionStatus.Error && previous != SessionStatus.Error) {
-            val message = sessionState.error ?: "Connection failed"
-            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-        }
     }
 
     if (hostKeyPrompt != null) {
@@ -816,11 +814,6 @@ fun TerminalScreen(
     }
 
     val preflightError = multiplexerState.preflightError
-    LaunchedEffect(preflightError) {
-        if (preflightError != null) {
-            Toast.makeText(context, preflightError, Toast.LENGTH_LONG).show()
-        }
-    }
     when (sessionState.status) {
         SessionStatus.Disconnected,
         SessionStatus.Error -> {
@@ -834,7 +827,7 @@ fun TerminalScreen(
                         onOpenManager = { showGlobalTabManager = true },
                     )
                     Box(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         val errorMessage = preflightError ?: sessionState.error
@@ -931,6 +924,7 @@ fun TerminalScreen(
                 Column(
                     modifier = screenInsetsModifier.fillMaxSize().padding(16.dp),
                     verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     ChuText(
                         "Connecting to $hostLabel",
@@ -1234,6 +1228,11 @@ fun TerminalScreen(
                                 }
                                 return
                             }
+                            is AccessoryAction.ToggleChuchuKey -> {
+                                chuchuKeys.togglePrefix()
+                                requestInputFocus()
+                                return
+                            }
                             is AccessoryAction.OpenComposeBox -> {
                                 showComposeBox = true
                                 return
@@ -1280,29 +1279,16 @@ fun TerminalScreen(
                     }
 
                     fun copySelection() {
-                        putOnClipboard(selectionState?.text ?: return, "Đã copy")
+                        putOnClipboard(selectionState?.text ?: return, "Copied")
                     }
 
                     /**
-                     * Copy nhưng nối các dòng lại thành một.
-                     *
-                     * Vì sao cần: terminal chỉ rộng ~45 cột, mà thứ hay copy nhất là
-                     * một dòng lệnh dài. Ứng dụng vẽ ra màn hình (Claude Code chẳng
-                     * hạn) tự bẻ dòng bằng ký tự xuống dòng THẬT kèm thụt lề, nên
-                     * trong bộ nhớ terminal nó đã là hai dòng — ghostty không có cách
-                     * nào biết nó vốn là một. Dán ra là lệnh gãy đôi, chạy không được.
-                     *
-                     * Đây là hành động RIÊNG, không phải sửa ngầm nút copy: nối dòng
-                     * đúng cho lệnh nhưng sai cho đoạn code nhiều dòng, nên phải để
-                     * người dùng chọn chứ không tự đoán.
-                     *
-                     * Chỗ nối do [joinSelectionLines] quyết: dòng bị bẻ vì hết bề ngang
-                     * thì dính liền, xuống dòng thật mới thêm một dấu cách.
+                     * Copy selection joined into a single line so wrapped shell commands paste cleanly.
                      */
                     fun copySelectionJoined() {
                         val state = selectionState ?: return
                         val raw = state.text ?: return
-                        putOnClipboard(joinSelectionLines(raw, state.cols), "Đã copy (nối dòng)")
+                        putOnClipboard(joinSelectionLines(raw, state.cols), "Copied (1-line)")
                     }
 
                     var pendingDownloadBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -1567,7 +1553,7 @@ fun TerminalScreen(
                                     maxFontSizeSp = SettingsRepository.MAX_TERMINAL_FONT_SIZE,
                                     cursorColor =
                                         ghosttyTheme?.cursorColor
-                                            ?: Color.White.copy(alpha = 0.28f),
+                                            ?: colors.textPrimary.copy(alpha = 0.28f),
                                     cursorTextColor = ghosttyTheme?.cursorText,
                                     selectionBackgroundColor =
                                         ghosttyTheme?.selectionBackground
@@ -1617,12 +1603,20 @@ fun TerminalScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     if (isReconnecting) {
-                                        ChuText(
-                                            text =
-                                                "Reconnecting${sessionState.reconnectAttempt.takeIf { it > 0 }?.let { " ($it)" } ?: ""}",
-                                            style = typography.labelSmall,
-                                            color = colors.error,
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .background(colors.surface.copy(alpha = 0.92f), ChuShapes.Tag)
+                                                .border(1.dp, colors.error, ChuShapes.Tag)
+                                                .clickable { vm.reconnect() }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        ) {
+                                            ChuText(
+                                                text =
+                                                    "Reconnecting${sessionState.reconnectAttempt.takeIf { it > 0 }?.let { " ($it)" } ?: ""} · retry",
+                                                style = typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                color = colors.error,
+                                            )
+                                        }
                                     }
                                 }
 
@@ -1633,12 +1627,14 @@ fun TerminalScreen(
                                     val isAnchorStart = sel != null && sel.anchorIndex <= sel.focusIndex
                                     TerminalSelectionHandle(
                                         tipX = selState.startOffset.x,
-                                        tipY = selState.startOffset.y + selState.cellHeightPx / 2f,
+                                        tipY = selState.startOffset.y + selState.cellHeightPx,
                                         color = colors.accent,
                                         borderColor = colors.background,
                                         cellWidthPx = selState.cellWidthPx,
                                         cellHeightPx = selState.cellHeightPx,
                                         cols = selState.cols,
+                                        cellCount = selState.cellCount,
+                                        isEnd = false,
                                         startCellProvider = {
                                             val s = selection
                                             if (s != null) minOf(s.anchorIndex, s.focusIndex) else 0
@@ -1649,12 +1645,14 @@ fun TerminalScreen(
                                     )
                                     TerminalSelectionHandle(
                                         tipX = selState.endOffset.x,
-                                        tipY = selState.endOffset.y - selState.cellHeightPx / 2f,
+                                        tipY = selState.endOffset.y,
                                         color = colors.accent,
                                         borderColor = colors.background,
                                         cellWidthPx = selState.cellWidthPx,
                                         cellHeightPx = selState.cellHeightPx,
                                         cols = selState.cols,
+                                        cellCount = selState.cellCount,
+                                        isEnd = true,
                                         startCellProvider = {
                                             val s = selection
                                             if (s != null) maxOf(s.anchorIndex, s.focusIndex) else 0
@@ -1722,17 +1720,13 @@ fun TerminalScreen(
                                                         ),
                                                 ) {
                                                     ChuText(
-                                                        "copy 1 dòng",
+                                                        "copy 1-line",
                                                         style = typography.label,
                                                         color = colors.textMuted,
                                                     )
                                                 }
                                             }
                                         }
-                                        // [mở] — vùng chọn là ĐÚNG một URL (giữ-thả trúng link, hoặc tự
-                                        // chọn rồi nối dòng như "copy 1 dòng") thì mở thẳng bằng trình
-                                        // duyệt/app nhận link, khỏi copy rồi chuyển app dán (user chốt
-                                        // 15/9 sau khi dùng 1.60.6: "copy link ổn, thêm nút mở là được").
                                         val selUrl = urlOfSelection(selState.text, selState.cols)
                                         if (selUrl != null) {
                                             ChuButton(
@@ -1743,7 +1737,7 @@ fun TerminalScreen(
                                                         selection = null
                                                         selectionState = null
                                                     } catch (e: ActivityNotFoundException) {
-                                                        Toast.makeText(context, "Không có app nào mở được link này", Toast.LENGTH_SHORT).show()
+                                                        Toast.makeText(context, "No app can open this link", Toast.LENGTH_SHORT).show()
                                                     }
                                                 },
                                                 variant = ChuButtonVariant.Ghost,
@@ -1756,7 +1750,7 @@ fun TerminalScreen(
                                                     ),
                                             ) {
                                                 ChuText(
-                                                    "mở",
+                                                    "open",
                                                     style = typography.label,
                                                     color = colors.textMuted,
                                                 )
@@ -2013,9 +2007,11 @@ fun TerminalScreen(
                                                 value = composeBoxText,
                                                 onValueChange = { composeBoxText = it },
                                                 label = "",
+                                                placeholder = "type message…",
                                                 showLabel = false,
                                                 autoFocus = true,
-                                                singleLine = true,
+                                                singleLine = false,
+                                                maxLines = 4,
                                                 modifier = Modifier.weight(1f),
                                                 keyboardOptions =
                                                     androidx.compose.foundation.text.KeyboardOptions(
@@ -2034,15 +2030,6 @@ fun TerminalScreen(
                                                 verticalPadding = 7.dp,
                                                 borderColor = composeBorder,
                                             )
-                                            // [×]: dismiss the compose box and
-                                            // leave the keyboard AS IT IS.
-                                            // Keyboard up: retarget it onto the
-                                            // terminal BEFORE the box closes
-                                            // (closing first made it dip and
-                                            // re-raise). Keyboard already down
-                                            // (e.g. user swiped back): only move
-                                            // focus silently — summoning it
-                                            // here was unwanted.
                                             ChuButton(
                                                 onClick = {
                                                     if (imeVisibleNow) {
@@ -2056,6 +2043,7 @@ fun TerminalScreen(
                                                 variant = ChuButtonVariant.Ghost,
                                                 bracketed = true,
                                                 borderColor = colors.textMuted,
+                                                contentDescription = "Dismiss compose box",
                                                 contentPadding =
                                                     PaddingValues(
                                                         horizontal = 9.dp,
@@ -2147,7 +2135,7 @@ fun TerminalScreen(
                         // surface tone now, and any gap between it and the
                         // canvas/compose-box shows as a background-colored slit.
                         if (selectedTab == ConnectionTab.Terminal) {
-                            if (activeHostCount > 1 && currentHostName != null) {
+                            if (tabMode != TerminalTabMode.Strip && activeHostCount > 1 && currentHostName != null) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                                     horizontalArrangement = Arrangement.End,
@@ -2199,12 +2187,19 @@ fun TerminalScreen(
                 }
 
                 val uploadProgress = fileBrowserState.uploadProgress
-                if (uploadProgress != null) {
-                    UploadProgressDialog(progress = uploadProgress)
+                var dismissedUploadKey by remember { mutableStateOf<String?>(null) }
+                val uploadKey = uploadProgress?.let { "${it.fileIndex}:${it.fileName}" }
+                if (uploadProgress != null && dismissedUploadKey != uploadKey) {
+                    UploadProgressDialog(
+                        progress = uploadProgress,
+                        onDismiss = { dismissedUploadKey = uploadKey },
+                    )
                 }
                 if (showTabSheet) {
                     val paletteAccessoryAction: (AccessoryAction) -> Unit = { action ->
-                        if (
+                        if (action is AccessoryAction.ToggleChuchuKey) {
+                            chuchuKeys.togglePrefix()
+                        } else if (
                             !(action is AccessoryAction.SendText &&
                                 chuchuKeys.handleText(action.text))
                         ) {
@@ -2339,6 +2334,7 @@ fun TerminalScreen(
                     Column(
                         modifier = screenInsetsModifier.fillMaxSize().padding(16.dp),
                         verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         val hostForMessage = activeTabForHost?.spec?.host?.let { " $it" } ?: ""
                         val message =
@@ -2358,7 +2354,6 @@ fun TerminalScreen(
         selection = null
         selectionState = null
     }
-    KohiBackHandler(enabled = showGlobalTabManager) { showGlobalTabManager = false }
     KohiBackHandler(enabled = showTabSheet) { showTabSheet = false }
     KohiBackHandler(enabled = showComposeBox) { showComposeBox = false }
 
@@ -2453,7 +2448,10 @@ private fun TerminalRecoveryActions(
 }
 
 @Composable
-private fun UploadProgressDialog(progress: UploadProgress) {
+private fun UploadProgressDialog(
+    progress: UploadProgress,
+    onDismiss: () -> Unit,
+) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
     val barWidthDp = 240.dp
@@ -2462,32 +2460,28 @@ private fun UploadProgressDialog(progress: UploadProgress) {
         if (progress.totalBytes > 0) {
             barWidthDp * progress.percent.coerceAtMost(100) / 100f
         } else {
-            // Unknown total: show a thin sliver as indeterminate indicator
             barWidthDp * 0.15f
         }
 
-    Box(
-        modifier =
-            Modifier.fillMaxSize().background(colors.background.copy(alpha = 0.7f)).clickable(
-                enabled = false
-            ) {},
-        contentAlignment = Alignment.Center,
+    ChuDialog(
+        title = "Uploading",
+        confirmLabel = "Hide",
+        dismissLabel = "",
+        onConfirm = onDismiss,
+        onDismiss = onDismiss,
     ) {
         Column(
-            modifier =
-                Modifier.background(colors.surfaceVariant)
-                    .border(1.dp, colors.border)
-                    .padding(20.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ChuText(
-                "\u2500\u2500\u25B2\u2500\u2500",
-                style = typography.title,
-                color = colors.accent,
+                text = progress.fileName,
+                style = typography.body,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-
-            ChuText(text = progress.fileName, style = typography.body, color = colors.textPrimary)
 
             if (progress.totalFiles > 1) {
                 ChuText(
@@ -2501,7 +2495,7 @@ private fun UploadProgressDialog(progress: UploadProgress) {
                 modifier =
                     Modifier.width(barWidthDp)
                         .height(barHeightDp)
-                        .background(colors.surface)
+                        .background(colors.surfaceVariant)
                         .border(1.dp, colors.border),
                 contentAlignment = Alignment.CenterStart,
             ) {
@@ -2519,7 +2513,7 @@ private fun UploadProgressDialog(progress: UploadProgress) {
                     } else {
                         formatFileSize(progress.bytesWritten)
                     },
-                style = typography.labelSmall,
+                style = typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 color = colors.textMuted,
             )
         }

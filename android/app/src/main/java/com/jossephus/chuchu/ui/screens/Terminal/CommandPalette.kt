@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,6 +81,7 @@ fun CommandPalette(
     onMultiplexerRefresh: () -> Unit = {},
     onMultiplexerNew: () -> Unit = {},
     onMultiplexerAttach: (String) -> Unit = {},
+    visible: Boolean = true,
 ) {
   val colors = ChuColors.current
   val typography = ChuTypography.current
@@ -103,7 +105,7 @@ fun CommandPalette(
     imm?.hideSoftInputFromWindow(view.windowToken, 0)
   }
 
-  AnimatedVisibility(visible = true, enter = fadeIn(), exit = fadeOut()) {
+  AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut()) {
     Box(
         modifier =
             Modifier.fillMaxSize().background(colors.background).clickable(onClick = onDismiss)
@@ -115,7 +117,12 @@ fun CommandPalette(
                   .padding(top = 56.dp, start = 16.dp, end = 16.dp)
                   .fillMaxWidth()
                   .background(colors.surface)
-                  .border(1.dp, colors.border.copy(alpha = 0.65f)),
+                  .border(1.dp, colors.border.copy(alpha = 0.65f))
+                  .clickable(
+                      interactionSource = remember { MutableInteractionSource() },
+                      indication = null,
+                      onClick = {},
+                  ),
       ) {
         Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
           ChuText(
@@ -123,12 +130,6 @@ fun CommandPalette(
               style = typography.body,
               color = colors.textSecondary,
               modifier = Modifier.align(Alignment.Center),
-          )
-          ChuText(
-              "${entries.size}/${tabs.size}",
-              style = typography.labelSmall,
-              color = colors.textMuted,
-              modifier = Modifier.align(Alignment.CenterEnd),
           )
         }
         if (entries.isNotEmpty()) {
@@ -144,7 +145,7 @@ fun CommandPalette(
               Row(
                   modifier =
                       Modifier.fillMaxWidth()
-                          .background(if (isFocused) colors.surface else Color.Transparent)
+                          .background(if (isFocused) colors.accent.copy(alpha = 0.12f) else Color.Transparent)
                           .border(
                               1.dp,
                               if (isFocused) colors.accent.copy(alpha = 0.7f)
@@ -229,7 +230,7 @@ fun CommandPalette(
         ) {
           PaletteHint("↵", "open")
           PaletteHint("esc", "dismiss")
-          if (onOpenQueue != null) {
+          if (onOpenQueue != null && accessoryEntries.none { it.id == "queue" }) {
             ChuButton(
                 onClick = { onDismiss(); onOpenQueue(null) },
                 variant = ChuButtonVariant.Ghost,
@@ -273,8 +274,7 @@ fun CommandPalette(
           useSingleRow = useSingleRowAccessoryBar,
           modifier =
               Modifier.align(Alignment.BottomCenter)
-                  .windowInsetsPadding(WindowInsets.safeDrawing)
-                  .background(colors.background.copy(alpha = 0.92f)),
+                  .windowInsetsPadding(WindowInsets.safeDrawing),
       )
     }
   }

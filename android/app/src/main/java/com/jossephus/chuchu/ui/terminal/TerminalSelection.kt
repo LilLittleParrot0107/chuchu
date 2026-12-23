@@ -70,36 +70,11 @@ data class TerminalSelectionState(
     val cellWidthPx: Float,
     val cellHeightPx: Float,
     val cols: Int,
+    val cellCount: Int,
     val canvasWidthPx: Int,
     val canvasHeightPx: Int,
     val text: String?,
 )
-
-internal fun TerminalSnapshot.wordAt(cellIndex: Int): IntRange? {
-    if (cols <= 0 || cellIndex !in codepoints.indices) return null
-    val row = cellIndex / cols
-    val rowStart = row * cols
-    val rowEnd = rowStart + cols - 1
-
-    val cp = codepoints[cellIndex]
-    if (cp == 0 || (cp == 32 && !isSpacerContinuation(cellIndex))) return null
-
-    var start = cellIndex
-    while (start > rowStart) {
-        val prev = start - 1
-        val prevCp = codepoints[prev]
-        if (prevCp == 0 || (prevCp == 32 && !isSpacerContinuation(prev))) break
-        start--
-    }
-    var end = cellIndex
-    while (end < rowEnd) {
-        val next = end + 1
-        val nextCp = codepoints[next]
-        if (nextCp == 0 || (nextCp == 32 && !isSpacerContinuation(next))) break
-        end++
-    }
-    return start..end
-}
 
 internal fun extractSelectionText(snapshot: TerminalSnapshot, range: IntRange): String? {
     if (snapshot.cols <= 0 || snapshot.codepoints.isEmpty()) return null
@@ -187,6 +162,7 @@ internal fun buildSelectionState(
         cellWidthPx = cellWidth,
         cellHeightPx = cellHeight,
         cols = cols,
+        cellCount = cellCount,
         canvasWidthPx = canvasWidthPx,
         canvasHeightPx = canvasHeightPx,
         text = text,
@@ -202,22 +178,30 @@ internal fun TerminalSelectionHandle(
     cellWidthPx: Float,
     cellHeightPx: Float,
     cols: Int,
+    cellCount: Int,
+    isEnd: Boolean = false,
     startCellProvider: () -> Int,
     onDragToCell: (newCell: Int) -> Unit,
 ) {
     val density = LocalDensity.current
-    val touchSizePx = with(density) { 44.dp.toPx() }
+    val touchSizePx = with(density) { 48.dp.toPx() }
     val ballRadiusPx = with(density) { 9.dp.toPx() }
-    val stemPx = with(density) { 6.dp.toPx() }
-    val originX = (tipX - touchSizePx / 2f).roundToInt()
-    val originY = (tipY - touchSizePx).roundToInt()
+    val stemPx = with(density) { 7.dp.toPx() }
+    // Anchor handle below baseline angled outward so it never covers selected characters.
+    val originX = if (isEnd) {
+        (tipX - touchSizePx * 0.28f).roundToInt()
+    } else {
+        (tipX - touchSizePx * 0.72f).roundToInt()
+    }
+    val originY = tipY.roundToInt()
+    val maxCell = (cellCount - 1).coerceAtLeast(0)
 
     Box(
         modifier =
             Modifier
                 .offset { IntOffset(originX, originY) }
-                .size(44.dp)
-                .pointerInput(cellWidthPx, cellHeightPx, cols) {
+                .size(48.dp)
+                .pointerInput(cellWidthPx, cellHeightPx, cols, maxCell) {
                     var accumX = 0f
                     var accumY = 0f
                     var startCell = 0
@@ -233,20 +217,21 @@ internal fun TerminalSelectionHandle(
                             accumY += dragAmount.y
                             val dCol = (accumX / cellWidthPx).roundToInt()
                             val dRow = (accumY / cellHeightPx).roundToInt()
-                            val newCell = (startCell + dRow * cols + dCol).coerceAtLeast(0)
+                            val newCell = (startCell + dRow * cols + dCol).coerceIn(0, maxCell)
                             onDragToCell(newCell)
                         },
                     )
                 },
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val cx = size.width / 2f
-            val ballCenterY = size.height - ballRadiusPx - stemPx
-            val ballCenter = Offset(cx, ballCenterY)
+            val tipLocalX = if (isEnd) size.width * 0.28f else size.width * 0.72f
+            val ballCenterX = if (isEnd) tipLocalX + stemPx else tipLocalX - stemPx
+            val ballCenterY = ballRadiusPx + stemPx
+            val ballCenter = Offset(ballCenterX, ballCenterY)
             drawLine(
                 color = color,
-                start = Offset(cx, ballCenterY + ballRadiusPx * 0.6f),
-                end = Offset(cx, size.height),
+                start = Offset(tipLocalX, 0f),
+                end = ballCenter,
                 strokeWidth = 2.dp.toPx(),
             )
             drawCircle(color = borderColor, radius = ballRadiusPx + 1.dp.toPx(), center = ballCenter)
