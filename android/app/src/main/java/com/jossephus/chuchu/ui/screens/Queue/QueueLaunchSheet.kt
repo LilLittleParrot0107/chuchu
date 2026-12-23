@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -207,10 +208,13 @@ internal fun QueueLaunchSheet(
         return
     }
 
+    val chipShape = RoundedCornerShape(6.dp)
+    val hairlineBorder = colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)
     if (mode == "resume") {
         KohiBottomSheet(
             onDismiss = { if (!acpBusy) onDismiss() },
             dismissible = !acpBusy,
+            containerColor = colors.background,
         ) {
             Column(
                 modifier = Modifier
@@ -248,8 +252,8 @@ internal fun QueueLaunchSheet(
                             val tone = AgentKind.of(badge).rosterColor()
                             Row(
                                 modifier = Modifier
-                                    .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, BoxShape)
-                                    .border(1.dp, if (on) colors.accent else colors.border, BoxShape)
+                                    .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, chipShape)
+                                    .border(1.dp, if (on) colors.accent else hairlineBorder, chipShape)
                                     .noRippleClickable(enabled = !acpBusy) { selectAcpAgent(route.id) }
                                     .padding(horizontal = 8.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -322,7 +326,7 @@ internal fun QueueLaunchSheet(
                                         ChuText(
                                             past.title.ifBlank { past.sessionId.take(12) },
                                             style = type.label.copy(fontWeight = FontWeight.SemiBold),
-                                            color = colors.textPrimary,
+                                            color = if (acpBusy) colors.textMuted else colors.textPrimary,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -377,15 +381,15 @@ internal fun QueueLaunchSheet(
     KohiBottomSheet(
         onDismiss = { if (!acpBusy) onDismiss() },
         dismissible = !acpBusy,
+        containerColor = colors.background,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 560.dp)
+                .fillMaxHeight(0.76f)
                 .background(colors.background)
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 ChuText("NEW SESSION", style = type.title.copy(fontWeight = FontWeight.Bold), color = colors.accent)
@@ -405,224 +409,184 @@ internal fun QueueLaunchSheet(
                 KohiCompactAction("CLOSE", enabled = !acpBusy, onClick = { if (!acpBusy) onDismiss() })
             }
 
-            if (useAcp && !hostLinkConnected) {
-                ChuText(
-                    "HostLink offline — will connect on start",
-                    style = type.labelSmall,
-                    color = colors.warning,
-                )
-            }
-
-            SheetLabel("AGENT")
-            if (useAcp) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    acpOptions.forEach { route ->
-                        val on = route.id == acpAgent
-                        val badge = when (route.id) {
-                            "antigravity_cli" -> "agy"
-                            else -> route.id
-                        }
-                        val tone = AgentKind.of(badge).rosterColor()
-                        Row(
-                            modifier = Modifier
-                                .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, BoxShape)
-                                .border(1.dp, if (on) colors.accent else colors.border, BoxShape)
-                                .noRippleClickable(enabled = !acpBusy) { selectAcpAgent(route.id) }
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            ChuText("● ", style = type.labelSmall.copy(fontSize = 9.sp), color = tone)
-                            ChuText(route.label, style = type.label, color = if (on) colors.textPrimary else colors.textSecondary)
-                        }
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    LAUNCH_AGENTS.forEach { kind ->
-                        val on = kind == agent
-                        val tone = AgentKind.of(kind).rosterColor()
-                        Row(
-                            modifier = Modifier
-                                .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, BoxShape)
-                                .border(1.dp, if (on) colors.accent else colors.border, BoxShape)
-                                .noRippleClickable {
-                                    if (agent != kind) {
-                                        agent = kind
-                                        clearModel()
-                                    }
-                                }
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            ChuText("● ", style = type.labelSmall.copy(fontSize = 9.sp), color = tone)
-                            ChuText(kind, style = type.label, color = if (on) colors.textPrimary else colors.textSecondary)
-                        }
-                    }
-                }
-            }
-
-            if (modelCapable) {
-                SheetLabel("MODEL")
-                val shown = pickedModel?.display
-                    ?: models?.takeIf { it.agent == agent || it.agent.isBlank() }?.let { st ->
-                        st.current?.display ?: if (st.loading) "loading…" else null
-                    }
-                val modelText = shown ?: "default"
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.accent.copy(alpha = 0.04f), BoxShape)
-                        .border(1.dp, colors.border, BoxShape)
-                        .noRippleClickable {
-                            pickerOpen = true
-                            if (models == null || models.agent != agent || models.error != null) {
-                                onLoadModels(agent, cwd)
-                            }
-                        }
-                        .padding(horizontal = 8.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (useAcp && !hostLinkConnected) {
                     ChuText(
-                        "◆ $modelText",
-                        style = type.label,
-                        color = if (pickedModel != null) colors.textPrimary else colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        "HostLink offline — will connect on start",
+                        style = type.labelSmall,
+                        color = colors.warning,
                     )
-                    Spacer(Modifier.width(8.dp))
-                    ChuText("CHANGE ›", style = type.labelSmall, color = colors.accent)
                 }
-            }
 
-            SheetLabel("FOLDER · RECENT")
-            if (dirs.isEmpty()) {
-                ChuText("no running sessions yet — type a folder below", style = type.labelSmall, color = colors.textMuted)
-            }
-            dirs.forEach { d ->
-                val on = other.isBlank() && picked == d.path
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, BoxShape)
-                        .border(1.dp, if (on) colors.accent else Color.Transparent, BoxShape)
-                        .noRippleClickable {
-                            picked = d.path; other = ""
-                            // Hàng thư mục ghi tên agent đang chạy ở đó → chọn luôn chip đó (23/9: anh bấm hàng
-                            // "agy · aivid-main" rồi START mà chip vẫn claude mặc định → lòi phiên Claude thừa).
-                            if (d.agent in LAUNCH_AGENTS && d.agent != agent) {
-                                agent = d.agent
-                                clearModel()
+                SheetLabel("AGENT")
+                if (useAcp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        acpOptions.forEach { route ->
+                            val on = route.id == acpAgent
+                            val badge = when (route.id) {
+                                "antigravity_cli" -> "agy"
+                                else -> route.id
+                            }
+                            val tone = AgentKind.of(badge).rosterColor()
+                            Row(
+                                modifier = Modifier
+                                    .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, chipShape)
+                                    .border(1.dp, if (on) colors.accent else hairlineBorder, chipShape)
+                                    .noRippleClickable(enabled = !acpBusy) { selectAcpAgent(route.id) }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ChuText("● ", style = type.labelSmall.copy(fontSize = 9.sp), color = tone, maxLines = 1, softWrap = false)
+                                ChuText(
+                                    route.label,
+                                    style = type.label,
+                                    color = if (on) colors.textPrimary else colors.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ChuText(d.short, style = type.label, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    if (d.agent.isNotBlank() || d.name.isNotBlank()) {
-                        Spacer(Modifier.width(8.dp))
-                        ChuText(listOf(d.agent, d.name).filter { it.isNotBlank() }.joinToString(" · "), style = type.labelSmall, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        LAUNCH_AGENTS.forEach { kind ->
+                            val on = kind == agent
+                            val tone = AgentKind.of(kind).rosterColor()
+                            Row(
+                                modifier = Modifier
+                                    .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, chipShape)
+                                    .border(1.dp, if (on) colors.accent else hairlineBorder, chipShape)
+                                    .noRippleClickable {
+                                        if (agent != kind) {
+                                            agent = kind
+                                            clearModel()
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ChuText("● ", style = type.labelSmall.copy(fontSize = 9.sp), color = tone, maxLines = 1, softWrap = false)
+                                ChuText(
+                                    kind,
+                                    style = type.label,
+                                    color = if (on) colors.textPrimary else colors.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
                     }
                 }
-            }
-            ChuTextField(
-                value = other,
-                onValueChange = { other = it },
-                label = "",
-                placeholder = "other folder… (~/path)",
-                singleLine = true,
-                showLabel = false,
-                autoFocus = false,
-                modifier = Modifier.fillMaxWidth(),
-            )
 
-            if (!useAcp) {
-                SheetLabel("PROMPT · OPTIONAL")
-                ChuTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    label = "",
-                    placeholder = "what should it do first?",
-                    singleLine = false,
-                    showLabel = false,
-                    autoFocus = false,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                )
-            } else if (onResumeAcp != null && (acpHistoryLoading || acpHistory.isNotEmpty() || acpHistoryError != null)) {
-                SheetLabel("RESUME RECENT")
-                if (acpHistoryLoading && acpHistory.isEmpty()) {
-                    ChuText("loading history…", style = type.labelSmall, color = colors.textMuted)
-                } else if (acpHistoryError != null && acpHistory.isEmpty()) {
+                if (modelCapable) {
+                    SheetLabel("MODEL")
+                    val shown = pickedModel?.display
+                        ?: models?.takeIf { it.agent == agent || it.agent.isBlank() }?.let { st ->
+                            st.current?.display ?: if (st.loading) "loading…" else null
+                        }
+                    val modelText = shown ?: "default"
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.accent.copy(alpha = 0.04f), chipShape)
+                            .border(1.dp, hairlineBorder, chipShape)
+                            .noRippleClickable {
+                                pickerOpen = true
+                                if (models == null || models.agent != agent || models.error != null) {
+                                    onLoadModels(agent, cwd)
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         ChuText(
-                            acpHistoryError!!,
-                            style = type.labelSmall,
-                            color = colors.error,
-                            maxLines = 2,
+                            "◆ $modelText",
+                            style = type.label,
+                            color = if (pickedModel != null) colors.textPrimary else colors.textSecondary,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        KohiCompactAction("RETRY", enabled = !acpBusy, onClick = { acpHistoryReloadSeq++ })
+                        Spacer(Modifier.width(8.dp))
+                        ChuText("CHANGE ›", style = type.labelSmall, color = colors.accent)
                     }
-                } else {
-                    acpHistory.take(5).forEach { past ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .noRippleClickable(enabled = !acpBusy) {
-                                    val targetCwd = past.cwd.ifBlank { cwd.ifBlank { "~" } }
-                                    acpBusy = true
-                                    scope.launch {
-                                        val pane = try {
-                                            onResumeAcp(acpAgent, targetCwd, past.sessionId)
-                                        } finally {
-                                            acpBusy = false
-                                        }
-                                        if (pane != null) onDismiss()
-                                    }
+                }
+
+                SheetLabel("FOLDER · RECENT")
+                if (dirs.isEmpty()) {
+                    ChuText("no running sessions yet — type a folder below", style = type.labelSmall, color = colors.textMuted)
+                }
+                dirs.forEach { d ->
+                    val on = other.isBlank() && picked == d.path
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, chipShape)
+                            .border(1.dp, if (on) colors.accent else hairlineBorder, chipShape)
+                            .noRippleClickable {
+                                picked = d.path; other = ""
+                                // Hàng thư mục ghi tên agent đang chạy ở đó → chọn luôn chip đó (23/9: anh bấm hàng
+                                // "agy · aivid-main" rồi START mà chip vẫn claude mặc định → lòi phiên Claude thừa).
+                                if (d.agent in LAUNCH_AGENTS && d.agent != agent) {
+                                    agent = d.agent
+                                    clearModel()
                                 }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            ChuText(
-                                past.title.ifBlank { past.sessionId.take(12) },
-                                style = type.label,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            val rel = shortSessionCwd(past.cwd)
-                            if (rel.isNotBlank()) {
-                                Spacer(Modifier.width(8.dp))
-                                ChuText(rel, style = type.labelSmall, color = colors.textMuted, maxLines = 1)
                             }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ChuText(d.short, style = type.label, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        if (d.agent.isNotBlank() || d.name.isNotBlank()) {
+                            Spacer(Modifier.width(8.dp))
+                            ChuText(listOf(d.agent, d.name).filter { it.isNotBlank() }.joinToString(" · "), style = type.labelSmall, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    if (acpHistory.size > 5) {
-                        ChuText(
-                            "ALL ${acpHistory.size} SESSIONS ›",
-                            style = type.labelSmall,
-                            color = colors.accent,
-                            modifier = Modifier
-                                .noRippleClickable(enabled = !acpBusy) { mode = "resume" }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
+                }
+                ChuTextField(
+                    value = other,
+                    onValueChange = { other = it },
+                    label = "",
+                    placeholder = "other folder… (~/path)",
+                    singleLine = true,
+                    showLabel = false,
+                    autoFocus = false,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (!useAcp) {
+                    SheetLabel("PROMPT · OPTIONAL")
+                    ChuTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        label = "",
+                        placeholder = "what should it do first?",
+                        singleLine = false,
+                        showLabel = false,
+                        autoFocus = false,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                    )
                 }
             }
 
-            Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(hairlineBorder),
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 if (useAcp && onStartAcp != null) {
                     val effectiveCwd = cwd.ifBlank { "~" }
                     val label = acpOptions.firstOrNull { it.id == acpAgent }?.label ?: acpAgent
@@ -707,7 +671,9 @@ private fun SessionHistoryRow(session: AgentSession, onClick: () -> Unit) {
 }
 
 private fun shortSessionCwd(cwd: String): String {
-    val raw = cwd.trim().trimEnd('/')
+    val trimmed = cwd.trim()
+    if (trimmed == "/") return "/"
+    val raw = trimmed.trimEnd('/')
     if (raw.isEmpty()) return ""
     val parts = raw.split('/').filter { it.isNotEmpty() }
     return when {

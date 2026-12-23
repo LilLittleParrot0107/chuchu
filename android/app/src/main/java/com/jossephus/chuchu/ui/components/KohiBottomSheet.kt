@@ -57,6 +57,7 @@ private const val SHEET_OUT_MS = 220
 fun KohiBottomSheet(
     onDismiss: () -> Unit,
     dismissible: Boolean = true,
+    containerColor: Color? = null,
     content: @Composable () -> Unit,
 ) {
     val baseColors = ChuColors.current
@@ -134,7 +135,7 @@ fun KohiBottomSheet(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                         ) {}
-                        .background(colors.surface)
+                        .background(containerColor ?: colors.surface)
                         .border(1.dp, colors.border)
                         // "Dem phan trang len" (user 28/8, lan 6): navBottom
                         // + 24dp dai trong HY SINH ben trong day sheet — he

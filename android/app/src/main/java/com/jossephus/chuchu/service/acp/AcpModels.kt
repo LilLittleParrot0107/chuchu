@@ -117,12 +117,17 @@ private fun parseUpdatedAt(o: JSONObject): Long {
     for (key in listOf("updatedAt", "updated_at", "updated")) {
         if (!o.has(key) || o.isNull(key)) continue
         when (val raw = o.opt(key)) {
-            is Number -> return raw.toLong()
+            is Number -> {
+                val v = raw.toLong()
+                return if (v in 1L..99_999_999_999L) v * 1000L else v
+            }
             is String -> {
                 val trimmed = raw.trim()
                 if (trimmed.isEmpty()) continue
                 runCatching { return Instant.parse(trimmed).toEpochMilli() }
-                trimmed.toLongOrNull()?.let { return it }
+                trimmed.toLongOrNull()?.let { v ->
+                    return if (v in 1L..99_999_999_999L) v * 1000L else v
+                }
             }
         }
     }

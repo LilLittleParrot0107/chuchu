@@ -1,10 +1,12 @@
 package com.jossephus.chuchu.ui.screens.Queue
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import com.jossephus.chuchu.ui.layout.windowSizeOf
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +52,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -535,13 +538,18 @@ internal fun QueueComposer(
         }
         // Send la hanh dong van ban trong terminal, KHONG phai block rieng;
         // disabled thi moi mo di chu khong bien thanh nut "co ve bi liet".
+        val canLongClickVoice = !sending && onLongClickSend != null
         Box(
             modifier = Modifier
                 .defaultMinSize(minHeight = 34.dp)
                 .combinedClickable(
-                    enabled = canSend || onLongClickSend != null,
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = if (canSend) LocalIndication.current else null,
+                    enabled = canSend || canLongClickVoice,
+                    role = Role.Button,
+                    onLongClickLabel = if (canLongClickVoice) "Voice input" else null,
                     onClick = { if (canSend) onSend() },
-                    onLongClick = onLongClickSend,
+                    onLongClick = if (canLongClickVoice) onLongClickSend else null,
                 )
                 .padding(horizontal = 10.dp, vertical = 5.dp),
             contentAlignment = Alignment.Center,

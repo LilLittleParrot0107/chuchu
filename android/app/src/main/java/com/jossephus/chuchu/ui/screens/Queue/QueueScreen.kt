@@ -1021,9 +1021,9 @@ fun QueueScreen(
                     onSend = {
                         val text = prompt.trim()
                         val activePane = chat.pane
-                        if (canQueueNow && activePane != null) {
+                        if (canQueueNow) {
                             if (text.isNotEmpty()) {
-                                onEnqueueMessage?.invoke(activePane, text)
+                                onEnqueueMessage?.invoke(activePane!!, text)
                                 prompt = ""
                                 warnedUnknownCmd = null
                             }
