@@ -74,6 +74,7 @@ class HostKeeperFollowService(
         val out = ByteArrayOutputStream(16 * 1024)
         var sawEnd = false
         var sawDone = false
+        var expectedLength: Long? = null
         try {
             for (event in stream.incoming) {
                 when (event) {
@@ -82,9 +83,14 @@ class HostKeeperFollowService(
                         val lines = drainLines(event.bytes, lineBuf)
                         for (line in lines) {
                             if (sawDone) break
-                            val result = handleBlobLine(line, out)
-                            if (result == BlobLineResult.NOT_FOUND) return null
-                            if (result == BlobLineResult.DONE) sawDone = true
+                            when (val result = handleBlobLine(line, out)) {
+                                is BlobLineResult.Done -> {
+                                    sawDone = true
+                                    expectedLength = result.length
+                                }
+                                BlobLineResult.NotFound -> return null
+                                BlobLineResult.Continue -> Unit
+                            }
                         }
                     }
                     is HostStreamEvent.End -> {
@@ -96,9 +102,14 @@ class HostKeeperFollowService(
                         }
                         if (!sawDone) {
                             takeBufferedLine(lineBuf)?.let { line ->
-                                val result = handleBlobLine(line, out)
-                                if (result == BlobLineResult.NOT_FOUND) return null
-                                if (result == BlobLineResult.DONE) sawDone = true
+                                when (val result = handleBlobLine(line, out)) {
+                                    is BlobLineResult.Done -> {
+                                        sawDone = true
+                                        expectedLength = result.length
+                                    }
+                                    BlobLineResult.NotFound -> return null
+                                    BlobLineResult.Continue -> Unit
+                                }
                             }
                         }
                     }
@@ -112,38 +123,55 @@ class HostKeeperFollowService(
                     retryable = true,
                 )
             }
+            if (!sawDone) {
+                throw HostWireException(
+                    code = "protocol",
+                    message = "keeper.blob stream ended without D terminator",
+                )
+            }
+            val expected = expectedLength
+            if (expected != null && expected != out.size().toLong()) {
+                throw HostWireException(
+                    code = "protocol",
+                    message = "keeper.blob length mismatch: expected $expected, got ${out.size()}",
+                )
+            }
             return out.toByteArray()
         } finally {
             if (!sawEnd) stream.close()
         }
     }
 
-    private enum class BlobLineResult {
-        CONTINUE,
-        DONE,
-        NOT_FOUND,
+    private sealed interface BlobLineResult {
+        data object Continue : BlobLineResult
+        data class Done(val length: Long?) : BlobLineResult
+        data object NotFound : BlobLineResult
     }
 
     private fun handleBlobLine(line: String, out: ByteArrayOutputStream): BlobLineResult {
         val tab = line.indexOf('\t')
-        if (tab <= 0) return BlobLineResult.CONTINUE
+        if (tab <= 0) return BlobLineResult.Continue
         val tag = line.substring(0, tab)
         val payload = line.substring(tab + 1)
         return when (tag) {
             "B" -> {
-                val decoded = Base64.getDecoder().decode(payload.trim())
+                val decoded = try {
+                    Base64.getDecoder().decode(payload.trim())
+                } catch (e: IllegalArgumentException) {
+                    throw HostWireException(code = "protocol", message = "Invalid base64 in keeper.blob: ${e.message}")
+                }
                 if (decoded.isNotEmpty()) out.write(decoded)
-                BlobLineResult.CONTINUE
+                BlobLineResult.Continue
             }
-            "D" -> BlobLineResult.DONE
+            "D" -> BlobLineResult.Done(payload.trim().toLongOrNull())
             "E" -> {
                 if (payload.trim() == "not_found") {
-                    BlobLineResult.NOT_FOUND
+                    BlobLineResult.NotFound
                 } else {
                     throw HostWireException(code = "keeper_error", message = payload)
                 }
             }
-            else -> BlobLineResult.CONTINUE
+            else -> BlobLineResult.Continue
         }
     }
 

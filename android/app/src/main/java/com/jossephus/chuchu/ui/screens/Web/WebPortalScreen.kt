@@ -211,13 +211,22 @@ fun WebPortalScreen(
     val showPhotosToggle = usedHostLink && hostThumb != null && imageEntries.isNotEmpty()
     val showPhotosGrid = showPhotosToggle && photosMode
     val hostWatchFn = rememberUpdatedState(hostWatchFile)
+    LaunchedEffect(usedHostLink) {
+        if (!usedHostLink) modifiedFilterSec = null
+    }
     LaunchedEffect(usedHostLink, path, hostCacheKey, hostWatchFile != null) {
         val watch = hostWatchFn.value ?: return@LaunchedEffect
         if (!usedHostLink) return@LaunchedEffect
         val watchedPath = if (path.isEmpty()) "~" else "~/$path"
         var lastRefreshMs = 0L
+        var sawInitial = false
         try {
             watch(watchedPath).conflate().collect {
+                if (!sawInitial) {
+                    // fs.watch emits an initial snapshot immediately on subscribe; skip redundant fs.list.
+                    sawInitial = true
+                    return@collect
+                }
                 val now = System.currentTimeMillis()
                 if (now - lastRefreshMs >= 300L) {
                     lastRefreshMs = now
@@ -231,9 +240,9 @@ fun WebPortalScreen(
         }
     }
     val searchAvailable = onSearch != null || hostSearch != null
-    LaunchedEffect(query, activeScope, modifiedFilterSec) {
+    LaunchedEffect(query, activeScope, modifiedFilterSec, usedHostLink) {
         val q = query.trim()
-        val modSec = modifiedFilterSec
+        val modSec = if (usedHostLink) modifiedFilterSec else null
         if (q.isEmpty() && modSec == null) {
             searchHits = null
             searchStat = ""
@@ -242,7 +251,7 @@ fun WebPortalScreen(
             return@LaunchedEffect
         }
         if (q.isNotEmpty()) delay(180) // gõ nhanh chỉ tìm một lần cho cụm chữ cuối
-        val hSearch = hostSearchFn.value
+        val hSearch = if (usedHostLink) hostSearchFn.value else null
         val fn = searchFn.value
         if (hSearch == null && fn == null) return@LaunchedEffect
         if (hSearch == null && q.isEmpty()) {
@@ -253,8 +262,9 @@ fun WebPortalScreen(
         }
         searchStat = "searching…"
         val hostRoot = if (activeScope.isEmpty()) "~" else "~/$activeScope"
-        val r = hSearch?.invoke(hostRoot, q, modSec) ?: fn?.invoke(q, activeScope) ?: return@LaunchedEffect
-        if (query.trim() != q || modifiedFilterSec != modSec) return@LaunchedEffect
+        val r = hSearch?.invoke(hostRoot, q, modSec)
+            ?: if (modSec != null) return@LaunchedEffect else fn?.invoke(q, activeScope) ?: return@LaunchedEffect
+        if (query.trim() != q || (if (usedHostLink) modifiedFilterSec else null) != modSec) return@LaunchedEffect
         searchError = r.error
         searchHits = r.hits
         val scopeSuffix = if (activeScope.isNotEmpty()) " · in /$activeScope" else ""
@@ -520,7 +530,7 @@ fun WebPortalScreen(
                             .padding(horizontal = 5.dp, vertical = 2.dp),
                     )
                 }
-                if (hostSearch != null) {
+                if (usedHostLink && hostSearch != null) {
                     listOf(3600 to "1H", 86400 to "TODAY").forEach { (sec, chipLabel) ->
                         val active = modifiedFilterSec == sec
                         ChuText(

@@ -137,18 +137,17 @@ class AcpRepository private constructor(
             }
 
             val clientRef = AtomicReference<AcpClient?>(null)
-            val client = linkManager.withLink { link ->
-                AcpClient.attach(
-                    link = link,
-                    keeper = keeper,
-                    sessionIdOverride = sessionIdOverride,
-                    onClosed = {
-                        clientRef.get()?.let { closedClient ->
-                            onClientClosed(keeperId, closedClient, gen)
-                        }
-                    },
-                ).also { clientRef.set(it) }
-            }
+            val link = linkManager.ensureConnected()
+            val client = AcpClient.attach(
+                link = link,
+                keeper = keeper,
+                sessionIdOverride = sessionIdOverride,
+                onClosed = {
+                    clientRef.get()?.let { closedClient ->
+                        onClientClosed(keeperId, closedClient, gen)
+                    }
+                },
+            ).also { clientRef.set(it) }
 
             if (gen != hostGen.get()) {
                 client.close()

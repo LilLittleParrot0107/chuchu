@@ -724,18 +724,17 @@ class QueueViewModel(
     suspend fun fetchHostThumb(path: String, maxPx: Int = 256): ByteArray? {
         if (!settings.hostLinkEnabled.value) return null
         val mgr = hostLinkManager ?: return null
-        val cacheKey = "${settings.hostLinkHostId.value}|$maxPx|$path"
-        hostThumbCache.get(cacheKey)?.let { return it }
+        // WebPortalCache owns decoded ImageBitmap caching keyed by (mtimeMs, size);
+        // avoid returning stale bytes here when a file is overwritten at the same path.
         return withContext(Dispatchers.IO) {
-            val bytes = try {
+            try {
                 mgr.withLink { link -> HostFilesService(link).thumb(path, maxPx) }
+                    ?.takeIf { it.isNotEmpty() }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
                 null
             }
-            bytes?.takeIf { it.isNotEmpty() }
-                ?.also { hostThumbCache.put(cacheKey, it) }
         }
     }
 

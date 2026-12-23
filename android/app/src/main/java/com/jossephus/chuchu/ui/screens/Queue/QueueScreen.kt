@@ -2075,7 +2075,7 @@ private fun HostPortsSheetContent(
                     .heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(sortedPorts, key = { "${it.addr}:${it.port}:${it.pid}" }) { listener ->
+                items(sortedPorts, key = { "${it.family}:${it.addr}:${it.port}:${it.pid}" }) { listener ->
                     val webLikely = listener.isWebLikely
                     val probeOpen = probeResults[listener.port]
                     Row(
