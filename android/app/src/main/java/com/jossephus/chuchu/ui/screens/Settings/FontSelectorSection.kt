@@ -38,13 +38,8 @@ internal fun FontSelectorSection(
     val current = remember(currentFont) { ChuFontOption.fromId(currentFont) }
     var expanded by remember { mutableStateOf(false) }
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        ChuText("── ", style = typography.labelSmall, color = colors.textMuted)
-        ChuText("FONT", style = typography.labelSmall, color = colors.textMuted)
-        ChuText(" ", style = typography.labelSmall, color = colors.textMuted)
-        Box(modifier = Modifier.height(1.dp).background(colors.textMuted).fillMaxWidth())
-    }
-    Spacer(modifier = Modifier.height(12.dp))
+    ChuText("font", style = typography.label)
+    Spacer(modifier = Modifier.height(6.dp))
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ChuButton(

@@ -126,18 +126,7 @@ fun TailnetSignInPrompt(enabled: Boolean) {
 
 @Composable
 private fun TailnetHeader() {
-    val typography = ChuTypography.current
-    val colors = ChuColors.current
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        ChuText("── ", style = typography.labelSmall, color = colors.textMuted)
-        ChuText(
-            stringResource(R.string.settings_tailnet_header),
-            style = typography.labelSmall,
-            color = colors.textMuted,
-        )
-        ChuText(" ", style = typography.labelSmall, color = colors.textMuted)
-        Box(modifier = Modifier.height(1.dp).background(colors.textMuted).fillMaxWidth())
-    }
+    SettingsSectionHeader(stringResource(R.string.settings_tailnet_header))
 }
 
 @Composable

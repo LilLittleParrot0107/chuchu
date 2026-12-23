@@ -7,14 +7,13 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Environment
 import android.widget.Toast
-import androidx.core.content.FileProvider
-import com.jossephus.chuchu.ui.components.KohiBackHandler
-import com.jossephus.chuchu.ui.components.noRippleClickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,44 +21,58 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
 import com.jossephus.chuchu.service.hostwire.FileWatchEvent
 import com.jossephus.chuchu.service.hostwire.HostFileEntry
 import com.jossephus.chuchu.service.tailnet.TailnetHttp
@@ -67,10 +80,15 @@ import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.ChuTextField
+import com.jossephus.chuchu.ui.components.KohiBackHandler
+import com.jossephus.chuchu.ui.components.KohiCompactAction
+import com.jossephus.chuchu.ui.components.KohiNoticeBand
+import com.jossephus.chuchu.ui.components.noRippleClickable
 import com.jossephus.chuchu.ui.screens.Files.formatFileSize
 import com.jossephus.chuchu.ui.screens.Queue.FileHit
 import com.jossephus.chuchu.ui.screens.Queue.FileSearchResult
 import com.jossephus.chuchu.ui.theme.ChuColors
+import com.jossephus.chuchu.ui.theme.ChuShapes
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -81,7 +99,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
 import java.net.URL
 import java.text.Normalizer
 import java.time.Instant
@@ -97,6 +114,16 @@ private data class PortalEntry(
     val mtimeMs: Long,
 )
 
+private data class PortalLightboxItem(
+    val rel: String,
+    val name: String,
+)
+
+private data class PortalLightboxState(
+    val items: List<PortalLightboxItem>,
+    val initialIndex: Int,
+)
+
 private val VIDEO_EXT = setOf("mp4", "mkv", "webm", "mov", "avi", "m4v", "ts")
 private val AUDIO_EXT = setOf("mp3", "m4a", "flac", "ogg", "wav", "opus")
 private val IMAGE_EXT = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
@@ -106,6 +133,7 @@ private val DAY_MONTH_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/M
 
 private enum class FileSearchKind(val label: String) {
     ALL("All"),
+    IMAGE("Image"),
     APK("APK"),
     VIDEO("Video"),
     DOCS("Docs"),
@@ -115,6 +143,7 @@ private enum class FileSearchKind(val label: String) {
     fun matches(hit: FileHit): Boolean = when (this) {
         ALL -> true
         DIR -> hit.isDir
+        IMAGE -> !hit.isDir && hit.name.substringAfterLast('.', "").lowercase() in IMAGE_EXT
         APK -> !hit.isDir && hit.name.substringAfterLast('.', "").equals("apk", ignoreCase = true)
         VIDEO -> !hit.isDir && hit.name.substringAfterLast('.', "").lowercase() in VIDEO_EXT
         DOCS -> !hit.isDir && hit.name.substringAfterLast('.', "").lowercase() in DOC_EXT
@@ -149,8 +178,8 @@ private object WebPortalCache {
 
 /**
  * Native browser for the dufs file portal — kohi-styled listing over dufs'
- * `?json` API instead of a WebView (which was just a worse Edge). Videos and
- * audio stream straight into the system player chooser, APKs go through the
+ * `?json` API instead of a WebView. Images open in a swipeable in-app lightbox,
+ * videos and audio stream into the system player chooser, APKs go through the
  * system DownloadManager, everything else opens via ACTION_VIEW.
  */
 @Composable
@@ -183,13 +212,13 @@ fun WebPortalScreen(
         mutableStateOf(WebPortalCache.get(hostCacheKey, baseUrl, path) ?: emptyList())
     }
     var error by remember { mutableStateOf<String?>(null) }
+    var refreshError by remember { mutableStateOf<String?>(null) }
     var loading by remember(hostCacheKey, baseUrl, path) {
         mutableStateOf(entries.isEmpty())
     }
     var reloadTick by remember { mutableIntStateOf(0) }
+    var lightbox by remember { mutableStateOf<PortalLightboxState?>(null) }
 
-    // Ô search: hỗ trợ scope (thư mục hiện tại vs toàn bộ), lọc nhanh theo loại file,
-    // giữ nguyên thứ tự thông minh từ qsrv (khớp tên chính xác > tên > đường dẫn, mới nhất trước).
     var query by remember { mutableStateOf("") }
     var scopeToCurrent by remember { mutableStateOf(false) }
     var modifiedFilterSec by remember { mutableStateOf<Int?>(null) }
@@ -208,9 +237,17 @@ fun WebPortalScreen(
     val imageEntries = remember(entries) {
         entries.filter { !it.isDir && it.name.substringAfterLast('.', "").lowercase() in THUMB_IMAGE_EXT }
     }
-    val showPhotosToggle = hostThumb != null && imageEntries.isNotEmpty()
+    val allFolderImages = remember(entries, path) {
+        entries.filter { !it.isDir && it.name.substringAfterLast('.', "").lowercase() in IMAGE_EXT }
+            .map { entry ->
+                val rel = if (path.isEmpty()) entry.name else "$path/${entry.name}"
+                PortalLightboxItem(rel = rel, name = entry.name)
+            }
+    }
+    val showPhotosToggle = hostThumb != null && imageEntries.isNotEmpty() && searchHits == null
     val showPhotosGrid = showPhotosToggle && photosMode
     val hostWatchFn = rememberUpdatedState(hostWatchFile)
+
     LaunchedEffect(usedHostLink) {
         if (!usedHostLink) modifiedFilterSec = null
     }
@@ -223,7 +260,6 @@ fun WebPortalScreen(
         try {
             watch(watchedPath).conflate().collect {
                 if (!sawInitial) {
-                    // fs.watch emits an initial snapshot immediately on subscribe; skip redundant fs.list.
                     sawInitial = true
                     return@collect
                 }
@@ -239,8 +275,9 @@ fun WebPortalScreen(
             // Host may not support fs.watch; manual refresh remains available.
         }
     }
+
     val searchAvailable = onSearch != null || hostSearch != null
-    LaunchedEffect(query, activeScope, modifiedFilterSec, usedHostLink) {
+    LaunchedEffect(query, activeScope, modifiedFilterSec, usedHostLink, reloadTick) {
         val q = query.trim()
         val modSec = if (usedHostLink) modifiedFilterSec else null
         if (q.isEmpty() && modSec == null) {
@@ -250,7 +287,7 @@ fun WebPortalScreen(
             kindFilter = FileSearchKind.ALL
             return@LaunchedEffect
         }
-        if (q.isNotEmpty()) delay(180) // gõ nhanh chỉ tìm một lần cho cụm chữ cuối
+        if (q.isNotEmpty()) delay(180)
         val hSearch = if (usedHostLink) hostSearchFn.value else null
         val fn = searchFn.value
         if (hSearch == null && fn == null) return@LaunchedEffect
@@ -273,17 +310,14 @@ fun WebPortalScreen(
             86400 -> " · today"
             else -> ""
         }
-        searchStat = if (r.error != null) "" else "${r.total} kết quả · ${"%.0f".format(Locale.US, r.tookMs)}ms$scopeSuffix$modSuffix"
+        searchStat = if (r.error != null) "" else "${r.total} results · ${"%.0f".format(Locale.US, r.tookMs)}ms$scopeSuffix$modSuffix"
     }
 
     fun encodedPath(p: String): String =
         p.split('/').filter { it.isNotEmpty() }.joinToString("/") { Uri.encode(it) }
 
-    // 30/9 review: effect key thiếu baseUrl — đổi URL portal không fetch lại.
     LaunchedEffect(hostCacheKey, baseUrl, path, reloadTick) {
         val cached = WebPortalCache.get(hostCacheKey, baseUrl, path)
-        // 30/9 review: thư mục rỗng đã cache cũng dùng (bản cũ isNotEmpty nên vào
-        // lại dir rỗng là fetch thừa + chớp loading).
         if (cached != null) {
             entries = cached
             loading = false
@@ -291,6 +325,7 @@ fun WebPortalScreen(
             loading = true
         }
         error = null
+        refreshError = null
         val hostPath = if (path.isEmpty()) "~" else "~/$path"
         val viaHost = hostListFn.value?.invoke(hostPath)
         if (viaHost != null) {
@@ -309,6 +344,7 @@ fun WebPortalScreen(
             entries = sorted
             WebPortalCache.put(hostCacheKey, baseUrl, path, sorted)
             error = null
+            refreshError = null
             loading = false
             return@LaunchedEffect
         }
@@ -348,27 +384,33 @@ fun WebPortalScreen(
                     entries = sorted
                     WebPortalCache.put(hostCacheKey, baseUrl, path, sorted)
                     error = null
+                    refreshError = null
                 }.onFailure {
-                    if (entries.isEmpty()) {
-                        error = "bad listing: ${it.message}"
-                    }
+                    val msg = "bad listing: ${it.message}"
+                    if (entries.isEmpty()) error = msg else refreshError = msg
                 }
             },
             onFailure = {
-                if (entries.isEmpty()) {
-                    error = it.message ?: "network error"
-                }
+                val msg = it.message ?: "network error"
+                if (entries.isEmpty()) error = msg else refreshError = msg
             },
         )
         loading = false
     }
 
+    fun goToPath(nextPath: String) {
+        path = nextPath
+        modifiedFilterSec = null
+    }
+
     fun goUp() {
-        path = path.substringBeforeLast('/', "")
+        goToPath(path.substringBeforeLast('/', ""))
     }
 
     KohiBackHandler {
         when {
+            lightbox != null -> lightbox = null
+            showPhotosGrid -> photosMode = false
             query.isNotEmpty() || modifiedFilterSec != null -> {
                 query = ""
                 modifiedFilterSec = null
@@ -378,8 +420,67 @@ fun WebPortalScreen(
         }
     }
 
-    /** Mở FILE theo đường dẫn tương đối trong vùng portal — dùng chung listing và kết quả search. */
-    fun openFileAt(rel: String, name: String) {
+    suspend fun loadFileBytes(rel: String): ByteArray? {
+        val readFn = hostReadFn.value
+        if (readFn != null && (usedHostLink || baseUrl.isBlank())) {
+            val hostPath = if (rel.isEmpty()) "~" else "~/$rel"
+            return readFn(hostPath)
+        }
+        val fileUrl = baseUrl + "/" + encodedPath(rel)
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val conn = TailnetHttp.open(URL(fileUrl))
+                conn.connectTimeout = 8000
+                conn.readTimeout = 15000
+                conn.inputStream.use { it.readBytes() }
+            }.getOrNull()
+        }
+    }
+
+    fun shareFile(rel: String, name: String) {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        val mime = mimeTypeForExt(ext)
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = loadFileBytes(rel) ?: return@runCatching null
+                    val dir = File(context.cacheDir, "host-files")
+                    dir.mkdirs()
+                    val outFile = File(dir, name.replace('/', '_'))
+                    outFile.writeBytes(bytes)
+                    outFile
+                }
+            }
+            res.fold(
+                onSuccess = { outFile ->
+                    if (outFile == null) {
+                        Toast.makeText(context, "failed to load $name", Toast.LENGTH_LONG).show()
+                        return@fold
+                    }
+                    runCatching {
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            outFile,
+                        )
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = mime
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(Intent.createChooser(intent, null))
+                    }.onFailure {
+                        Toast.makeText(context, "share failed: ${it.message}", Toast.LENGTH_LONG).show()
+                    }
+                },
+                onFailure = {
+                    Toast.makeText(context, "share failed: ${it.message}", Toast.LENGTH_LONG).show()
+                },
+            )
+        }
+    }
+
+    fun openFileExternal(rel: String, name: String) {
         val ext = name.substringAfterLast('.', "").lowercase()
         val readFn = hostReadFn.value
         if (readFn != null && (usedHostLink || baseUrl.isBlank())) {
@@ -451,14 +552,28 @@ fun WebPortalScreen(
         }
     }
 
+    fun openFileAt(rel: String, name: String, imagePool: List<PortalLightboxItem>? = null) {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        if (ext in IMAGE_EXT) {
+            val pool = imagePool?.takeIf { it.isNotEmpty() } ?: listOf(PortalLightboxItem(rel, name))
+            val startIdx = pool.indexOfFirst { it.rel == rel }.coerceAtLeast(0)
+            lightbox = PortalLightboxState(items = pool, initialIndex = startIdx)
+            return
+        }
+        openFileExternal(rel, name)
+    }
+
     fun openEntry(entry: PortalEntry) {
         val rel = if (path.isEmpty()) entry.name else "$path/${entry.name}"
         if (entry.isDir) {
-            path = rel
+            goToPath(rel)
             return
         }
-        openFileAt(rel, entry.name)
+        openFileAt(rel, entry.name, imagePool = allFolderImages)
     }
+
+    val hits = searchHits
+    val showFilterChipsRow = showPhotosToggle || (searchAvailable && usedHostLink && hostSearch != null) || (searchAvailable && path.isNotEmpty())
 
     Column(
         modifier = Modifier
@@ -466,10 +581,7 @@ fun WebPortalScreen(
             .background(colors.background)
             .then(if (embedded) Modifier else Modifier.statusBarsPadding().navigationBarsPadding()),
     ) {
-        // Ô search (25/9, prototype v2 duyệt): field cùng loại với ô filter của
-        // FileBrowserScreen. Gõ → qsrv /files/search, thân màn thay bằng kết quả.
-        // 30/9 (user chốt B): search lên CÙNG HÀNG refresh, path gọn thành dòng nhỏ.
-        // Không search (WebPortal dùng ngoài Queue) thì giữ hàng path + refresh cũ.
+        // Row 1: Search bar + reload button
         if (searchAvailable) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
@@ -489,118 +601,121 @@ fun WebPortalScreen(
                     modifier = Modifier.weight(1f),
                 )
                 if (query.isNotEmpty() || modifiedFilterSec != null) {
-                    ChuText(
-                        "[×]",
-                        style = typography.labelSmall,
-                        color = colors.textMuted,
-                        modifier = Modifier.noRippleClickable {
-                            query = ""
-                            modifiedFilterSec = null
-                        },
-                    )
-                }
-                ReloadButton(onReload = { reloadTick += 1 })
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ChuText(
-                    if (path.isEmpty()) "/" else "/$path",
-                    style = typography.labelSmall,
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (showPhotosToggle) {
-                    ChuText(
-                        "PHOTOS",
-                        style = typography.labelSmall.copy(
-                            fontWeight = if (photosMode) FontWeight.Bold else FontWeight.Normal,
-                        ),
-                        color = if (photosMode) colors.accent else colors.textMuted,
+                    Box(
                         modifier = Modifier
-                            .background(
-                                if (photosMode) colors.accent.copy(alpha = 0.14f) else Color.Transparent,
-                                RoundedCornerShape(3.dp),
-                            )
-                            .noRippleClickable { photosMode = !photosMode }
-                            .padding(horizontal = 5.dp, vertical = 2.dp),
-                    )
-                }
-                if (usedHostLink && hostSearch != null) {
-                    listOf(3600 to "1H", 86400 to "TODAY").forEach { (sec, chipLabel) ->
-                        val active = modifiedFilterSec == sec
-                        ChuText(
-                            chipLabel,
-                            style = typography.labelSmall.copy(
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                            ),
-                            color = if (active) colors.accent else colors.textMuted,
-                            modifier = Modifier
-                                .background(
-                                    if (active) colors.accent.copy(alpha = 0.14f) else Color.Transparent,
-                                    RoundedCornerShape(3.dp),
-                                )
-                                .noRippleClickable { modifiedFilterSec = if (active) null else sec }
-                                .padding(horizontal = 5.dp, vertical = 2.dp),
-                        )
+                            .defaultMinSize(minWidth = 34.dp, minHeight = 34.dp)
+                            .noRippleClickable {
+                                query = ""
+                                modifiedFilterSec = null
+                            }
+                            .padding(horizontal = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ChuText("[×]", style = typography.labelSmall, color = colors.textMuted)
                     }
-                }
-                if (path.isNotEmpty()) {
-                    ChuText(
-                        if (scopeToCurrent) "[in folder]" else "[all /]",
-                        style = typography.labelSmall.copy(fontWeight = if (scopeToCurrent) FontWeight.Bold else FontWeight.Normal),
-                        color = if (scopeToCurrent) colors.accent else colors.textMuted,
-                        modifier = Modifier.noRippleClickable { scopeToCurrent = !scopeToCurrent },
-                    )
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Nút ← đã bỏ (user chốt 16/9): back hệ thống lên thư mục cha rồi đóng (BackHandler ở trên).
-                ChuText(
-                    "/" + path,
-                    style = typography.label,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (showPhotosToggle) {
-                    ChuText(
-                        "PHOTOS",
-                        style = typography.labelSmall.copy(
-                            fontWeight = if (photosMode) FontWeight.Bold else FontWeight.Normal,
-                        ),
-                        color = if (photosMode) colors.accent else colors.textMuted,
-                        modifier = Modifier
-                            .background(
-                                if (photosMode) colors.accent.copy(alpha = 0.14f) else Color.Transparent,
-                                RoundedCornerShape(3.dp),
-                            )
-                            .noRippleClickable { photosMode = !photosMode }
-                            .padding(horizontal = 5.dp, vertical = 2.dp),
-                    )
                 }
                 ReloadButton(onReload = { reloadTick += 1 })
             }
         }
 
-        val hits = searchHits
+        // Row 2: Clickable breadcrumb path (+ reload button when search is unavailable)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = if (searchAvailable) 10.dp else 10.dp,
+                    vertical = if (searchAvailable) 2.dp else 6.dp,
+                ),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val segments = remember(path) { path.split('/').filter { it.isNotEmpty() } }
+                ChuText(
+                    "/",
+                    style = typography.labelSmall.copy(fontWeight = if (segments.isEmpty()) FontWeight.Bold else FontWeight.Normal),
+                    color = if (segments.isEmpty()) colors.accent else colors.textMuted,
+                    modifier = Modifier
+                        .noRippleClickable { goToPath("") }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                )
+                segments.forEachIndexed { idx, seg ->
+                    val target = segments.take(idx + 1).joinToString("/")
+                    val isLast = idx == segments.lastIndex
+                    ChuText("›", style = typography.labelSmall, color = colors.textMuted)
+                    ChuText(
+                        seg,
+                        style = typography.labelSmall.copy(fontWeight = if (isLast) FontWeight.Bold else FontWeight.Normal),
+                        color = if (isLast) colors.accent else colors.textSecondary,
+                        modifier = Modifier
+                            .noRippleClickable { goToPath(target) }
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            if (!searchAvailable) {
+                ReloadButton(onReload = { reloadTick += 1 })
+            }
+        }
+
+        // Row 3: Uppercase filter chips
+        if (showFilterChipsRow) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (showPhotosToggle) {
+                    PortalFilterChip(
+                        label = "PHOTOS",
+                        active = photosMode,
+                        onClick = { photosMode = !photosMode },
+                    )
+                }
+                if (searchAvailable && usedHostLink && hostSearch != null) {
+                    listOf(3600 to "1H", 86400 to "TODAY").forEach { (sec, chipLabel) ->
+                        val active = modifiedFilterSec == sec
+                        PortalFilterChip(
+                            label = chipLabel,
+                            active = active,
+                            onClick = { modifiedFilterSec = if (active) null else sec },
+                        )
+                    }
+                }
+                if (searchAvailable && path.isNotEmpty()) {
+                    PortalFilterChip(
+                        label = if (scopeToCurrent) "IN FOLDER" else "ALL /",
+                        active = scopeToCurrent,
+                        onClick = { scopeToCurrent = !scopeToCurrent },
+                    )
+                }
+            }
+        }
+
+        refreshError?.let { msg ->
+            KohiNoticeBand(
+                text = "refresh failed · $msg",
+                color = colors.warning,
+                modifier = Modifier.clickable { reloadTick += 1 },
+            )
+        }
+
         when {
-            // Kết quả search: cùng khuôn hàng portal + chip lọc loại + bấm parentDir nhảy thẳng vào thư mục.
             hits != null -> {
                 val filteredHits = remember(hits, kindFilter) {
                     if (kindFilter == FileSearchKind.ALL) hits else hits.filter { kindFilter.matches(it) }
+                }
+                val searchImagePool = remember(filteredHits) {
+                    filteredHits.filter { !it.isDir && it.name.substringAfterLast('.', "").lowercase() in IMAGE_EXT }
+                        .map { PortalLightboxItem(rel = it.path, name = it.name) }
                 }
                 if (searchStat.isNotBlank()) {
                     ChuText(
@@ -616,25 +731,15 @@ fun WebPortalScreen(
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 14.dp, vertical = 3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         FileSearchKind.entries.forEach { k ->
                             val cnt = if (k == FileSearchKind.ALL) hits.size else hits.count { k.matches(it) }
                             if (k != FileSearchKind.ALL && cnt == 0) return@forEach
-                            val active = k == kindFilter
-                            ChuText(
-                                "${k.label} $cnt",
-                                style = typography.labelSmall.copy(
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                ),
-                                color = if (active) colors.accent else colors.textMuted,
-                                modifier = Modifier
-                                    .background(
-                                        if (active) colors.accent.copy(alpha = 0.14f) else Color.Transparent,
-                                        RoundedCornerShape(3.dp),
-                                    )
-                                    .noRippleClickable { kindFilter = k }
-                                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                            PortalFilterChip(
+                                label = "${k.label.uppercase(Locale.US)} $cnt",
+                                active = k == kindFilter,
+                                onClick = { kindFilter = k },
                             )
                         }
                     }
@@ -665,20 +770,20 @@ fun WebPortalScreen(
                         }
                     }
                 } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(filteredHits, key = { it.path }) { hit ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    if (hit.isDir) {
-                                        path = hit.path
-                                        query = ""
-                                    } else {
-                                        openFileAt(hit.path, hit.name)
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        items(filteredHits, key = { it.path }) { hit ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (hit.isDir) {
+                                            goToPath(hit.path)
+                                            query = ""
+                                        } else {
+                                            openFileAt(hit.path, hit.name, imagePool = searchImagePool)
+                                        }
                                     }
-                                }
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -687,14 +792,14 @@ fun WebPortalScreen(
                                     style = typography.label,
                                     color = if (hit.isDir) colors.accent else colors.textMuted,
                                 )
-                                BasicText(
+                                ChuText(
                                     text = highlightName(hit.name, query.trim(), colors.accent),
-                                    style = typography.body.copy(color = colors.textPrimary),
+                                    style = typography.body,
+                                    color = colors.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                // Chạm thư mục cha = nhảy thẳng vào thư mục chứa file đó (giữ nguyên chạm tên = mở file).
                                 ChuText(
                                     if (hit.parentDir.isEmpty()) "/" else "${hit.parentDir}/",
                                     style = typography.labelSmall,
@@ -704,9 +809,10 @@ fun WebPortalScreen(
                                     modifier = Modifier
                                         .widthIn(max = 115.dp)
                                         .noRippleClickable {
-                                            path = hit.parentDir
+                                            goToPath(hit.parentDir)
                                             query = ""
-                                        },
+                                        }
+                                        .padding(vertical = 4.dp),
                                 )
                                 ChuText(
                                     if (hit.isDir) "" else formatFileSize(hit.size),
@@ -722,12 +828,24 @@ fun WebPortalScreen(
                         }
                     }
                 }
-                }
+            }
             loading && entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 ChuText("loading…", style = typography.label, color = colors.textMuted)
             }
-            error != null && entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                ChuText(error ?: "", style = typography.label, color = colors.textMuted)
+            error != null && entries.isEmpty() -> Column(
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+            ) {
+                ChuText(error ?: "failed to load", style = typography.label, color = colors.error)
+                KohiCompactAction(
+                    label = "RETRY",
+                    onClick = { reloadTick += 1 },
+                    minHeight = 32.dp,
+                )
+            }
+            entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                ChuText("empty folder", style = typography.label, color = colors.textMuted)
             }
             showPhotosGrid -> LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
@@ -753,46 +871,298 @@ fun WebPortalScreen(
             else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                 items(entries, key = { it.name }) { entry ->
                     val glyph = glyphOf(entry.name, entry.isDir)
-                    // 30/9 (user chốt B): hàng phẳng, BỎ vạch hairline.
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { openEntry(entry) }
                             .padding(horizontal = 14.dp, vertical = 11.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ChuText(
+                            glyph,
+                            style = typography.label,
+                            color = if (entry.isDir) colors.accent else colors.textMuted,
+                        )
+                        ChuText(
+                            entry.name,
+                            style = typography.body,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ChuText(
+                            if (entry.isDir) "" else formatFileSize(entry.size),
+                            style = typography.labelSmall,
+                            color = colors.textMuted,
+                        )
+                        ChuText(
+                            formatFileDayMonth(entry.mtimeMs),
+                            style = typography.labelSmall,
+                            color = colors.textMuted,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    lightbox?.let { lb ->
+        PortalImageLightbox(
+            items = lb.items,
+            initialIndex = lb.initialIndex,
+            loadBytes = ::loadFileBytes,
+            onShare = { item -> shareFile(item.rel, item.name) },
+            onOpenExternal = { item -> openFileExternal(item.rel, item.name) },
+            onDismiss = { lightbox = null },
+        )
+    }
+}
+
+@Composable
+private fun PortalFilterChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = ChuColors.current
+    val typography = ChuTypography.current
+    Box(
+        modifier = Modifier
+            .heightIn(min = 32.dp)
+            .background(
+                if (active) colors.accent.copy(alpha = 0.14f) else colors.surface,
+                ChuShapes.Tag,
+            )
+            .noRippleClickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        ChuText(
+            label,
+            style = typography.labelSmall.copy(
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+            ),
+            color = if (active) colors.accent else colors.textMuted,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun PortalImageLightbox(
+    items: List<PortalLightboxItem>,
+    initialIndex: Int,
+    loadBytes: suspend (String) -> ByteArray?,
+    onShare: (PortalLightboxItem) -> Unit,
+    onOpenExternal: (PortalLightboxItem) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = ChuColors.current
+    val typography = ChuTypography.current
+    val pagerState = rememberPagerState(initialPage = initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))) {
+        items.size
+    }
+    var zoomed by remember { mutableStateOf(false) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                // ui_slop:allow-color
+                .background(Color.Black.copy(alpha = 0.96f))
+                .safeDrawingPadding(),
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = !zoomed,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                val item = items[page]
+                PortalLightboxPage(
+                    item = item,
+                    isCurrent = page == pagerState.currentPage,
+                    loadBytes = loadBytes,
+                    onZoomChanged = { if (page == pagerState.currentPage) zoomed = it },
+                    onOpenExternal = { onOpenExternal(item) },
+                )
+            }
+
+            // Close pill at top-end with 44dp touch target
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                    .noRippleClickable(onClick = onDismiss)
+                    // ui_slop:allow-color
+                    .background(Color.Black.copy(alpha = 0.6f), ChuShapes.Tag)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                // ui_slop:allow-color
+                ChuText("×", style = typography.title, color = Color.White)
+            }
+
+            val current = items.getOrNull(pagerState.currentPage)
+            if (current != null) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        // ui_slop:allow-color
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ChuText(
+                            current.name,
+                            style = typography.label,
+                            // ui_slop:allow-color
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (items.size > 1) {
                             ChuText(
-                                glyph,
-                                style = typography.label,
-                                color = if (entry.isDir) colors.accent else colors.textMuted,
-                            )
-                            ChuText(
-                                entry.name,
-                                style = typography.body,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            ChuText(
-                                if (entry.isDir) "" else formatFileSize(entry.size),
-                                style = typography.labelSmall,
+                                "${pagerState.currentPage + 1} / ${items.size}",
+                                style = typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = colors.textMuted,
-                            )
-                            ChuText(
-                                formatFileDayMonth(entry.mtimeMs),
-                                style = typography.labelSmall,
-                                color = colors.textMuted,
+                                modifier = Modifier.padding(start = 10.dp),
                             )
                         }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    ) {
+                        KohiCompactAction(
+                            label = "SHARE",
+                            onClick = { onShare(current) },
+                            minHeight = 32.dp,
+                        )
+                        KohiCompactAction(
+                            label = "OPEN",
+                            onClick = { onOpenExternal(current) },
+                            minHeight = 32.dp,
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-/** Nút tải lại listing — dùng chung hàng search và hàng path. */
+@Composable
+private fun PortalLightboxPage(
+    item: PortalLightboxItem,
+    isCurrent: Boolean,
+    loadBytes: suspend (String) -> ByteArray?,
+    onZoomChanged: (Boolean) -> Unit,
+    onOpenExternal: () -> Unit,
+) {
+    val colors = ChuColors.current
+    val typography = ChuTypography.current
+    var retryTick by remember(item.rel) { mutableIntStateOf(0) }
+    var scale by remember(item.rel) { mutableFloatStateOf(1f) }
+    var offset by remember(item.rel) { mutableStateOf(Offset.Zero) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+    LaunchedEffect(isCurrent, scale) {
+        if (isCurrent) onZoomChanged(scale > 1.01f)
+    }
+
+    val loadResult by produceState<Result<ImageBitmap>?>(initialValue = null, item.rel, retryTick) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = loadBytes(item.rel) ?: error("empty response")
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    ?: error("unsupported image")
+            }
+        }
+    }
+
+    val transformableState = rememberTransformableState { zoomChange, panChange, _ ->
+        val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
+        if (nextScale <= 1.01f) {
+            scale = 1f
+            offset = Offset.Zero
+        } else {
+            val maxX = ((containerSize.width * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
+            val maxY = ((containerSize.height * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
+            scale = nextScale
+            offset = Offset(
+                x = (offset.x + panChange.x).coerceIn(-maxX, maxX),
+                y = (offset.y + panChange.y).coerceIn(-maxY, maxY),
+            )
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { containerSize = it }
+            .pointerInput(item.rel) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (scale > 1.01f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            scale = 2.5f
+                        }
+                    },
+                )
+            }
+            .transformable(state = transformableState),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            loadResult == null -> ChuText("loading…", style = typography.label, color = colors.textMuted)
+            loadResult?.isFailure == true -> Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ChuText(
+                    loadResult?.exceptionOrNull()?.message ?: "failed to load image",
+                    style = typography.label,
+                    color = colors.error,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    KohiCompactAction(label = "RETRY", onClick = { retryTick += 1 }, minHeight = 32.dp)
+                    KohiCompactAction(label = "OPEN", onClick = onOpenExternal, minHeight = 32.dp)
+                }
+            }
+            else -> {
+                val bmp = loadResult!!.getOrThrow()
+                Image(
+                    bitmap = bmp,
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun PhotoThumbTile(
     name: String,
@@ -837,7 +1207,7 @@ private fun PhotoThumbTile(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(4.dp))
+            .clip(ChuShapes.Tag)
             .background(colors.surfaceVariant)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -850,6 +1220,23 @@ private fun PhotoThumbTile(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    // ui_slop:allow-color
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            ) {
+                ChuText(
+                    name,
+                    style = typography.labelSmall,
+                    // ui_slop:allow-color
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         } else {
             ChuText(
                 if (failed) name.substringAfterLast('.', "").uppercase().ifBlank { "IMG" } else "…",
@@ -858,30 +1245,17 @@ private fun PhotoThumbTile(
                 maxLines = 1,
             )
         }
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.55f))
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-        ) {
-            ChuText(
-                name,
-                style = typography.labelSmall,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
     }
 }
 
+/** Nút tải lại listing — dùng chung hàng search và hàng path. */
 @Composable
 private fun ReloadButton(onReload: () -> Unit) {
     ChuButton(
         onClick = onReload,
         variant = ChuButtonVariant.Outlined,
         bracketed = true,
+        contentDescription = "Reload directory",
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
     ) {
         ChuText("↻", style = ChuTypography.current.label)

@@ -15,10 +15,13 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,6 +42,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -58,8 +63,10 @@ import com.jossephus.chuchu.ui.components.ChuCard
 import com.jossephus.chuchu.ui.components.ChuDialog
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.ChuTextField
-import com.jossephus.chuchu.ui.components.KohiSectionBand
+import com.jossephus.chuchu.ui.components.KohiCommandBand
+import com.jossephus.chuchu.ui.components.KohiCompactAction
 import com.jossephus.chuchu.ui.components.TuiBadge
+import com.jossephus.chuchu.ui.components.rememberTallSafeInsets
 import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
 
@@ -126,6 +133,21 @@ fun ServerListScreen(
 
     val colors = ChuColors.current
     val typography = ChuTypography.current
+    val tallInsets = rememberTallSafeInsets()
+    val tsState by com.jossephus.chuchu.service.TailscaleToggle.state.collectAsStateWithLifecycle()
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        com.jossephus.chuchu.service.TailscaleToggle.refresh(context)
+        onPauseOrDispose {}
+    }
+    val tsBusy = tsState is com.jossephus.chuchu.service.TailscaleToggle.State.Connecting ||
+        tsState is com.jossephus.chuchu.service.TailscaleToggle.State.Disconnecting
+    val tsUp = tsState is com.jossephus.chuchu.service.TailscaleToggle.State.Up
+
+    com.jossephus.chuchu.ui.components.KohiBackHandler(enabled = isSearchVisible) {
+        onSearchChange("")
+        isSearchVisible = false
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -134,59 +156,80 @@ fun ServerListScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .windowInsetsPadding(tallInsets),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            KohiCommandBand(
+                title = "KOHI",
+                containerColor = colors.background,
             ) {
-                KohiTitleWithTailscaleDot()
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!isSearchVisible && hosts.isNotEmpty()) {
-                        ChuButton(
-                            onClick = { isSearchVisible = true },
-                            variant = ChuButtonVariant.Outlined,
-                            bracketed = true,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            ChuText("filter", style = typography.label, color = colors.textSecondary)
-                        }
-                    }
-                    ChuButton(
-                        onClick = onOpenSettings,
-                        variant = ChuButtonVariant.Outlined,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        ChuText("settings", style = typography.label, color = colors.textSecondary)
-                    }
-                }
-            }
-
-            if (isSearchVisible) {
-                ChuTextField(
-                    value = searchQuery,
-                    onValueChange = { value ->
-                        onSearchChange(value)
-                        if (value.isBlank()) isSearchVisible = false
+                KohiCompactAction(
+                    label = when {
+                        tsBusy -> "TS ·"
+                        tsUp -> "TS ●"
+                        else -> "TS ○"
                     },
-                    label = "",
-                    placeholder = "filter hosts",
-                    singleLine = true,
-                    showLabel = false,
-                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { com.jossephus.chuchu.service.TailscaleToggle.toggle(context) },
+                    enabled = !tsBusy,
+                    minHeight = 32.dp,
+                    contentDescription = when {
+                        tsBusy -> "Tailscale toggling"
+                        tsUp -> "Tailscale connected, tap to disconnect"
+                        else -> "Tailscale disconnected, tap to connect"
+                    },
+                )
+                if (!isSearchVisible && hosts.isNotEmpty()) {
+                    KohiCompactAction(
+                        label = "FILTER",
+                        onClick = { isSearchVisible = true },
+                        minHeight = 32.dp,
+                    )
+                }
+                KohiCompactAction(
+                    label = "SETTINGS",
+                    onClick = onOpenSettings,
+                    minHeight = 32.dp,
                 )
             }
 
-            KohiSectionBand(
-                label = "hosts",
-                meta = "${hosts.size + if (localShellEnabled) 1 else 0} ITEMS",
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+            if (isSearchVisible) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChuTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchChange,
+                        label = "",
+                        placeholder = "filter hosts",
+                        singleLine = true,
+                        showLabel = false,
+                        modifier = Modifier.weight(1f),
+                    )
+                    KohiCompactAction(
+                        label = "×",
+                        onClick = {
+                            onSearchChange("")
+                            isSearchVisible = false
+                        },
+                        minHeight = 36.dp,
+                        contentDescription = "Close host filter",
+                    )
+                }
+            }
 
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(bottom = 80.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 if (localShellEnabled) {
                     item(key = "local-shell") {
                         LocalShellCard(
@@ -249,6 +292,7 @@ fun ServerListScreen(
                     }
                 }
             }
+            }
         }
 
         ChuButton(
@@ -257,7 +301,7 @@ fun ServerListScreen(
             bracketed = true,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .windowInsetsPadding(tallInsets)
                 .padding(16.dp)
                 .height(44.dp),
         ) {
@@ -323,7 +367,7 @@ private fun LocalShellCard(
     ChuCard(
         modifier = Modifier
             .fillMaxWidth()
-            .height(114.dp)
+            .defaultMinSize(minHeight = 114.dp)
             .combinedClickable(onClick = onOpen),
         background = colors.surfaceVariant,
         border = if (isOpen) colors.success else colors.border,
@@ -426,17 +470,19 @@ private fun HostCard(
                     }
                 }
             }
+            }
         }
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(114.dp),
+                .height(IntrinsicSize.Min)
+                .defaultMinSize(minHeight = 114.dp),
         ) {
             if (isConnected) {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .matchParentSize()
                         .background(colors.warning.copy(alpha = 0.82f))
                         .padding(end = 14.dp),
                 ) {
@@ -452,7 +498,8 @@ private fun HostCard(
             Box(
                 modifier = Modifier
                     .offset { IntOffset(swipeOffsetX.value.roundToInt(), 0) }
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .fillMaxHeight()
                     .pointerInput(host.id, isConnected) {
                         if (!isConnected) {
                             return@pointerInput
@@ -480,7 +527,8 @@ private fun HostCard(
             ) {
                 ChuCard(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 114.dp)
                         .combinedClickable(
                             onClick = onConnect,
                             onLongClick = onLongPress,
@@ -529,7 +577,7 @@ private fun HostCard(
                             }
                         }
                         Spacer(modifier = Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             ChuButton(
                                 onClick = onEdit,
                                 variant = ChuButtonVariant.Ghost,
@@ -540,22 +588,40 @@ private fun HostCard(
                             ) {
                                 ChuText("edit", style = typography.label, color = colors.textMuted)
                             }
-                            ChuButton(
-                                onClick = {
-                                    if (isConnected) onDisconnect() else onConnect()
-                                },
-                                variant = ChuButtonVariant.Outlined,
-                                bracketed = true,
-                                borderColor = if (isConnected) colors.warning else colors.accentSecondary,
-                                testTag = "host_connect_${host.id}",
-                                contentDescription = if (isConnected) "Disconnect from ${host.name}" else "Connect to ${host.name}",
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            ) {
-                                ChuText(
-                                    if (isConnected) "disconnect" else "connect",
-                                    style = typography.label,
-                                    color = if (isConnected) colors.warning else colors.accentSecondary,
-                                )
+                            if (isConnected) {
+                                ChuButton(
+                                    onClick = onConnect,
+                                    variant = ChuButtonVariant.Outlined,
+                                    bracketed = true,
+                                    borderColor = colors.accentSecondary,
+                                    testTag = "host_connect_${host.id}",
+                                    contentDescription = "Resume session on ${host.name}",
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                ) {
+                                    ChuText("resume", style = typography.label, color = colors.accentSecondary)
+                                }
+                                ChuButton(
+                                    onClick = onDisconnect,
+                                    variant = ChuButtonVariant.Outlined,
+                                    bracketed = true,
+                                    borderColor = colors.warning,
+                                    contentDescription = "Disconnect from ${host.name}",
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                ) {
+                                    ChuText("disconnect", style = typography.label, color = colors.warning)
+                                }
+                            } else {
+                                ChuButton(
+                                    onClick = onConnect,
+                                    variant = ChuButtonVariant.Outlined,
+                                    bracketed = true,
+                                    borderColor = colors.accentSecondary,
+                                    testTag = "host_connect_${host.id}",
+                                    contentDescription = "Connect to ${host.name}",
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                ) {
+                                    ChuText("connect", style = typography.label, color = colors.accentSecondary)
+                                }
                             }
                         }
                     }
@@ -563,48 +629,5 @@ private fun HostCard(
             }
         }
     }
-}
 
-/**
- * Tiêu đề "$ kohi" + một chấm bên phải = trạng thái Tailscale; chạm vào tiêu đề để
- * bật/tắt bằng tay (user chốt 8/9, port lại 5/10 — không auto bật/tắt theo app).
- * ● xanh up, ○ xám down, · đang chuyển. Bật mà không lên thì
- * [com.jossephus.chuchu.service.TailscaleToggle] tự mở app Tailscale cho user bấm.
- */
-@Composable
-private fun KohiTitleWithTailscaleDot() {
-    val colors = ChuColors.current
-    val typography = ChuTypography.current
-    val context = LocalContext.current
-    val state by com.jossephus.chuchu.service.TailscaleToggle.state.collectAsStateWithLifecycle()
-    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
-        com.jossephus.chuchu.service.TailscaleToggle.refresh(context)
-        onPauseOrDispose {}
-    }
-    val busy = state is com.jossephus.chuchu.service.TailscaleToggle.State.Connecting ||
-        state is com.jossephus.chuchu.service.TailscaleToggle.State.Disconnecting
-    val up = state is com.jossephus.chuchu.service.TailscaleToggle.State.Up
-    Row(
-        modifier = Modifier.clickable(enabled = !busy) {
-            com.jossephus.chuchu.service.TailscaleToggle.toggle(context)
-        },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ChuText("$ ", style = typography.headline, color = colors.textMuted)
-        ChuText("kohi", style = typography.headline)
-        ChuText(
-            when {
-                busy -> " ·"
-                up -> " ●"
-                else -> " ○"
-            },
-            // Chấm nhỏ hơn tiêu đề (user 5/10): title 16sp thay vì headline 22sp.
-            style = typography.title,
-            color = when {
-                busy -> colors.textSecondary
-                up -> colors.success
-                else -> colors.textMuted
-            },
-        )
-    }
-}
+

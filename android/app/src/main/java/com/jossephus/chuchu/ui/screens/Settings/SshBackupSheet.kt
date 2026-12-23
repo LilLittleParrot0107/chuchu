@@ -1,32 +1,22 @@
 package com.jossephus.chuchu.ui.screens.Settings
 
-import com.jossephus.chuchu.ui.components.KohiBackHandler
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,16 +26,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import com.jossephus.chuchu.data.backup.BackupImportPlan
 import com.jossephus.chuchu.data.backup.CHUCHU_BACKUP_MIME_TYPE
 import com.jossephus.chuchu.data.backup.KeyImportAction
@@ -55,10 +41,14 @@ import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuCard
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.ChuTextField
+import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.security.VerificationResult
 import com.jossephus.chuchu.ui.security.requireUserVerification
 import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** Internal step tracking for the backup sheet flow. */
 private sealed interface SheetStep {
@@ -161,77 +151,192 @@ internal fun SshBackupSheet(
         }
     }
 
-    KohiBackHandler(enabled = visible) {
-        if (selectedKeyDetails != null) {
-            selectedKeyDetails = null
-            return@KohiBackHandler
-        }
-        handleBack()
-    }
+    if (!visible) return
 
-    // ── Scrim + Sheet ──────────────────────────────────────────────────────
-    Box(modifier = Modifier.fillMaxSize()) {
-        // Scrim overlay
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(),
-            exit = fadeOut(),
+    KohiBottomSheet(onDismiss = { handleBack() }) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.82f)
+                .background(colors.surface)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.background.copy(alpha = 0.72f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { handleDismiss() },
-                    ),
-            )
-        }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ChuText("ssh hosts & keys backup", style = typography.headline)
+                    ChuText(
+                        text = when (effectiveStep) {
+                            is SheetStep.Overview -> "Backup your SSH keys and server profiles."
+                            is SheetStep.ExportPassphrase -> "Create an encrypted backup file."
+                            is SheetStep.ImportPassphrase -> "Restore from an encrypted backup file."
+                            is SheetStep.ImportPreview -> "Review what will be imported."
+                        },
+                        style = typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                }
 
-        // Sheet panel
-        AnimatedVisibility(
-            visible = visible,
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it },
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
+                ChuButton(
+                    onClick = { handleDismiss() },
+                    variant = ChuButtonVariant.Ghost,
+                    bracketed = false,
+                    borderColor = colors.textMuted,
+                    contentPadding = PaddingValues(6.dp),
+                ) {
+                    ChuText("x", style = typography.label, color = colors.textMuted)
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.82f)
-                    .background(colors.surfaceVariant)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                when (effectiveStep) {
+                    is SheetStep.Overview -> OverviewContent(
+                        keys = keys,
+                        hostCount = hosts.size,
+                        busy = isBusy,
+                        onExport = { localStep = SheetStep.ExportPassphrase },
+                        onImport = { localStep = SheetStep.ImportPassphrase },
+                        onOpenKey = { key -> selectedKeyDetails = key },
                     )
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
+
+                    is SheetStep.ExportPassphrase -> ExportPassphraseContent(
+                        passphrase = exportPassphrase,
+                        passphraseConfirm = exportPassphraseConfirm,
+                        onPassphraseChange = viewModel::updateExportPassphrase,
+                        onPassphraseConfirmChange = viewModel::updateExportPassphraseConfirm,
+                        valid = viewModel.exportPassphraseValid(),
+                        busy = isBusy,
+                        onExport = {
+                            requireUserVerification(
+                                context = context,
+                                title = "Export SSH backup",
+                                subtitle = "Authenticate to create an encrypted backup",
+                            ) { result ->
+                                if (result == VerificationResult.Success || result == VerificationResult.Unavailable) {
+                                    exportLauncher.launch(defaultBackupFileName())
+                                }
+                            }
+                        },
+                        onCancel = {
+                            viewModel.updateExportPassphrase("")
+                            viewModel.updateExportPassphraseConfirm("")
+                            localStep = SheetStep.Overview
+                        },
+                    )
+
+                    is SheetStep.ImportPassphrase -> ImportPassphraseContent(
+                        passphrase = importPassphrase,
+                        onPassphraseChange = viewModel::updateImportPassphrase,
+                        valid = viewModel.importPassphraseValid(),
+                        busy = isBusy,
+                        onImport = {
+                            requireUserVerification(
+                                context = context,
+                                title = "Import SSH backup",
+                                subtitle = "Authenticate to restore an encrypted backup",
+                            ) { result ->
+                                if (result == VerificationResult.Success || result == VerificationResult.Unavailable) {
+                                    importLauncher.launch(arrayOf(CHUCHU_BACKUP_MIME_TYPE, "*/*"))
+                                }
+                            }
+                        },
+                        onCancel = {
+                            viewModel.updateImportPassphrase("")
+                            localStep = SheetStep.Overview
+                        },
+                    )
+
+                    is SheetStep.ImportPreview -> ImportPreviewContent(
+                        plan = effectiveStep.plan,
+                        busy = isBusy,
+                        onConfirm = viewModel::confirmImport,
+                        onCancel = {
+                            viewModel.cancelImport()
+                            localStep = SheetStep.Overview
+                        },
+                    )
+                }
+
+                if (isBusy) {
+                    ChuCard(modifier = Modifier.fillMaxWidth()) {
+                        ChuText(
+                            text = "Working…",
+                            style = typography.body,
+                            color = colors.textMuted,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+
+                error?.let { msg ->
+                    ChuCard(modifier = Modifier.fillMaxWidth(), background = colors.error.copy(alpha = 0.12f)) {
+                        ChuText(
+                            text = msg,
+                            style = typography.body,
+                            color = colors.error,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+
+                success?.let { msg ->
+                    ChuCard(modifier = Modifier.fillMaxWidth(), background = colors.accent.copy(alpha = 0.12f)) {
+                        ChuText(
+                            text = msg,
+                            style = typography.body,
+                            color = colors.accent,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+            }
+
+            if (effectiveStep is SheetStep.Overview && (error != null || success != null)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ChuButton(
+                        onClick = { viewModel.clearMessages() },
+                        variant = ChuButtonVariant.Outlined,
+                        bracketed = true,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        ChuText("dismiss", style = typography.label)
+                    }
+                }
+            }
+        }
+    }
+
+    selectedKeyDetails?.let { key ->
+        KohiBottomSheet(onDismiss = { selectedKeyDetails = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.55f)
+                    .background(colors.surface)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // ── Header ────────────────────────────────────────────────
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        ChuText("ssh hosts & keys backup", style = typography.headline)
-                        ChuText(
-                            text = when (effectiveStep) {
-                                is SheetStep.Overview -> "Backup your SSH keys and server profiles."
-                                is SheetStep.ExportPassphrase -> "Create an encrypted backup file."
-                                is SheetStep.ImportPassphrase -> "Restore from an encrypted backup file."
-                                is SheetStep.ImportPreview -> "Review what will be imported."
-                            },
-                            style = typography.body,
-                            color = colors.textSecondary,
-                        )
-                    }
-
+                    ChuText("ssh key details", style = typography.headline)
                     ChuButton(
-                        onClick = { handleDismiss() },
+                        onClick = { selectedKeyDetails = null },
                         variant = ChuButtonVariant.Ghost,
                         bracketed = false,
                         borderColor = colors.textMuted,
@@ -241,194 +346,10 @@ internal fun SshBackupSheet(
                     }
                 }
 
-                // ── Scrollable content ─────────────────────────────────────
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    when (effectiveStep) {
-                        is SheetStep.Overview -> OverviewContent(
-                            keys = keys,
-                            busy = isBusy,
-                            onExport = { localStep = SheetStep.ExportPassphrase },
-                            onImport = { localStep = SheetStep.ImportPassphrase },
-                            onOpenKey = { key -> selectedKeyDetails = key },
-                        )
-
-                        is SheetStep.ExportPassphrase -> ExportPassphraseContent(
-                            passphrase = exportPassphrase,
-                            passphraseConfirm = exportPassphraseConfirm,
-                            onPassphraseChange = viewModel::updateExportPassphrase,
-                            onPassphraseConfirmChange = viewModel::updateExportPassphraseConfirm,
-                            valid = viewModel.exportPassphraseValid(),
-                            busy = isBusy,
-                            onExport = {
-                                requireUserVerification(
-                                    context = context,
-                                    title = "Export SSH backup",
-                                    subtitle = "Authenticate to create an encrypted backup",
-                                ) { result ->
-                                    if (result == VerificationResult.Success || result == VerificationResult.Unavailable) {
-                                        exportLauncher.launch(defaultBackupFileName())
-                                    }
-                                    // On Failed, stay on the same step
-                                }
-                            },
-                            onCancel = {
-                                viewModel.updateExportPassphrase("")
-                                viewModel.updateExportPassphraseConfirm("")
-                                localStep = SheetStep.Overview
-                            },
-                        )
-
-                        is SheetStep.ImportPassphrase -> ImportPassphraseContent(
-                            passphrase = importPassphrase,
-                            onPassphraseChange = viewModel::updateImportPassphrase,
-                            valid = viewModel.importPassphraseValid(),
-                            busy = isBusy,
-                            onImport = {
-                                requireUserVerification(
-                                    context = context,
-                                    title = "Import SSH backup",
-                                    subtitle = "Authenticate to restore an encrypted backup",
-                                ) { result ->
-                                    if (result == VerificationResult.Success || result == VerificationResult.Unavailable) {
-                                        importLauncher.launch(arrayOf(CHUCHU_BACKUP_MIME_TYPE, "*/*"))
-                                    }
-                                    // On Failed, stay on the same step
-                                }
-                            },
-                            onCancel = {
-                                viewModel.updateImportPassphrase("")
-                                localStep = SheetStep.Overview
-                            },
-                        )
-
-                        is SheetStep.ImportPreview -> ImportPreviewContent(
-                            plan = effectiveStep.plan,
-                            busy = isBusy,
-                            onConfirm = viewModel::confirmImport,
-                            onCancel = {
-                                viewModel.cancelImport()
-                                localStep = SheetStep.Overview
-                            },
-                        )
-
-                    }
-
-                    // ── Status messages ────────────────────────────────────
-                    if (isBusy) {
-                        ChuCard(modifier = Modifier.fillMaxWidth()) {
-                            ChuText(
-                                text = "Working…",
-                                style = typography.body,
-                                color = colors.textMuted,
-                                modifier = Modifier.padding(12.dp),
-                            )
-                        }
-                    }
-
-                    error?.let { msg ->
-                        ChuCard(modifier = Modifier.fillMaxWidth(), background = colors.error.copy(alpha = 0.12f)) {
-                            ChuText(
-                                text = msg,
-                                style = typography.body,
-                                color = colors.error,
-                                modifier = Modifier.padding(12.dp),
-                            )
-                        }
-                    }
-
-                    success?.let { msg ->
-                        ChuCard(modifier = Modifier.fillMaxWidth(), background = colors.accent.copy(alpha = 0.12f)) {
-                            ChuText(
-                                text = msg,
-                                style = typography.body,
-                                color = colors.accent,
-                                modifier = Modifier.padding(12.dp),
-                            )
-                        }
-                    }
-                }
-
-                // ── Bottom action (only for overview) ──────────────────────
-                if (effectiveStep is SheetStep.Overview && (error != null || success != null)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ChuButton(
-                            onClick = {
-                                viewModel.clearMessages()
-                            },
-                            variant = ChuButtonVariant.Outlined,
-                            bracketed = true,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            ChuText("dismiss", style = typography.label)
-                        }
-                    }
-                }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = visible && selectedKeyDetails != null,
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            val key = selectedKeyDetails ?: return@AnimatedVisibility
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.background.copy(alpha = 0.40f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { selectedKeyDetails = null },
-                    ),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .fillMaxHeight(0.55f)
-                        .background(colors.surfaceVariant)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {},
-                        )
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ChuText("ssh key details", style = typography.headline)
-                        ChuButton(
-                            onClick = { selectedKeyDetails = null },
-                            variant = ChuButtonVariant.Ghost,
-                            bracketed = false,
-                            borderColor = colors.textMuted,
-                            contentPadding = PaddingValues(6.dp),
-                        ) {
-                            ChuText("x", style = typography.label, color = colors.textMuted)
-                        }
-                    }
-
-                    KeyDetailsContent(
-                        key = key,
-                        onBack = { selectedKeyDetails = null },
-                    )
-                }
+                KeyDetailsContent(
+                    key = key,
+                    onBack = { selectedKeyDetails = null },
+                )
             }
         }
     }
@@ -439,6 +360,7 @@ internal fun SshBackupSheet(
 @Composable
 private fun OverviewContent(
     keys: List<SshKey>,
+    hostCount: Int,
     busy: Boolean,
     onExport: () -> Unit,
     onImport: () -> Unit,
@@ -456,6 +378,11 @@ private fun OverviewContent(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            ChuText(
+                text = "$hostCount host(s) · ${keys.size} key(s)",
+                style = typography.label,
+                color = colors.textPrimary,
+            )
             // Key list (safe metadata only)
             if (keys.isNotEmpty()) {
                 ChuText(
@@ -555,6 +482,7 @@ private fun KeyDetailsContent(
 ) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
     ChuCard(modifier = Modifier.fillMaxWidth()) {
@@ -574,7 +502,10 @@ private fun KeyDetailsContent(
             ChuText("back", style = typography.label, color = colors.textMuted)
         }
         ChuButton(
-            onClick = { clipboard.setText(AnnotatedString(key.publicKeyOpenSsh)) },
+            onClick = {
+                clipboard.setText(AnnotatedString(key.publicKeyOpenSsh))
+                Toast.makeText(context, "Public key copied", Toast.LENGTH_SHORT).show()
+            },
             variant = ChuButtonVariant.Outlined,
             bracketed = true,
             modifier = Modifier.weight(1f),

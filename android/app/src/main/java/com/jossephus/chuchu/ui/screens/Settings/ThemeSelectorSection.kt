@@ -19,8 +19,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +45,7 @@ import com.jossephus.chuchu.ui.components.ChuSwitch
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.ChuTextField
 import com.jossephus.chuchu.ui.theme.ChuColors
+import com.jossephus.chuchu.ui.theme.ChuShapes
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import com.jossephus.chuchu.ui.theme.GhosttyTheme
 import com.jossephus.chuchu.ui.theme.GhosttyThemeRegistry
@@ -71,28 +70,41 @@ internal fun ThemeSelectorSection(
     val themeByName: Map<String, GhosttyTheme?> = remember(context, availableThemes) {
         LazyThemeMap(context, availableThemes)
     }
+    var showPreview by rememberSaveable { mutableStateOf(false) }
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        ChuText("── ", style = typography.labelSmall, color = colors.textMuted)
-        ChuText("THEME", style = typography.labelSmall, color = colors.textMuted)
-        ChuText(" ", style = typography.labelSmall, color = colors.textMuted)
-        Box(modifier = Modifier.height(1.dp).background(colors.textMuted).fillMaxWidth())
-    }
-    Spacer(modifier = Modifier.height(12.dp))
+    ChuText("theme", style = typography.label)
+    Spacer(modifier = Modifier.height(6.dp))
 
     ThemeModePills(themeMode = themeMode, onThemeModeChanged = onThemeModeChanged)
-    Spacer(modifier = Modifier.height(16.dp))
+    Spacer(modifier = Modifier.height(12.dp))
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ChuText("show preview", style = typography.label, color = colors.textSecondary)
+            ChuSwitch(checked = showPreview, onCheckedChange = { showPreview = it })
+        }
+    }
+    Spacer(modifier = Modifier.height(12.dp))
 
     when (themeMode) {
         ThemeMode.Dark -> SingleThemePicker(
             currentTheme = darkThemeName,
             onThemeSelected = onDarkThemeSelected,
             themeByName = themeByName,
+            showPreview = showPreview,
         )
         ThemeMode.Light -> SingleThemePicker(
             currentTheme = lightThemeName,
             onThemeSelected = onLightThemeSelected,
             themeByName = themeByName,
+            showPreview = showPreview,
         )
         ThemeMode.System -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ChuText("dark", style = typography.labelSmall, color = colors.textMuted)
@@ -100,6 +112,7 @@ internal fun ThemeSelectorSection(
                 currentTheme = darkThemeName,
                 onThemeSelected = onDarkThemeSelected,
                 themeByName = themeByName,
+                showPreview = showPreview,
             )
             Spacer(modifier = Modifier.height(8.dp))
             ChuText("light", style = typography.labelSmall, color = colors.textMuted)
@@ -107,6 +120,7 @@ internal fun ThemeSelectorSection(
                 currentTheme = lightThemeName,
                 onThemeSelected = onLightThemeSelected,
                 themeByName = themeByName,
+                showPreview = showPreview,
             )
         }
     }
@@ -123,7 +137,7 @@ private fun ThemeModePills(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(ChuShapes.Input)
             .background(colors.surface),
     ) {
         ThemeMode.entries.forEach { mode ->
@@ -141,7 +155,7 @@ private fun ThemeModePills(
                 ChuText(
                     mode.label,
                     style = typography.label,
-                    color = if (isSelected) colors.background else colors.textSecondary,
+                    color = if (isSelected) colors.onAccentFill else colors.textSecondary,
                 )
             }
         }
@@ -153,23 +167,18 @@ private fun SingleThemePicker(
     currentTheme: String,
     onThemeSelected: (String) -> Unit,
     themeByName: Map<String, GhosttyTheme?>,
+    showPreview: Boolean,
 ) {
-    val colors = ChuColors.current
-    val typography = ChuTypography.current
     var themeQuery by rememberSaveable { mutableStateOf("") }
     var expanded by rememberSaveable { mutableStateOf(false) }
     val filteredThemes = remember(themeByName.keys, themeQuery) {
         val query = themeQuery.trim()
         if (query.isEmpty()) themeByName.keys.toList() else themeByName.keys.filter { it.contains(query, ignoreCase = true) }
     }
-    var showPreview by rememberSaveable { mutableStateOf(false) }
     val pickerListState = rememberLazyListState()
 
     val previewTheme = remember(currentTheme, themeByName) { themeByName[currentTheme] }
 
-    // Mở danh sách là đứng ngay theme ĐANG dùng (user 17/9: "bắt đầu từ theme hiện
-    // tại... để lựa lần lượt cho dễ") — 463 theme xếp A→Z, quay lại tìm rất mỏi.
-    // Chỉ chạy lúc mở; gõ search thì giữ nguyên từ đầu kết quả như cũ.
     LaunchedEffect(expanded) {
         if (!expanded || themeQuery.isNotBlank()) return@LaunchedEffect
         val index = filteredThemes.indexOf(currentTheme)
@@ -183,20 +192,6 @@ private fun SingleThemePicker(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ChuText("show preview", style = typography.label, color = colors.textSecondary)
-                ChuSwitch(checked = showPreview, onCheckedChange = { showPreview = it })
-            }
-        }
-
         if (showPreview && previewTheme != null) ThemePreview(theme = previewTheme, name = currentTheme)
 
         ThemePickerButton(
@@ -354,7 +349,7 @@ private fun ThemePreview(theme: GhosttyTheme, name: String) {
 @Composable
 private fun ThemePreviewBody(theme: GhosttyTheme) {
     val typography = ChuTypography.current
-    val mono = typography.body.copy(fontSize = 9.sp, lineHeight = 12.sp)
+    val mono = typography.body.copy(fontSize = 11.sp, lineHeight = 14.sp)
 
     Column(
         modifier = Modifier.fillMaxWidth().background(theme.background).padding(10.dp),
@@ -399,29 +394,28 @@ private fun ThemePreviewBody(theme: GhosttyTheme) {
 @Composable
 private fun BatPreview(theme: GhosttyTheme, style: TextStyle) {
     val chromeColor = theme.palette[8]
-    val rule = "─".repeat(40)
 
-    Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
-        BasicText(text = "───────┬$rule", style = style.copy(color = chromeColor))
-        BasicText(
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(chromeColor))
+        ChuText(
             text = buildAnnotatedString {
-                withStyle(SpanStyle(color = chromeColor)) { append("       │ ") }
+                withStyle(SpanStyle(color = chromeColor)) { append("  │ ") }
                 withStyle(SpanStyle(color = theme.foreground)) { append("File: ") }
                 withStyle(SpanStyle(color = theme.foreground, fontWeight = FontWeight.Bold)) { append("main.zig") }
             },
             style = style,
         )
-        BasicText(text = "───────┼$rule", style = style.copy(color = chromeColor))
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(chromeColor))
         ZigPreviewLines.forEach { (lineNo, segments) ->
-            BasicText(
+            ChuText(
                 text = buildAnnotatedString {
-                    withStyle(SpanStyle(color = chromeColor)) { append(String.format("%4d   │ ", lineNo)) }
+                    withStyle(SpanStyle(color = chromeColor)) { append(String.format("%4d │ ", lineNo)) }
                     segments.forEach { seg -> withStyle(SpanStyle(color = seg.role.color(theme))) { append(seg.text) } }
                 },
                 style = style,
             )
         }
-        BasicText(text = "───────┴$rule", style = style.copy(color = chromeColor))
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(chromeColor))
     }
 }
 

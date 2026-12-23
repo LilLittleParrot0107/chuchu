@@ -313,6 +313,12 @@ class SettingsRepository(context: Context) {
         return DEFAULT_WEB_PORTAL_URL
     }
 
+    fun setWebPortalUrl(value: String) {
+        val normalized = value.trim().ifEmpty { DEFAULT_WEB_PORTAL_URL }
+        prefs.edit().putString(KEY_WEB_PORTAL_URL, normalized).apply()
+        _webPortalUrl.value = normalized
+    }
+
     fun setTerminalTabMode(mode: TerminalTabMode) {
         prefs.edit().putString(KEY_TAB_MODE, mode.name).apply()
         _terminalTabMode.value = mode

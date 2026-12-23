@@ -3,23 +3,16 @@ package com.jossephus.chuchu.ui.screens.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,13 +20,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -43,18 +35,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.text.style.TextOverflow
 import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuCard
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.ChuTextField
+import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.terminal.CustomActionModifier
 import com.jossephus.chuchu.ui.terminal.TerminalCustomAction
 import com.jossephus.chuchu.ui.terminal.TerminalCustomActionStore
@@ -171,161 +163,140 @@ internal fun TerminalCustomActionsEditorSheet(
         readableActionPreview(baseValue, enabledModifiers)
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(),
-            exit = fadeOut(),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.background.copy(alpha = 0.72f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss,
-                    ),
-            )
+    if (!visible) return
+    val sheetScrollState = rememberScrollState()
+    LaunchedEffect(showAddRow, editingIndex) {
+        if (showAddRow) {
+            sheetScrollState.animateScrollTo(sheetScrollState.maxValue)
         }
+    }
 
-        AnimatedVisibility(
-            visible = visible,
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it },
-            modifier = Modifier.align(Alignment.BottomCenter),
+    KohiBottomSheet(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.88f)
+                .background(colors.surface)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ChuText("custom actions", style = typography.headline)
+                ChuButton(
+                    onClick = onDismiss,
+                    variant = ChuButtonVariant.Ghost,
+                    bracketed = true,
+                    borderColor = colors.textMuted,
+                    contentPadding = PaddingValues(6.dp),
+                ) {
+                    ChuText("x", style = typography.label, color = colors.textMuted)
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.88f)
-                    .background(colors.surfaceVariant)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    )
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .weight(1f)
+                    .verticalScroll(sheetScrollState),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ChuText("custom actions", style = typography.headline)
-                    ChuButton(
-                        onClick = onDismiss,
-                        variant = ChuButtonVariant.Ghost,
-                        bracketed = true,
-                        borderColor = colors.textMuted,
-                        contentPadding = PaddingValues(6.dp),
-                    ) {
-                        ChuText("x", style = typography.label, color = colors.textMuted)
+                draftItems.forEachIndexed { index, item ->
+                    key(item.id) {
+                        val isDragging = draggingItemId == item.id
+                        CustomActionSwipeRow(
+                            keyText = item.key,
+                            valueText = item.value,
+                            shortcut = item.shortcut,
+                            dragging = isDragging,
+                            dragOffsetPx = if (isDragging) dragOffsetPx else 0f,
+                            onEdit = {
+                                if (editingIndex == index) {
+                                    cancelEdit()
+                                } else {
+                                    keyInput = item.key
+                                    val decoded = decodeCustomActionValue(item.value)
+                                    enabledModifiers = decoded.modifiers
+                                    valueInput = decoded.text
+                                    shortcutInput = item.shortcut ?: ""
+                                    showModifierDropdown = true
+                                    showAddRow = true
+                                    editingIndex = index
+                                }
+                            },
+                            onDelete = {
+                                val nextItems = draftItems.filterIndexed { rowIndex, _ -> rowIndex != index }
+                                draftItems = nextItems
+                                persistDraft(nextItems)
+                                if (editingIndex == index) {
+                                    editingIndex = null
+                                    showAddRow = false
+                                    keyInput = ""
+                                    valueInput = ""
+                                    shortcutInput = ""
+                                    enabledModifiers = emptySet()
+                                    showModifierDropdown = false
+                                }
+                            },
+                            onReorderStart = {
+                                draggingItemId = item.id
+                                dragRemainderPx = 0f
+                                dragOffsetPx = 0f
+                                reorderDirty = false
+                            },
+                            onReorderDrag = reorder@{ deltaY ->
+                                val draggingId = draggingItemId ?: return@reorder
+                                dragRemainderPx += deltaY
+                                dragOffsetPx += deltaY
+                                while (dragRemainderPx >= reorderStepPx) {
+                                    val activeIndex = draftItems.indexOfFirst { it.id == draggingId }
+                                    if (activeIndex < 0) break
+                                    if (!moveDraftItem(activeIndex, 1)) break
+                                    dragRemainderPx -= reorderStepPx
+                                    dragOffsetPx -= reorderStepPx
+                                }
+                                while (dragRemainderPx <= -reorderStepPx) {
+                                    val activeIndex = draftItems.indexOfFirst { it.id == draggingId }
+                                    if (activeIndex < 0) break
+                                    if (!moveDraftItem(activeIndex, -1)) break
+                                    dragRemainderPx += reorderStepPx
+                                    dragOffsetPx += reorderStepPx
+                                }
+                            },
+                            onReorderEnd = {
+                                if (reorderDirty) {
+                                    persistDraft(draftItems)
+                                }
+                                draggingItemId = null
+                                dragRemainderPx = 0f
+                                dragOffsetPx = 0f
+                                reorderDirty = false
+                            },
+                        )
                     }
                 }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    draftItems.forEachIndexed { index, item ->
-                        key(item.id) {
-                            val isDragging = draggingItemId == item.id
-                            CustomActionSwipeRow(
-                                keyText = item.key,
-                                valueText = item.value,
-                                shortcut = item.shortcut,
-                                dragging = isDragging,
-                                dragOffsetPx = if (isDragging) dragOffsetPx else 0f,
-                                onEdit = {
-                                    if (editingIndex == index) {
-                                        cancelEdit()
-                                    } else {
-                                        keyInput = item.key
-                                        val decoded = decodeCustomActionValue(item.value)
-                                        enabledModifiers = decoded.modifiers
-                                        valueInput = decoded.text
-                                        shortcutInput = item.shortcut ?: ""
-                                        showModifierDropdown = true
-                                        showAddRow = true
-                                        editingIndex = index
-                                    }
-                                },
-                                onDelete = {
-                                    val nextItems = draftItems.filterIndexed { rowIndex, _ -> rowIndex != index }
-                                    draftItems = nextItems
-                                    persistDraft(nextItems)
-                                    if (editingIndex == index) {
-                                        editingIndex = null
-                                        showAddRow = false
-                                        keyInput = ""
-                                        valueInput = ""
-                                        shortcutInput = ""
-                                        enabledModifiers = emptySet()
-                                        showModifierDropdown = false
-                                    }
-                                },
-                                onReorderStart = {
-                                    draggingItemId = item.id
-                                    dragRemainderPx = 0f
-                                    dragOffsetPx = 0f
-                                    reorderDirty = false
-                                },
-                                onReorderDrag = reorder@{ deltaY ->
-                                    val draggingId = draggingItemId ?: return@reorder
-                                    dragRemainderPx += deltaY
-                                    dragOffsetPx += deltaY
-                                    while (dragRemainderPx >= reorderStepPx) {
-                                        val activeIndex = draftItems.indexOfFirst { it.id == draggingId }
-                                        if (activeIndex < 0) break
-                                        if (!moveDraftItem(activeIndex, 1)) break
-                                        dragRemainderPx -= reorderStepPx
-                                        dragOffsetPx -= reorderStepPx
-                                    }
-                                    while (dragRemainderPx <= -reorderStepPx) {
-                                        val activeIndex = draftItems.indexOfFirst { it.id == draggingId }
-                                        if (activeIndex < 0) break
-                                        if (!moveDraftItem(activeIndex, -1)) break
-                                        dragRemainderPx += reorderStepPx
-                                        dragOffsetPx += reorderStepPx
-                                    }
-                                },
-                                onReorderEnd = {
-                                    if (reorderDirty) {
-                                        persistDraft(draftItems)
-                                    }
-                                    draggingItemId = null
-                                    dragRemainderPx = 0f
-                                    dragOffsetPx = 0f
-                                    reorderDirty = false
-                                },
-                            )
-                        }
+                if (!showAddRow) {
+                    ChuButton(
+                        onClick = {
+                            editingIndex = null
+                            showAddRow = true
+                        },
+                        variant = ChuButtonVariant.Outlined,
+                        bracketed = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        ChuText("+ add", style = typography.label)
                     }
-
-                    if (!showAddRow) {
-                        ChuButton(
-                            onClick = {
-                                editingIndex = null
-                                showAddRow = true
-                            },
-                            variant = ChuButtonVariant.Outlined,
-                            bracketed = true,
-                            modifier = Modifier.fillMaxWidth(),
+                } else {
+                    ChuCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            ChuText("+ add", style = typography.label)
-                        }
-                    } else {
-                        ChuCard(modifier = Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
                             ChuTextField(
                                 value = keyInput,
                                 onValueChange = { keyInput = it },
@@ -340,7 +311,7 @@ internal fun TerminalCustomActionsEditorSheet(
                                     shortcutInput = updated.takeLast(1)
                                 },
                                 label = "Shortcut",
-                                placeholder = "single key for chuchu command",
+                                placeholder = "single key for kohi command",
                                 singleLine = true,
                                 autoFocus = false,
                             )
@@ -382,7 +353,7 @@ internal fun TerminalCustomActionsEditorSheet(
                                             ChuText(
                                                 modifier.label,
                                                 style = typography.labelSmall,
-                                                color = if (enabled) colors.onAccent else colors.textPrimary,
+                                                color = if (enabled) colors.onAccentFill else colors.textPrimary,
                                             )
                                         }
                                     }
@@ -391,17 +362,11 @@ internal fun TerminalCustomActionsEditorSheet(
 
                             ChuTextField(
                                 value = valueInput,
-                                onValueChange = { updated ->
-                                    if (updated.contains('\n') || updated.contains('\r')) {
-                                        valueInput = updated
-                                        registerDraftItem()
-                                    } else {
-                                        valueInput = updated
-                                    }
-                                },
+                                onValueChange = { updated -> valueInput = updated },
                                 label = "Value",
                                 placeholder = ":q",
                                 singleLine = false,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                                 autoFocus = false,
                                 modifier = Modifier.heightIn(min = 72.dp),
                             )
@@ -435,12 +400,9 @@ internal fun TerminalCustomActionsEditorSheet(
                         }
                     }
                 }
-
             }
         }
     }
-}
-
 }
 
 @Composable
@@ -463,7 +425,6 @@ private fun CustomActionSwipeRow(
     val maxSwipePx = with(density) { 120.dp.toPx() }
     val deleteThresholdPx = with(density) { 72.dp.toPx() }
     val offsetX = remember(keyText, valueText) { Animatable(0f) }
-    val cardShape = RectangleShape
 
     Box(
         modifier = Modifier

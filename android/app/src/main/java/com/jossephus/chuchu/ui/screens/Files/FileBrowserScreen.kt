@@ -4,7 +4,9 @@ import com.jossephus.chuchu.ui.components.KohiBackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,7 +41,9 @@ import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.ChuTextField
+import com.jossephus.chuchu.ui.screens.Queue.MachineStrip
 import com.jossephus.chuchu.ui.theme.ChuColors
+import com.jossephus.chuchu.ui.theme.ChuShapes
 import com.jossephus.chuchu.ui.theme.ChuTypography
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -143,7 +148,7 @@ fun FileBrowserScreen(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (segment == FilesSegment.Machine) {
-                MachineView(machine)
+                MachineStrip(state = machine, asPage = true, modifier = Modifier.fillMaxSize())
                 return@Box
             }
             when {
@@ -176,6 +181,8 @@ fun FileBrowserScreen(
                                                             FileEntryType.Directory,
                                                             FileEntryType.Symlink ->
                                                                 onOpenPath(entry.path)
+                                                            FileEntryType.File ->
+                                                                onOpenFile(entry)
                                                             else -> Unit
                                                         }
                                                     },
@@ -306,95 +313,133 @@ fun FileBrowserScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        if (segment == FilesSegment.File) {
+            Spacer(modifier = Modifier.height(8.dp))
 
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                ChuButton(
-                    onClick = {
-                        if (
-                            state.currentPath == "/" || state.currentPath == state.resolvedHomePath
-                        ) {
-                            onBackToTerminal()
-                        } else {
-                            onGoUp()
-                        }
-                    },
-                    variant = ChuButtonVariant.Ghost,
-                    bracketed = true,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ChuText("\u2190", style = typography.label, color = colors.textSecondary)
-                }
-
-                Box {
                     ChuButton(
-                        onClick = { showSortDropdown = true },
+                        onClick = {
+                            if (
+                                state.currentPath == "/" || state.currentPath == state.resolvedHomePath
+                            ) {
+                                onBackToTerminal()
+                            } else {
+                                onGoUp()
+                            }
+                        },
                         variant = ChuButtonVariant.Ghost,
                         bracketed = true,
+                        contentDescription = "Go up directory",
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     ) {
-                        ChuText("\u21C5", style = typography.label, color = colors.textSecondary)
+                        ChuText("\u2190", style = typography.label, color = colors.textSecondary)
                     }
-                    if (showSortDropdown) {
-                        Popup(
-                            onDismissRequest = { showSortDropdown = false },
-                            properties = PopupProperties(focusable = true),
+
+                    Box {
+                        ChuButton(
+                            onClick = { showSortDropdown = true },
+                            variant = ChuButtonVariant.Ghost,
+                            bracketed = true,
+                            contentDescription = "Sort files",
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         ) {
-                            Column(
-                                modifier =
-                                    Modifier.background(colors.background, RectangleShape)
-                                        .border(1.dp, colors.border, RectangleShape)
-                                        .padding(4.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ChuText("\u21C5", style = typography.label, color = colors.textSecondary)
+                        }
+                        if (showSortDropdown) {
+                            Popup(
+                                onDismissRequest = { showSortDropdown = false },
+                                properties = PopupProperties(focusable = true),
                             ) {
-                                FileSort.entries.forEach { sort ->
-                                    val isSelected = sort == state.sort
-                                    ChuButton(
-                                        onClick = {
-                                            onSelectSort(sort)
-                                            showSortDropdown = false
-                                        },
-                                        variant =
-                                            if (isSelected) ChuButtonVariant.Filled
-                                            else ChuButtonVariant.Ghost,
-                                        bracketed = true,
-                                        contentPadding =
-                                            PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    ) {
-                                        ChuText(
-                                            sort.name.lowercase(),
-                                            style = typography.label,
-                                            color =
-                                                if (isSelected) colors.onAccent
-                                                else colors.textMuted,
-                                        )
+                                Column(
+                                    modifier =
+                                        Modifier.background(colors.background, ChuShapes.Sharp)
+                                            .border(1.dp, colors.border, ChuShapes.Sharp)
+                                            .padding(4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    FileSort.entries.forEach { sort ->
+                                        val isSelected = sort == state.sort
+                                        ChuButton(
+                                            onClick = {
+                                                onSelectSort(sort)
+                                                showSortDropdown = false
+                                            },
+                                            variant =
+                                                if (isSelected) ChuButtonVariant.Filled
+                                                else ChuButtonVariant.Ghost,
+                                            bracketed = true,
+                                            contentPadding =
+                                                PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        ) {
+                                            ChuText(
+                                                sort.name.lowercase(),
+                                                style = typography.label,
+                                                color =
+                                                    if (isSelected) colors.onAccent
+                                                    else colors.textMuted,
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+
+                    ChuButton(
+                        onClick = onImportFile,
+                        variant = ChuButtonVariant.Ghost,
+                        bracketed = true,
+                        contentDescription = "Import file",
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        ChuText("\u2191", style = typography.label, color = colors.textSecondary)
+                    }
                 }
 
-                ChuButton(
-                    onClick = onImportFile,
-                    variant = ChuButtonVariant.Ghost,
-                    bracketed = true,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ChuText("\u2191", style = typography.label, color = colors.textSecondary)
+                    val parts = remember(state.currentPath) {
+                        state.currentPath.split('/').filter { it.isNotEmpty() }
+                    }
+                    ChuText(
+                        "/",
+                        style = typography.labelSmall,
+                        color = if (parts.isEmpty()) colors.accent else colors.textMuted,
+                        modifier = Modifier
+                            .clickable { onOpenPath("/") }
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                    )
+                    parts.forEachIndexed { idx, segmentName ->
+                        val target = "/" + parts.take(idx + 1).joinToString("/")
+                        val isLast = idx == parts.lastIndex
+                        ChuText(
+                            segmentName,
+                            style = typography.labelSmall,
+                            color = if (isLast) colors.accent else colors.textMuted,
+                            modifier = Modifier
+                                .clickable { onOpenPath(target) }
+                                .padding(horizontal = 3.dp, vertical = 4.dp),
+                        )
+                        if (!isLast) {
+                            ChuText("/", style = typography.labelSmall, color = colors.textMuted)
+                        }
+                    }
                 }
             }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            ChuText(state.currentPath, style = typography.labelSmall, color = colors.textMuted)
         }
     }
 }

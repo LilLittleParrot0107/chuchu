@@ -174,7 +174,7 @@ private fun KohiNavItem(
         Box(
             modifier = Modifier
                 .size(width = 56.dp, height = 34.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(10.dp)) // ui_slop:allow-shape
                 .background(animatedBgColor),
             contentAlignment = Alignment.Center,
         ) {
@@ -238,7 +238,8 @@ fun KohiNavShell(
     // xen vao giua cap man hinh nay.
     val isFullscreenTerminal =
         selectedRoute?.startsWith("terminal") == true ||
-            selectedRoute?.startsWith("session-queue") == true
+            selectedRoute?.startsWith("session-queue") == true ||
+            selectedRoute?.startsWith("session-files") == true
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         // 26/10: một nguồn ngưỡng duy nhất (xem ui/layout/WindowSize.kt).

@@ -1,61 +1,47 @@
 package com.jossephus.chuchu.ui.screens.Settings
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import com.jossephus.chuchu.ui.screens.Terminal.TerminalTabMode
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -63,10 +49,11 @@ import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuCard
-import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.ChuSwitch
+import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.ChuTextField
-import com.jossephus.chuchu.ui.terminal.AccessoryKeyItem
+import com.jossephus.chuchu.ui.components.KohiBottomSheet
+import com.jossephus.chuchu.ui.screens.Terminal.TerminalTabMode
 import com.jossephus.chuchu.ui.terminal.BuiltinCommand
 import com.jossephus.chuchu.ui.terminal.BuiltinShortcutStore
 import com.jossephus.chuchu.ui.terminal.KeyboardAccessoryBar
@@ -75,6 +62,7 @@ import com.jossephus.chuchu.ui.terminal.ResolvedAccessoryEntry
 import com.jossephus.chuchu.ui.terminal.TerminalAccessoryLayoutStore
 import com.jossephus.chuchu.ui.terminal.TerminalCustomKeyGroup
 import com.jossephus.chuchu.ui.theme.ChuColors
+import com.jossephus.chuchu.ui.theme.ChuShapes
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import kotlin.math.roundToInt
 
@@ -116,14 +104,6 @@ internal fun TerminalSettings(
         TerminalAccessoryLayoutStore.resolveSelectedLayout(currentAccessoryLayoutIds)
     }
     val density = LocalDensity.current
-
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        ChuText("── ", style = typography.labelSmall, color = colors.textMuted)
-        ChuText("TERMINAL", style = typography.labelSmall, color = colors.textMuted)
-        ChuText(" ", style = typography.labelSmall, color = colors.textMuted)
-        Box(modifier = Modifier.height(1.dp).background(colors.textMuted).fillMaxWidth())
-    }
-    Spacer(modifier = Modifier.height(12.dp))
 
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -273,9 +253,9 @@ internal fun TerminalSettings(
                     Column(
                         modifier = Modifier
                             .widthIn(min = with(density) { anchorBounds.width.toDp() })
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(ChuShapes.Tag)
                             .background(colors.surface)
-                            .border(1.dp, colors.border.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                            .border(1.dp, colors.border.copy(alpha = 0.7f), ChuShapes.Tag)
                             .padding(vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
@@ -322,7 +302,7 @@ internal fun TerminalSettings(
                         ChuText("accessory keys", style = typography.label)
                         ChuText(
                             if (selectedEntries.isEmpty()) "no keys enabled" else "${selectedEntries.size} keys enabled",
-                            style = typography.body,
+                            style = typography.bodySmall,
                             color = colors.textMuted,
                         )
                     }
@@ -384,7 +364,7 @@ internal fun TerminalSettings(
                 if (selectedEntries.isEmpty()) {
                     ChuText(
                         "choose the accessory keys you want in the terminal bar.",
-                        style = typography.body,
+                        style = typography.bodySmall,
                         color = colors.textSecondary,
                     )
                 } else {
@@ -420,7 +400,7 @@ internal fun TerminalSettings(
                         val actionCount = currentTerminalCustomKeyGroups.sumOf { it.actions.size }
                         ChuText(
                             if (actionCount == 0) "no custom actions" else "$actionCount actions",
-                            style = typography.body,
+                            style = typography.bodySmall,
                             color = colors.textMuted,
                         )
                     }
@@ -437,7 +417,7 @@ internal fun TerminalSettings(
 
                 ChuText(
                     "create quick keys.",
-                    style = typography.body,
+                    style = typography.bodySmall,
                     color = colors.textSecondary,
                 )
 
@@ -477,11 +457,11 @@ internal fun TerminalSettings(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        ChuText("chuchu commands", style = typography.label)
+                        ChuText("kohi commands", style = typography.label)
                         val boundCount = builtinShortcuts.count { it.value.isNotEmpty() }
                         ChuText(
                             if (boundCount == 0) "no shortcuts" else "$boundCount shortcuts",
-                            style = typography.body,
+                            style = typography.bodySmall,
                             color = colors.textMuted,
                         )
                     }
@@ -498,7 +478,7 @@ internal fun TerminalSettings(
 
                 ChuText(
                     "assign shortcut keys for builtin commands.",
-                    style = typography.body,
+                    style = typography.bodySmall,
                     color = colors.textSecondary,
                 )
             }
@@ -668,122 +648,96 @@ internal fun ChuchuCommandsEditorSheet(
         draft = newShortcuts
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(),
-            exit = fadeOut(),
+    if (!visible) return
+    KohiBottomSheet(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.82f)
+                .background(colors.surface)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.background.copy(alpha = 0.72f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss,
-                    ),
-            )
-        }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ChuText("kohi commands", style = typography.headline)
+                    ChuText(
+                        "empty key hides the command. overrides custom action shortcut keys.",
+                        style = typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                }
 
-        AnimatedVisibility(
-            visible = visible,
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it },
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
+                ChuButton(
+                    onClick = onDismiss,
+                    variant = ChuButtonVariant.Ghost,
+                    bracketed = true,
+                    borderColor = colors.textMuted,
+                    contentPadding = PaddingValues(6.dp),
+                ) {
+                    ChuText("x", style = typography.label, color = colors.textMuted)
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.surfaceVariant)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    )
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        ChuText("chuchu commands", style = typography.headline)
-                        ChuText(
-                            "empty key hides the command. overrides custom action shortcut keys.",
-                            style = typography.body,
-                            color = colors.textSecondary,
-                        )
-                    }
-
-                    ChuButton(
-                        onClick = onDismiss,
-                        variant = ChuButtonVariant.Ghost,
-                        bracketed = true,
-                        borderColor = colors.textMuted,
-                        contentPadding = PaddingValues(6.dp),
+                BuiltinCommand.entries.forEach { command ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ChuText("x", style = typography.label, color = colors.textMuted)
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    BuiltinCommand.entries.forEach { command ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                ChuText(command.label, style = typography.label)
-                                ChuText(
-                                    command.description,
-                                    style = typography.bodySmall,
-                                    color = colors.textMuted,
-                                )
-                            }
-                            ChuTextField(
-                                value = draft[command.id] ?: "",
-                                onValueChange = { setKey(command, it) },
-                                label = command.label,
-                                showLabel = false,
-                                placeholder = "key",
-                                singleLine = true,
-                                autoFocus = false,
-                                modifier = Modifier.width(64.dp),
+                        Column(modifier = Modifier.weight(1f)) {
+                            ChuText(command.label, style = typography.label)
+                            ChuText(
+                                command.description,
+                                style = typography.bodySmall,
+                                color = colors.textMuted,
                             )
                         }
+                        ChuTextField(
+                            value = draft[command.id] ?: "",
+                            onValueChange = { setKey(command, it) },
+                            label = command.label,
+                            showLabel = false,
+                            placeholder = "key",
+                            singleLine = true,
+                            autoFocus = false,
+                            modifier = Modifier.width(64.dp),
+                        )
                     }
                 }
+            }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ChuButton(
+                    onClick = { draft = BuiltinShortcutStore.defaults },
+                    variant = ChuButtonVariant.Outlined,
+                    bracketed = true,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    ChuButton(
-                        onClick = { draft = BuiltinShortcutStore.defaults },
-                        variant = ChuButtonVariant.Outlined,
-                        bracketed = true,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        ChuText("reset", style = typography.label)
-                    }
+                    ChuText("reset", style = typography.label)
+                }
 
-                    ChuButton(
-                        onClick = { onSave(draft) },
-                        bracketed = true,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        ChuText("save", style = typography.label, color = colors.onAccent)
-                    }
+                ChuButton(
+                    onClick = { onSave(draft) },
+                    variant = ChuButtonVariant.Filled,
+                    bracketed = true,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    ChuText("save", style = typography.label, color = colors.onAccentFill)
                 }
             }
         }
@@ -840,94 +794,66 @@ internal fun AccessoryLayoutEditorSheet(
         return true
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(),
-            exit = fadeOut(),
+    if (!visible) return
+    KohiBottomSheet(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.84f)
+                .background(colors.surface)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.background.copy(alpha = 0.72f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss,
-                    ),
-            )
-        }
-
-        AnimatedVisibility(
-            visible = visible,
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it },
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.82f)
-                    .background(colors.surfaceVariant)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    )
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top,
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ChuText("accessory keys", style = typography.headline)
+                    ChuText(
+                        "choose which keys appear in the bar.",
+                        style = typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                }
+
+                ChuButton(
+                    onClick = onDismiss,
+                    variant = ChuButtonVariant.Ghost,
+                    bracketed = true,
+                    borderColor = colors.textMuted,
+                    contentPadding = PaddingValues(6.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        ChuText("accessory keys", style = typography.headline)
+                    ChuText("x", style = typography.label, color = colors.textMuted)
+                }
+            }
+
+            ChuCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ChuText("preview", style = typography.label)
                         ChuText(
-                            "choose which keys appear in the bar.",
-                            style = typography.body,
-                            color = colors.textSecondary,
+                            if (selectedEntries.isEmpty()) "0" else selectedEntries.size.toString(),
+                            style = typography.labelSmall,
+                            color = colors.textMuted,
                         )
                     }
 
-                    ChuButton(
-                        onClick = onDismiss,
-                        variant = ChuButtonVariant.Ghost,
-                        bracketed = true,
-                        borderColor = colors.textMuted,
-                        contentPadding = PaddingValues(6.dp),
-                    ) {
-                        ChuText("x", style = typography.label, color = colors.textMuted)
-                    }
-                }
-
-                ChuCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            ChuText("preview", style = typography.label)
-                            ChuText(
-                                if (selectedEntries.isEmpty()) "0" else selectedEntries.size.toString(),
-                                style = typography.labelSmall,
-                                color = colors.textMuted,
-                            )
-                        }
-
-                        if (selectedEntries.isEmpty()) {
-                            ChuText(
-                                "no accessory keys selected.",
-                                style = typography.body,
-                                color = colors.textMuted,
-                            )
-                        } else {
+                    if (selectedEntries.isEmpty()) {
+                        ChuText(
+                            "no accessory keys selected.",
+                            style = typography.bodySmall,
+                            color = colors.textMuted,
+                        )
+                    } else {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -988,50 +914,50 @@ internal fun AccessoryLayoutEditorSheet(
 
                         ChuText(
                             "long-press a key in preview, then drag to place it where you want.",
-                            style = typography.body,
+                            style = typography.bodySmall,
                             color = colors.textMuted,
                         )
                     }
                 }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                allEntries.forEach { item ->
+                    val selected = item.id in draftSelectedIds
+                    AccessoryChooserRow(
+                        entry = item,
+                        selected = selected,
+                        onClick = { toggleEntry(item) },
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ChuButton(
+                    onClick = { draftSelectedIds = TerminalAccessoryLayoutStore.defaultLayoutIds() },
+                    variant = ChuButtonVariant.Outlined,
+                    bracketed = true,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    ChuText("reset", style = typography.label)
                 }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ChuButton(
+                    onClick = { onSave(draftSelectedIds) },
+                    variant = ChuButtonVariant.Filled,
+                    bracketed = true,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    allEntries.forEach { item ->
-                        val selected = item.id in draftSelectedIds
-                        AccessoryChooserRow(
-                            entry = item,
-                            selected = selected,
-                            onClick = { toggleEntry(item) },
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ChuButton(
-                        onClick = { draftSelectedIds = TerminalAccessoryLayoutStore.defaultLayoutIds() },
-                        variant = ChuButtonVariant.Outlined,
-                        bracketed = true,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        ChuText("reset", style = typography.label)
-                    }
-
-                    ChuButton(
-                        onClick = { onSave(draftSelectedIds) },
-                        bracketed = true,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        ChuText("save", style = typography.label, color = colors.onAccent)
-                    }
+                    ChuText("save", style = typography.label, color = colors.onAccentFill)
                 }
             }
         }

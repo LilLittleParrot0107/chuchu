@@ -14,11 +14,9 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.jossephus.chuchu.ui.components.KohiBackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,8 +33,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,12 +44,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import com.jossephus.chuchu.BuildConfig
 import com.jossephus.chuchu.model.HostProfile
 import com.jossephus.chuchu.service.agents.AgentNotifier
@@ -71,8 +69,21 @@ import com.jossephus.chuchu.ui.screens.Terminal.TerminalTabMode
 import com.jossephus.chuchu.ui.components.KohiTab
 import com.jossephus.chuchu.ui.terminal.TerminalCustomKeyGroup
 import com.jossephus.chuchu.ui.theme.ChuColors
+import com.jossephus.chuchu.ui.theme.ChuShapes
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import com.jossephus.chuchu.ui.theme.ThemeMode
+
+@Composable
+internal fun SettingsSectionHeader(label: String) {
+    val typography = ChuTypography.current
+    val colors = ChuColors.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        ChuText("── ", style = typography.labelSmall, color = colors.textMuted)
+        ChuText(label, style = typography.labelSmall, color = colors.textMuted)
+        ChuText(" ", style = typography.labelSmall, color = colors.textMuted)
+        Box(modifier = Modifier.height(1.dp).background(colors.textMuted).fillMaxWidth())
+    }
+}
 
 enum class SettingsCategory(val label: String) {
     General("general"),
@@ -133,6 +144,8 @@ fun SettingsScreen(
     hostLinkState: HostLinkState = HostLinkState.Disconnected,
     availableHosts: List<HostProfile> = emptyList(),
     onReconnectHostLink: () -> Unit = {},
+    webPortalUrl: String = "",
+    onWebPortalUrlChanged: (String) -> Unit = {},
     backupViewModel: SettingsBackupViewModel? = null,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -145,18 +158,10 @@ fun SettingsScreen(
     var showChuchuCommandsEditor by remember { mutableStateOf(false) }
     var showBackupSheet by remember { mutableStateOf(false) }
 
-    KohiBackHandler(enabled = true) {
-        when {
-            showBackupSheet -> {
-                backupViewModel?.dismissSheet()
-                showBackupSheet = false
-            }
-            showCustomActionEditor -> showCustomActionEditor = false
-            showChuchuCommandsEditor -> showChuchuCommandsEditor = false
-            showAccessoryEditor -> showAccessoryEditor = false
-            else -> onBack()
-        }
-    }
+    KohiBackHandler(
+        enabled = !showBackupSheet && !showCustomActionEditor && !showChuchuCommandsEditor && !showAccessoryEditor,
+        onBack = onBack,
+    )
 
     Box(
         modifier = modifier
@@ -257,6 +262,8 @@ fun SettingsScreen(
                                 hostLinkState = hostLinkState,
                                 availableHosts = availableHosts,
                                 onReconnectHostLink = onReconnectHostLink,
+                                webPortalUrl = webPortalUrl,
+                                onWebPortalUrlChanged = onWebPortalUrlChanged,
                                 onOpenBackup = { showBackupSheet = true },
                             )
                             SettingsCategory.Terminal -> TerminalSettings(
@@ -357,18 +364,18 @@ private fun GeneralSettings(
     hostLinkState: HostLinkState = HostLinkState.Disconnected,
     availableHosts: List<HostProfile> = emptyList(),
     onReconnectHostLink: () -> Unit = {},
+    webPortalUrl: String = "",
+    onWebPortalUrlChanged: (String) -> Unit = {},
     onOpenBackup: () -> Unit = {},
 ) {
     val typography = ChuTypography.current
     val colors = ChuColors.current
-    // 13/10: kiểm tra miễn tối ưu pin — về lại Settings (từ dialog hệ thống) là đọc lại.
     val context = LocalContext.current
     var batteryExempt by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
     var alarmsOk by remember { mutableStateOf(canScheduleExactAlarms(context)) }
     var bubblesOn by remember { mutableStateOf(AgentNotifier.bubblesAllowed(context)) }
     var pushToken by remember { mutableStateOf(KohiFcm.token(context)) }
-    // Android 13+: bật watch mà chưa cấp POST_NOTIFICATIONS thì AgentWatch.start()
-    // return im lặng. Xin quyền ngay tại công tắc, và chỉ bật khi được cấp.
+    var portalDraft by remember(webPortalUrl) { mutableStateOf(webPortalUrl) }
     val notifPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted -> onAgentAlertsEnabledChanged(granted) }
@@ -389,213 +396,33 @@ private fun GeneralSettings(
         pushToken = KohiFcm.token(context)
         onPauseOrDispose {}
     }
-    ThemeSelectorSection(
-        darkThemeName = currentTheme,
-        onDarkThemeSelected = onThemeSelected,
-        lightThemeName = lightThemeName,
-        onLightThemeSelected = onLightThemeSelected,
-        themeMode = themeMode,
-        onThemeModeChanged = onThemeModeChanged,
-    )
-    Spacer(modifier = Modifier.height(16.dp))
-    FontSelectorSection(
-        currentFont = currentFont,
-        onFontSelected = onFontSelected,
-    )
-    Spacer(modifier = Modifier.height(16.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        ChuText("── ", style = typography.labelSmall, color = colors.textMuted)
-        ChuText("STARTUP", style = typography.labelSmall, color = colors.textMuted)
-        ChuText(" ", style = typography.labelSmall, color = colors.textMuted)
-        Box(modifier = Modifier.height(1.dp).background(colors.textMuted).fillMaxWidth())
-    }
+
+    // 1. CONNECTION
+    SettingsSectionHeader("CONNECTION")
     Spacer(modifier = Modifier.height(12.dp))
-    ChuText("tab on launch", style = typography.label)
+    ChuTextField(
+        value = portalDraft,
+        onValueChange = { portalDraft = it },
+        label = "File & dashboard portal URL",
+        placeholder = "https://host.tailnet.ts.net/home/",
+        singleLine = true,
+        autoFocus = false,
+        modifier = Modifier.fillMaxWidth(),
+    )
     Spacer(modifier = Modifier.height(6.dp))
-    StartTabPills(startTab = startTab, onStartTabChanged = onStartTabChanged)
-    Spacer(modifier = Modifier.height(4.dp))
-    ChuText("applies next time kohi opens.", style = typography.bodySmall, color = colors.textMuted)
-    Spacer(modifier = Modifier.height(16.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        ChuText("── ", style = typography.labelSmall, color = colors.textMuted)
-        ChuText("SECURITY", style = typography.labelSmall, color = colors.textMuted)
-        ChuText(" ", style = typography.labelSmall, color = colors.textMuted)
-        Box(modifier = Modifier.height(1.dp).background(colors.textMuted).fillMaxWidth())
-    }
-    Spacer(modifier = Modifier.height(12.dp))
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
     ) {
-        ChuText("lock app on open", style = typography.label)
-        ChuSwitch(checked = appLockEnabled, onCheckedChange = onAppLockEnabledChanged)
-    }
-    Spacer(modifier = Modifier.height(20.dp))
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ChuText("verify before server connect", style = typography.label)
-        ChuSwitch(checked = requireAuthOnConnect, onCheckedChange = onRequireAuthOnConnectChanged)
-    }
-    Spacer(modifier = Modifier.height(4.dp))
-    ChuText("use biometrics or device PIN/pattern.", style = typography.bodySmall, color = colors.textMuted)
-    Spacer(modifier = Modifier.height(16.dp))
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ChuText("ssh hosts & keys backup", style = typography.label)
         ChuButton(
-            onClick = onOpenBackup,
+            onClick = { onWebPortalUrlChanged(portalDraft) },
+            enabled = portalDraft.trim() != webPortalUrl.trim(),
             variant = ChuButtonVariant.Outlined,
-            bracketed = true,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-        ) {
-            ChuText("manage", style = typography.label)
-        }
-    }
-    Spacer(modifier = Modifier.height(4.dp))
-    ChuText("encrypted export/import.", style = typography.bodySmall, color = colors.textMuted)
-    Spacer(modifier = Modifier.height(16.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        ChuText("── ", style = typography.labelSmall, color = colors.textMuted)
-        ChuText("AGENT ALERTS", style = typography.labelSmall, color = colors.textMuted)
-        ChuText(" ", style = typography.labelSmall, color = colors.textMuted)
-        Box(modifier = Modifier.height(1.dp).background(colors.textMuted).fillMaxWidth())
-    }
-    Spacer(modifier = Modifier.height(12.dp))
-    // 13/10: user chốt switch — tắt = hành vi app cũ (không trực nền, không thông báo).
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ChuText("watch in background", style = typography.label)
-        ChuSwitch(checked = agentAlertsEnabled, onCheckedChange = toggleAlerts)
-    }
-    Spacer(modifier = Modifier.height(4.dp))
-    ChuText(
-        "needs-you & finished bubbles while kohi is not on screen.",
-        style = typography.bodySmall,
-        color = colors.textMuted,
-    )
-    if (agentAlertsEnabled && !NotificationManagerCompat.from(context).areNotificationsEnabled()) {
-        Spacer(modifier = Modifier.height(6.dp))
-        ChuText(
-            "notifications are blocked — tap to open system settings",
-            style = typography.bodySmall,
-            color = colors.warning,
-            modifier = Modifier.clickable { openNotificationSettings(context) },
-        )
-    }
-    // FCM wakeup: notification/bubble vẫn do kohi tự dựng.
-    if (agentAlertsEnabled) {
-        Spacer(modifier = Modifier.height(8.dp))
-        ChuText("push · FCM", style = typography.label)
-        ChuText(
-            if (pushToken != null) "registered via Google Play Services"
-            else "waiting for FCM token",
-            style = typography.bodySmall,
-            color = if (pushToken != null) colors.success else colors.textMuted,
-        )
-    }
-    // 13/10 (user: "thông báo đã xong chỉ đến khi vào app"): OriginOS/doze bóp mạng nền khi
-    // ngủ sâu → vòng trực 25s treo, alert nổ trễ lúc mở app. Miễn tối ưu pin = app được dùng
-    // mạng trong doze → thông báo nổ đúng lúc agent xong, không phải lúc cầm máy lên.
-    if (agentAlertsEnabled && !batteryExempt) {
-        Spacer(modifier = Modifier.height(8.dp))
-        ChuButton(
-            onClick = { requestIgnoreBatteryOptimizations(context) },
-            variant = ChuButtonVariant.Outlined,
-            bracketed = true,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-        ) {
-            ChuText("allow background", style = typography.label)
-        }
-        Spacer(modifier = Modifier.height(4.dp))
-        ChuText(
-            "without this, OriginOS can hold alerts back until you open the app.",
-            style = typography.bodySmall,
-            color = colors.textMuted,
-        )
-    }
-    // 13/10: nhịp trực nền bằng ALARM — chưa cấp quyền exact thì máy idle có thể trễ vài
-    // phút; nút này mở màn cấp quyền "Alarms & reminders" của hệ thống.
-    if (agentAlertsEnabled && !alarmsOk) {
-        Spacer(modifier = Modifier.height(8.dp))
-        ChuButton(
-            onClick = { requestExactAlarms(context) },
-            variant = ChuButtonVariant.Outlined,
-            bracketed = true,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-        ) {
-            ChuText("allow alarms", style = typography.label)
-        }
-        Spacer(modifier = Modifier.height(4.dp))
-        ChuText(
-            "keeps the background check on time while the phone sleeps.",
-            style = typography.bodySmall,
-            color = colors.textMuted,
-        )
-    }
-    // 14/10 (user: "bubble vẫn chưa được — tạo switch allow bubble như Messenger"):
-    // quyền bong bóng là cài đặt CỦA HỆ THỐNG, app không tự bật được (Messenger cũng vậy)
-    // — switch này hiện trạng thái thật (channel.canBubble) và mở màn Bubbles của hệ thống.
-    if (agentAlertsEnabled) {
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                ChuText("bubbles", style = typography.label)
-                ChuText(
-                    if (bubblesOn) "on — alerts pop as bubbles"
-                    else "off — opens Android's bubble settings for kohi",
-                    style = typography.bodySmall,
-                    color = colors.textMuted,
-                )
-            }
-            ChuSwitch(checked = bubblesOn, onCheckedChange = { openBubbleSettings(context) })
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                ChuText("bubble window", style = typography.label)
-                ChuText(
-                    if (bubbleWindowEnabled) "on — alerts attach a bubble window"
-                    else "off — notifications only (use when the ROM will not open bubbles)",
-                    style = typography.bodySmall,
-                    color = colors.textMuted,
-                )
-            }
-            ChuSwitch(checked = bubbleWindowEnabled, onCheckedChange = onBubbleWindowEnabledChanged)
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        ChuButton(
-            onClick = { AgentNotifier.postTestAlert(context) },
-            variant = ChuButtonVariant.Ghost,
             bracketed = true,
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
         ) {
-            ChuText("send test bubble", style = typography.label, color = colors.textMuted)
+            ChuText("save url", style = typography.label)
         }
-    }
-    Spacer(modifier = Modifier.height(16.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        ChuText("── ", style = typography.labelSmall, color = colors.textMuted)
-        ChuText("HOST LINK (herdr-host)", style = typography.labelSmall, color = colors.textMuted)
-        ChuText(" ", style = typography.labelSmall, color = colors.textMuted)
-        Box(modifier = Modifier.height(1.dp).background(colors.textMuted).fillMaxWidth())
     }
     Spacer(modifier = Modifier.height(12.dp))
     Row(
@@ -604,7 +431,7 @@ private fun GeneralSettings(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            ChuText("hostwire/1", style = typography.label)
+            ChuText("Host Link · file/log bridge", style = typography.label)
             val statusLabel = when (hostLinkState) {
                 is HostLinkState.Connected -> "connected · ${hostLinkState.hostLabel}"
                 is HostLinkState.Connecting -> "connecting · ${hostLinkState.hostLabel}"
@@ -665,6 +492,199 @@ private fun GeneralSettings(
     }
     Spacer(modifier = Modifier.height(16.dp))
     TailnetSettingsSection()
+
+    // 2. ALERTS & BUBBLES
+    Spacer(modifier = Modifier.height(16.dp))
+    SettingsSectionHeader("ALERTS & BUBBLES")
+    Spacer(modifier = Modifier.height(12.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChuText("watch in background", style = typography.label)
+        ChuSwitch(checked = agentAlertsEnabled, onCheckedChange = toggleAlerts)
+    }
+    Spacer(modifier = Modifier.height(4.dp))
+    ChuText(
+        "needs-you & finished bubbles while kohi is not on screen.",
+        style = typography.bodySmall,
+        color = colors.textMuted,
+    )
+    if (agentAlertsEnabled && !NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+        Spacer(modifier = Modifier.height(6.dp))
+        ChuText(
+            "notifications are blocked",
+            style = typography.bodySmall,
+            color = colors.warning,
+        )
+    }
+    Spacer(modifier = Modifier.height(8.dp))
+    ChuButton(
+        onClick = { openNotificationSettings(context) },
+        variant = ChuButtonVariant.Outlined,
+        bracketed = true,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        ChuText("open system settings", style = typography.label)
+    }
+    if (agentAlertsEnabled) {
+        Spacer(modifier = Modifier.height(8.dp))
+        ChuText("push · FCM", style = typography.label)
+        ChuText(
+            if (pushToken != null) "registered via Google Play Services"
+            else "waiting for FCM token",
+            style = typography.bodySmall,
+            color = if (pushToken != null) colors.success else colors.textMuted,
+        )
+    }
+    if (agentAlertsEnabled && !batteryExempt) {
+        Spacer(modifier = Modifier.height(8.dp))
+        ChuButton(
+            onClick = { requestIgnoreBatteryOptimizations(context) },
+            variant = ChuButtonVariant.Outlined,
+            bracketed = true,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            ChuText("allow background", style = typography.label)
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        ChuText(
+            "without this, battery optimization can hold alerts back until you open kohi.",
+            style = typography.bodySmall,
+            color = colors.textMuted,
+        )
+    }
+    if (agentAlertsEnabled && !alarmsOk) {
+        Spacer(modifier = Modifier.height(8.dp))
+        ChuButton(
+            onClick = { requestExactAlarms(context) },
+            variant = ChuButtonVariant.Outlined,
+            bracketed = true,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            ChuText("allow alarms", style = typography.label)
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        ChuText(
+            "keeps the background check on time while the phone sleeps.",
+            style = typography.bodySmall,
+            color = colors.textMuted,
+        )
+    }
+    if (agentAlertsEnabled) {
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                ChuText("bubbles", style = typography.label)
+                ChuText(
+                    if (bubblesOn) "on — alerts pop as bubbles"
+                    else "off — opens Android's bubble settings for kohi",
+                    style = typography.bodySmall,
+                    color = colors.textMuted,
+                )
+            }
+            ChuSwitch(checked = bubblesOn, onCheckedChange = { openBubbleSettings(context) })
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                ChuText("bubble window", style = typography.label)
+                ChuText(
+                    if (bubbleWindowEnabled) "on — alerts attach a bubble window"
+                    else "off — notifications only (use when the ROM will not open bubbles)",
+                    style = typography.bodySmall,
+                    color = colors.textMuted,
+                )
+            }
+            ChuSwitch(checked = bubbleWindowEnabled, onCheckedChange = onBubbleWindowEnabledChanged)
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        ChuButton(
+            onClick = { AgentNotifier.postTestAlert(context) },
+            variant = ChuButtonVariant.Ghost,
+            bracketed = true,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            ChuText("send test bubble", style = typography.label, color = colors.textMuted)
+        }
+    }
+
+    // 3. SECURITY & BACKUP
+    Spacer(modifier = Modifier.height(16.dp))
+    SettingsSectionHeader("SECURITY & BACKUP")
+    Spacer(modifier = Modifier.height(12.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChuText("lock app on open", style = typography.label)
+        ChuSwitch(checked = appLockEnabled, onCheckedChange = onAppLockEnabledChanged)
+    }
+    Spacer(modifier = Modifier.height(16.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChuText("verify before server connect", style = typography.label)
+        ChuSwitch(checked = requireAuthOnConnect, onCheckedChange = onRequireAuthOnConnectChanged)
+    }
+    Spacer(modifier = Modifier.height(4.dp))
+    ChuText("use biometrics or device PIN/pattern.", style = typography.bodySmall, color = colors.textMuted)
+    Spacer(modifier = Modifier.height(16.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChuText("ssh hosts & keys backup", style = typography.label)
+        ChuButton(
+            onClick = onOpenBackup,
+            variant = ChuButtonVariant.Outlined,
+            bracketed = true,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            ChuText("manage", style = typography.label)
+        }
+    }
+    Spacer(modifier = Modifier.height(4.dp))
+    ChuText("encrypted export/import.", style = typography.bodySmall, color = colors.textMuted)
+
+    // 4. APPEARANCE
+    Spacer(modifier = Modifier.height(16.dp))
+    SettingsSectionHeader("APPEARANCE")
+    Spacer(modifier = Modifier.height(12.dp))
+    ThemeSelectorSection(
+        darkThemeName = currentTheme,
+        onDarkThemeSelected = onThemeSelected,
+        lightThemeName = lightThemeName,
+        onLightThemeSelected = onLightThemeSelected,
+        themeMode = themeMode,
+        onThemeModeChanged = onThemeModeChanged,
+    )
+    Spacer(modifier = Modifier.height(16.dp))
+    FontSelectorSection(
+        currentFont = currentFont,
+        onFontSelected = onFontSelected,
+    )
+    Spacer(modifier = Modifier.height(16.dp))
+    ChuText("tab on launch", style = typography.label)
+    Spacer(modifier = Modifier.height(6.dp))
+    StartTabPills(startTab = startTab, onStartTabChanged = onStartTabChanged)
+    Spacer(modifier = Modifier.height(4.dp))
+    ChuText("applies next time kohi opens.", style = typography.bodySmall, color = colors.textMuted)
+
+    // 5. UPDATES
     Spacer(modifier = Modifier.height(16.dp))
     AppUpdateSection()
 }
@@ -686,12 +706,7 @@ private fun AppUpdateSection() {
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var downloadedApk by remember { mutableStateOf<File?>(null) }
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        ChuText("── ", style = typography.labelSmall, color = colors.textMuted)
-        ChuText("APP UPDATE", style = typography.labelSmall, color = colors.textMuted)
-        ChuText(" ", style = typography.labelSmall, color = colors.textMuted)
-        Box(modifier = Modifier.height(1.dp).background(colors.textMuted).fillMaxWidth())
-    }
+    SettingsSectionHeader("UPDATES")
     Spacer(modifier = Modifier.height(12.dp))
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -747,7 +762,7 @@ private fun AppUpdateSection() {
             bracketed = true,
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
         ) {
-            ChuText(if (checking) "…" else "CHECK", style = typography.label)
+            ChuText(if (checking) "…" else "check", style = typography.label)
         }
     }
 
@@ -756,8 +771,8 @@ private fun AppUpdateSection() {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.surfaceVariant, RoundedCornerShape(4.dp))
-                .border(1.dp, colors.border, RoundedCornerShape(4.dp))
+                .background(colors.surfaceVariant, ChuShapes.Tag)
+                .border(1.dp, colors.border, ChuShapes.Tag)
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -783,22 +798,19 @@ private fun AppUpdateSection() {
                 )
             }
             if (downloading) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(ChuShapes.Tag)
+                        .background(colors.background),
+                ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .fillMaxWidth(fraction = (progressPct / 100f).coerceIn(0f, 1f))
                             .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(colors.background),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(fraction = (progressPct / 100f).coerceIn(0f, 1f))
-                                .height(6.dp)
-                                .background(colors.accent),
-                        )
-                    }
-                    ChuText("downloading $progressPct%", style = typography.labelSmall, color = colors.textMuted)
+                            .background(colors.accent),
+                    )
                 }
             }
             Row(
@@ -818,7 +830,7 @@ private fun AppUpdateSection() {
                                 )
                                 runCatching { context.startActivity(permIntent) }
                                 statusIsError = false
-                                statusText = "enable 'Install unknown apps', then tap INSTALL again"
+                                statusText = "enable 'Install unknown apps', then tap install again"
                                 return@ChuButton
                             }
                             runCatching {
@@ -833,7 +845,7 @@ private fun AppUpdateSection() {
                         bracketed = true,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     ) {
-                        ChuText("INSTALL", style = typography.label, color = colors.success)
+                        ChuText("install", style = typography.label, color = colors.success)
                     }
                 } else {
                     ChuButton(
@@ -869,7 +881,7 @@ private fun AppUpdateSection() {
                         bracketed = true,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     ) {
-                        ChuText(if (downloading) "$progressPct%" else "DOWNLOAD", style = typography.label)
+                        ChuText(if (downloading) "downloading $progressPct%" else "download", style = typography.label)
                     }
                 }
             }
@@ -891,7 +903,7 @@ private fun StartTabPills(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(ChuShapes.Input)
             .background(colors.surface),
     ) {
         KohiTab.entries.forEach { tab ->
@@ -907,7 +919,7 @@ private fun StartTabPills(
                 ChuText(
                     tab.contentDescription.lowercase(),
                     style = typography.label,
-                    color = if (isSelected) colors.background else colors.textSecondary,
+                    color = if (isSelected) colors.onAccentFill else colors.textSecondary,
                 )
             }
         }

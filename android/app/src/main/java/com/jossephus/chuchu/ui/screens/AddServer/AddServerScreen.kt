@@ -5,27 +5,27 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -39,11 +39,12 @@ import com.jossephus.chuchu.model.Transport
 import com.jossephus.chuchu.service.tailnet.looksLikeTailnetHost
 import com.jossephus.chuchu.ui.components.ChuButton
 import com.jossephus.chuchu.ui.components.ChuButtonVariant
-import com.jossephus.chuchu.ui.components.ChuDialog
 import com.jossephus.chuchu.ui.components.ChuSegmentedControl
 import com.jossephus.chuchu.ui.components.ChuSwitch
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.ChuTextField
+import com.jossephus.chuchu.ui.components.KohiCommandBand
+import com.jossephus.chuchu.ui.components.rememberTallSafeInsets
 import com.jossephus.chuchu.ui.screens.Settings.TailnetSignInPrompt
 import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
@@ -62,20 +63,40 @@ fun AddServerScreen(
 
     val scrollState = rememberScrollState()
     val context = LocalContext.current
+    val tallInsets = rememberTallSafeInsets()
+    val extraConfiguredCount = remember(form.requireAuthOnConnect, form.multiplexer, form.postConnectCommand) {
+        (if (form.requireAuthOnConnect) 1 else 0) +
+            (if (form.multiplexer != null) 1 else 0) +
+            (if (form.postConnectCommand.isNotBlank()) 1 else 0)
+    }
     var showAdditionalSettings by remember { mutableStateOf(false) }
+    var initializedAdditional by remember(form.id) { mutableStateOf(false) }
+    LaunchedEffect(form.id, extraConfiguredCount) {
+        if (!initializedAdditional && form.id != null) {
+            if (extraConfiguredCount > 0) showAdditionalSettings = true
+            initializedAdditional = true
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .verticalScroll(scrollState)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .windowInsetsPadding(tallInsets),
     ) {
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            ChuText("$ ", style = typography.headline, color = colors.textMuted)
-            ChuText(if (form.id != null) "edit server" else "add server", style = typography.headline)
-        }
+        KohiCommandBand(
+            title = if (form.id != null) "EDIT SERVER" else "ADD SERVER",
+            onBack = onBack,
+            containerColor = colors.background,
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
 
         SectionHeader("CONNECTION")
         ChuTextField(
@@ -131,8 +152,6 @@ fun AddServerScreen(
             )
         }
 
-        SectionDivider()
-
         SectionHeader("TRANSPORT")
         ChuSegmentedControl(
             options = listOf(Transport.SSH, Transport.TailscaleSSH, Transport.Mosh),
@@ -153,17 +172,10 @@ fun AddServerScreen(
         }
         TailnetSignInPrompt(enabled = form.transport == Transport.TailscaleSSH || looksLikeTailnetHost(form.host))
 
-        SectionDivider()
-
         SectionHeader("AUTHENTICATION")
         val authOptions = when (form.transport) {
             Transport.TailscaleSSH -> listOf(AuthMethod.Password, AuthMethod.Key, AuthMethod.None)
             else -> listOf(AuthMethod.Password, AuthMethod.Key)
-        }
-        if (form.authMethod == AuthMethod.None && form.transport != Transport.TailscaleSSH) {
-            androidx.compose.runtime.SideEffect {
-                vm.updateAuthMethod(AuthMethod.Password)
-            }
         }
         val segmentSelected = if (form.authMethod == AuthMethod.KeyWithPassphrase) AuthMethod.Key else form.authMethod
         ChuSegmentedControl(
@@ -194,6 +206,7 @@ fun AddServerScreen(
                 KeyAuthSection(
                     form = form,
                     keys = keys,
+                    onSelectKey = vm::selectKey,
                     onGenerate = { vm.generateKey(form.name) },
                     onCopyPublicKey = {
                         if (form.publicKeyOpenSsh.isBlank()) {
@@ -208,7 +221,7 @@ fun AddServerScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     ChuSwitch(
                         checked = form.authMethod == AuthMethod.KeyWithPassphrase,
@@ -245,25 +258,21 @@ fun AddServerScreen(
             }
         }
 
-        SectionDivider()
-
-        Row(
+        ChuButton(
+            onClick = { showAdditionalSettings = !showAdditionalSettings },
+            variant = ChuButtonVariant.Outlined,
+            bracketed = true,
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
         ) {
-            ChuButton(
-                onClick = { showAdditionalSettings = !showAdditionalSettings },
-                variant = ChuButtonVariant.Outlined,
-                bracketed = true,
-            ) {
-                ChuText("additional settings", style = typography.label)
-            }
+            val countTag = if (extraConfiguredCount > 0) " ($extraConfiguredCount)" else ""
+            val arrow = if (showAdditionalSettings) "▴" else "▾"
+            ChuText("additional settings$countTag $arrow", style = typography.label)
         }
         if (showAdditionalSettings) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 ChuText("require biometric auth", style = typography.label)
                 ChuSwitch(
@@ -271,17 +280,15 @@ fun AddServerScreen(
                     onCheckedChange = vm::updateRequireAuthOnConnect,
                 )
             }
-            SectionDivider()
             MultiplexerSection(
+                transport = form.transport,
                 selected = form.multiplexer,
                 onSelect = vm::updateMultiplexer,
             )
-            SectionDivider()
             PostConnectActionSection(
                 command = form.postConnectCommand,
                 onCommandChange = vm::updatePostConnectCommand,
             )
-            SectionDivider()
         }
 
         val canTest = form.host.isNotBlank() && form.username.isNotBlank()
@@ -307,34 +314,39 @@ fun AddServerScreen(
                 color = colors.error,
             )
         }
+        val missingHint = when {
+            form.name.isBlank() -> "Enter a name to save."
+            form.host.isBlank() -> "Enter a host address to save."
+            form.username.isBlank() -> "Enter a username to save."
+            (form.authMethod == AuthMethod.Key || form.authMethod == AuthMethod.KeyWithPassphrase) &&
+                (form.keyId == null || form.privateKeyPem.isBlank()) -> "Select or generate an SSH key to save."
+            else -> null
+        }
+        if (missingHint != null) {
+            ChuText(missingHint, style = typography.bodySmall, color = colors.textMuted)
+        }
         ChuButton(
             onClick = { vm.save(onBack) },
             enabled = form.canSave(),
-            variant = ChuButtonVariant.Outlined,
+            variant = ChuButtonVariant.Filled,
             bracketed = true,
-            borderColor = colors.accent,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            ChuText("save", style = typography.label, color = colors.accent)
+            ChuText(
+                "save",
+                style = typography.label,
+                color = if (form.canSave()) colors.onAccentFill else colors.disabledText,
+            )
+        }
         }
     }
-}
-
-@Composable
-private fun SectionDivider() {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(1.dp)
-            .background(ChuColors.current.border),
-    )
 }
 
 @Composable
 private fun SectionHeader(label: String) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
-    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
         ChuText("── ", style = typography.labelSmall, color = colors.textMuted)
         ChuText(label, style = typography.labelSmall, color = colors.textMuted)
         ChuText(" ", style = typography.labelSmall, color = colors.textMuted)
@@ -351,6 +363,7 @@ private fun SectionHeader(label: String) {
 private fun KeyAuthSection(
     form: AddServerForm,
     keys: List<com.jossephus.chuchu.model.SshKey>,
+    onSelectKey: (com.jossephus.chuchu.model.SshKey) -> Unit,
     onGenerate: () -> Unit,
     onCopyPublicKey: () -> Unit,
 ) {
@@ -358,11 +371,32 @@ private fun KeyAuthSection(
     val colors = ChuColors.current
     val selectedKey = keys.firstOrNull { it.id == form.keyId }
 
-    if (selectedKey != null) {
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            ChuText("● ", style = typography.body, color = colors.accent)
-            ChuText(selectedKey.name, style = typography.body, color = colors.textPrimary)
+    if (keys.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ChuText("saved keys", style = typography.labelSmall, color = colors.textMuted)
+            keys.forEach { key ->
+                val isSelected = key.id == form.keyId
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (isSelected) colors.accent.copy(alpha = 0.12f) else colors.surface)
+                        .clickable { onSelectKey(key) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChuText(
+                        "${if (isSelected) "●" else "○"} ${key.name}",
+                        style = typography.label,
+                        color = if (isSelected) colors.accent else colors.textPrimary,
+                    )
+                    ChuText(key.algorithm, style = typography.labelSmall, color = colors.textMuted)
+                }
+            }
         }
+    }
+
+    if (selectedKey != null) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -388,7 +422,7 @@ private fun KeyAuthSection(
         }
     } else {
         ChuText(
-            "generate an Ed25519 key, then copy the public key to ~/.ssh/authorized_keys on the remote host.",
+            "select an existing key above or generate an Ed25519 key, then copy its public key to ~/.ssh/authorized_keys on the remote host.",
             style = typography.bodySmall,
             color = colors.textMuted,
         )
@@ -408,18 +442,26 @@ private fun KeyAuthSection(
 private enum class MultiplexerOption(val type: MultiplexerType?) {
     Off(null),
     Tmux(MultiplexerType.Tmux),
-    Zellij(MultiplexerType.Zellij),
     Zmx(MultiplexerType.Zmx),
 }
 
 @Composable
 private fun MultiplexerSection(
+    transport: Transport,
     selected: MultiplexerType?,
     onSelect: (MultiplexerType?) -> Unit,
 ) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
     SectionHeader("SESSION PERSISTENCE")
+    if (transport == Transport.Mosh) {
+        ChuText(
+            "Session persistence is unavailable over Mosh.",
+            style = typography.bodySmall,
+            color = colors.textMuted,
+        )
+        return
+    }
     val options = MultiplexerOption.entries.toList()
     val selectedOption = options.firstOrNull { it.type == selected } ?: MultiplexerOption.Off
     ChuSegmentedControl(
@@ -427,12 +469,10 @@ private fun MultiplexerSection(
         labels = mapOf(
             MultiplexerOption.Off to "off",
             MultiplexerOption.Tmux to "tmux",
-            MultiplexerOption.Zellij to "zellij",
             MultiplexerOption.Zmx to "zmx",
         ),
         selected = selectedOption,
         onSelect = { onSelect(it.type) },
-        disabledOptions = setOf(MultiplexerOption.Zellij),
     )
 }
 

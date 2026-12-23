@@ -4,21 +4,28 @@ import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuSymbolsFontFamily
 import com.jossephus.chuchu.ui.theme.ChuTypography
+import com.jossephus.chuchu.ui.theme.ensureContrast
+import com.jossephus.chuchu.ui.theme.isLightColor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private typealias IconMap = Map<String, Pair<String, Color>>
 
 private data class YaziIcons(val dirs: IconMap, val files: IconMap, val exts: IconMap)
+
+private val EMPTY_ICONS = YaziIcons(emptyMap(), emptyMap(), emptyMap())
 
 // Matches one TOML entry: { name = "foo", text = "X", fg = "#aabbcc" }
 private val ENTRY_RE = Regex(
@@ -46,33 +53,31 @@ private fun loadIcons(context: Context, asset: String): YaziIcons = cache.getOrP
     YaziIcons(section("dirs"), section("files"), section("exts"))
 }
 
-private val DEFAULT_DIR = "" to Color(0xFF00BCD4)
-private val DEFAULT_FILE = "" to Color(0xFF6D8086)
-private val DEFAULT_LINK = "" to Color(0xFF00BCD4)
+private const val DEFAULT_DIR_GLYPH = "\uE5FF"
+private const val DEFAULT_FILE_GLYPH = "\uF15B"
+private const val DEFAULT_LINK_GLYPH = "\uF481"
 
 @Composable
 fun FileEntryIcon(entry: FileBrowserEntry, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val palette = ChuColors.current
     val background = palette.background
-    val asset = remember(palette.name, background) {
-        val nameSuggestsLight = palette.name.contains("light", ignoreCase = true)
-        if (nameSuggestsLight || background.luminance() >= 0.5f) {
-            "yazi-icons/theme-light.toml"
-        } else {
-            "yazi-icons/theme-dark.toml"
-        }
+    val asset = remember(background) {
+        if (background.isLightColor()) "yazi-icons/theme-light.toml" else "yazi-icons/theme-dark.toml"
     }
-    val icons = remember(context, asset) { loadIcons(context.applicationContext, asset) }
+    val icons by produceState(initialValue = synchronized(cache) { cache[asset] } ?: EMPTY_ICONS, context, asset) {
+        value = withContext(Dispatchers.IO) { loadIcons(context.applicationContext, asset) }
+    }
     val name = entry.name.lowercase()
     val ext = name.substringAfterLast('.', "")
 
-    val (glyph, color) = when (entry.type) {
-        FileEntryType.Directory -> icons.dirs[name] ?: DEFAULT_DIR
-        FileEntryType.File -> icons.files[name] ?: icons.exts[ext] ?: DEFAULT_FILE
-        FileEntryType.Symlink -> icons.files[name] ?: icons.exts[ext] ?: DEFAULT_LINK
-        FileEntryType.Other -> icons.exts[ext] ?: DEFAULT_FILE
+    val (glyph, rawColor) = when (entry.type) {
+        FileEntryType.Directory -> icons.dirs[name] ?: (DEFAULT_DIR_GLYPH to palette.accent)
+        FileEntryType.File -> icons.files[name] ?: icons.exts[ext] ?: (DEFAULT_FILE_GLYPH to palette.textMuted)
+        FileEntryType.Symlink -> icons.files[name] ?: icons.exts[ext] ?: (DEFAULT_LINK_GLYPH to palette.accentSecondary)
+        FileEntryType.Other -> icons.exts[ext] ?: (DEFAULT_FILE_GLYPH to palette.textMuted)
     }
+    val tint = remember(rawColor, background) { ensureContrast(rawColor, background, 3.0f) }
 
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         ChuText(
@@ -83,7 +88,7 @@ fun FileEntryIcon(entry: FileBrowserEntry, modifier: Modifier = Modifier) {
                 fontSize = 15.sp,
                 lineHeight = 16.sp,
             ),
-            color = color,
+            color = tint,
         )
     }
 }

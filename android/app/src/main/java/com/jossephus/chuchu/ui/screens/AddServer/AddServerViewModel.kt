@@ -146,10 +146,18 @@ class AddServerViewModel(
         }
     }
 
+    fun selectKey(key: SshKey) {
+        _form.value = _form.value.copy(
+            keyId = key.id,
+            privateKeyPem = key.privateKeyPem,
+            publicKeyOpenSsh = key.publicKeyOpenSsh,
+        )
+    }
+
     fun updateTransport(transport: Transport) {
         val current = _form.value
         val nextAuthMethod = when {
-            transport == Transport.SSH && current.authMethod == AuthMethod.None -> AuthMethod.Password
+            transport != Transport.TailscaleSSH && current.authMethod == AuthMethod.None -> AuthMethod.Password
             else -> current.authMethod
         }
         _form.value = current.copy(
@@ -202,7 +210,7 @@ class AddServerViewModel(
                         when (val result = hostKeyStore.check(host, port, algorithm, keyBytes)) {
                             is HostKeyCheck.Match -> true
                             is HostKeyCheck.Unknown -> {
-                                hostKeyError = "host key not verified — connect once to verify this host"
+                                hostKeyError = "host key not verified yet (${result.fingerprint}) — connect once from Hosts to trust it"
                                 false
                             }
                             is HostKeyCheck.Changed -> {

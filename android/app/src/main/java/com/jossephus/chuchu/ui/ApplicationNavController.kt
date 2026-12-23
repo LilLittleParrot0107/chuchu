@@ -63,8 +63,8 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -169,7 +169,7 @@ fun ApplicationNavController() {
             unlockPromptRequested = true
             requireUserVerification(
                 context = context,
-                title = "Unlock Chuchu",
+                title = "Unlock Kohi",
                 subtitle = "Authenticate to continue",
             ) { result ->
                 appUnlocked = result == VerificationResult.Success
@@ -325,19 +325,20 @@ fun ApplicationNavController() {
             // zombie dan vao terminal.
             if (tab == KohiTab.QUEUE) sharedQueueVm.homeRequests.request()
             navController.navigate(tab.route) {
-                popUpTo("servers") { saveState = true }
+                popUpTo(navController.graph.startDestinationId) { saveState = true }
                 launchSingleTop = true
                 restoreState = true
             }
         },
     ) {
+        val startDestination = when (startTab) {
+            KohiTab.HOSTS -> "servers"
+            KohiTab.DASHBOARD -> "dashboard"
+            KohiTab.QUEUE -> "queue?pane={pane}&mode={mode}"
+        }
         NavHost(
             navController = navController,
-            // startDestination LUÔN là "servers" (route phẳng): "queue" là route có tham
-            // số (queue?pane&mode) nên không dùng làm startDestination được. Tab khởi
-            // động (Setting → STARTUP) đạt bằng auto-navigate ngay sau frame đầu —
-            // đúng như user bấm tab, mọi contract popUpTo(servers) giữ nguyên.
-            startDestination = "servers",
+            startDestination = startDestination,
             enterTransition = {
                 val targetBase = targetState.destination.route?.substringBefore('?')
                 val initialBase = initialState.destination.route?.substringBefore('?')
@@ -476,6 +477,26 @@ fun ApplicationNavController() {
             )
         }
 
+        composable("session-files") {
+            val settingsRepo = SettingsRepository.getInstance(application)
+            val portalUrl by settingsRepo.webPortalUrl.collectAsStateWithLifecycle()
+            val hostLinkHostId by settingsRepo.hostLinkHostId.collectAsStateWithLifecycle()
+            val hostLinkState by sharedQueueVm.hostLinkState.collectAsStateWithLifecycle()
+            val hostCacheKey = "${hostLinkHostId}:${(hostLinkState as? com.jossephus.chuchu.service.hostwire.HostLinkState.Connected)?.hostLabel.orEmpty()}"
+            com.jossephus.chuchu.ui.screens.Web.WebPortalScreen(
+                url = portalUrl,
+                onClose = { navController.popBackStack() },
+                embedded = false,
+                onSearch = sharedQueueVm::searchFiles,
+                hostList = sharedQueueVm::listHostFiles,
+                hostSearch = sharedQueueVm::searchHostFiles,
+                hostRead = sharedQueueVm::readHostFile,
+                hostThumb = sharedQueueVm::fetchHostThumb,
+                hostWatchFile = sharedQueueVm::watchHostFile,
+                hostCacheKey = hostCacheKey,
+            )
+        }
+
         composable("settings") {
             val settingsRepo = SettingsRepository.getInstance(application)
             val backupViewModel: SettingsBackupViewModel = viewModel(
@@ -507,6 +528,7 @@ fun ApplicationNavController() {
             val hostLinkHostId by settingsRepo.hostLinkHostId.collectAsStateWithLifecycle()
             val hostLinkState by sharedQueueVm.hostLinkState.collectAsStateWithLifecycle()
             val availableHosts by sharedQueueVm.availableHosts.collectAsStateWithLifecycle()
+            val webPortalUrl by settingsRepo.webPortalUrl.collectAsStateWithLifecycle()
             SettingsScreen(
                 currentTheme = themeName,
                 currentFont = fontName,
@@ -567,6 +589,8 @@ fun ApplicationNavController() {
                 hostLinkState = hostLinkState,
                 availableHosts = availableHosts,
                 onReconnectHostLink = sharedQueueVm::reconnectHostLink,
+                webPortalUrl = webPortalUrl,
+                onWebPortalUrlChanged = settingsRepo::setWebPortalUrl,
                 backupViewModel = backupViewModel,
                 onBack = {
                     val currentRoute = navController.currentBackStackEntry?.destination?.route
@@ -604,7 +628,7 @@ fun ApplicationNavController() {
                     hostId = null,
                     openLocalShell = true,
                     onOpenSettings = { navController.navigate("settings") },
-                    onOpenWeb = { navController.navigate("queue?mode=files") { launchSingleTop = true } },
+                    onOpenWeb = { navController.navigate("session-files") { launchSingleTop = true } },
                     onOpenQueue = { pane ->
                         navController.navigate(sessionQueueRoute(pane))
                     },
@@ -631,7 +655,7 @@ fun ApplicationNavController() {
                 vm = vm,
                 hostId = id,
                 onOpenSettings = { navController.navigate("settings") },
-                onOpenWeb = { navController.navigate("queue?mode=files") { launchSingleTop = true } },
+                onOpenWeb = { navController.navigate("session-files") { launchSingleTop = true } },
                 onOpenQueue = { pane ->
                     navController.navigate(sessionQueueRoute(pane))
                 },
@@ -642,20 +666,6 @@ fun ApplicationNavController() {
         }
 
         }
-        // Tab khởi động (Setting → STARTUP, user 4/10): mở app là tới thẳng tab đã chọn.
-        // Chạy đúng MỘT lần sau frame đầu; nếu deep link (kohi-focus) đã chiếm màn thì
-        // currentDestination không còn là "servers" → nhường, không giật màn hình.
-        LaunchedEffect(Unit) {
-            if (startTab != KohiTab.HOSTS &&
-                navController.currentDestination?.route?.substringBefore('?') == "servers"
-            ) {
-                navController.navigate(startTab.route) {
-                    popUpTo("servers") { saveState = true }
-                    launchSingleTop = true
-                    restoreState = true
-                }
-            }
-        }
     }
         // Đang ở cửa sổ bubble mà đã ⤢ sang UI đầy đủ: lối quay về màn gọn.
         if (bubbleWindow) {
@@ -663,8 +673,8 @@ fun ApplicationNavController() {
                 label = "⤡ kohi",
                 onClick = { bubbleExpanded = false },
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
                     .padding(6.dp),
             )
         }
@@ -798,18 +808,19 @@ private fun LockedGate(blocked: Boolean, onRetry: () -> Unit) {
         androidx.compose.foundation.layout.Column(
             horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
         ) {
-            com.jossephus.chuchu.ui.components.ChuText("kohi đang khoá")
+            com.jossephus.chuchu.ui.components.ChuText("kohi is locked")
             if (blocked) {
                 androidx.compose.foundation.layout.Spacer(
                     androidx.compose.ui.Modifier.height(12.dp),
                 )
                 com.jossephus.chuchu.ui.components.ChuButton(
                     onClick = onRetry,
+                    variant = com.jossephus.chuchu.ui.components.ChuButtonVariant.Filled,
                     bracketed = true,
                 ) {
                     com.jossephus.chuchu.ui.components.ChuText(
-                        "Mở khoá",
-                        color = colors.onAccent,
+                        "unlock",
+                        color = colors.onAccentFill,
                     )
                 }
             }

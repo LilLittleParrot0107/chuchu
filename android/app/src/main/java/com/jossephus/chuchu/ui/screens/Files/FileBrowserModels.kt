@@ -1,5 +1,7 @@
 package com.jossephus.chuchu.ui.screens.Files
 
+import java.util.Locale
+
 enum class ConnectionTab {
     Terminal,
     Files,
@@ -55,9 +57,9 @@ data class FileBrowserUiState(
 fun formatFileSize(bytes: Long): String {
     return when {
         bytes < 1024 -> "$bytes b"
-        bytes < 1024 * 1024 -> "${"%.1f".format(bytes / 1024.0)} kb"
-        bytes < 1024 * 1024 * 1024 -> "${"%.1f".format(bytes / (1024.0 * 1024.0))} mb"
-        else -> "${"%.1f".format(bytes / (1024.0 * 1024.0 * 1024.0))} gb"
+        bytes < 1024 * 1024 -> "${String.format(Locale.US, "%.1f", bytes / 1024.0)} kb"
+        bytes < 1024 * 1024 * 1024 -> "${String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0))} mb"
+        else -> "${String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0 * 1024.0))} gb"
     }
 }
 
