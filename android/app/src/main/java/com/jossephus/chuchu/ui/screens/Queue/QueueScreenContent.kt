@@ -431,7 +431,7 @@ internal fun QueueComposer(
     val colors = ChuColors.current
     val type = ChuTypography.current
     val canSend = agent != null && (value.isNotBlank() || hasAttachments) && !sending
-    val inputShape = RoundedCornerShape(12.dp)
+    val inputShape = RoundedCornerShape(6.dp)
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
     // Màn CHAT bỏ "@agent": placeholder "Reply to <phiên>…" đã nói rõ người nhận,

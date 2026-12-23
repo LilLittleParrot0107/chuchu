@@ -988,7 +988,7 @@ fun QueueScreen(
                     agent = chatAgent,
                     sending = if (canQueueNow) false else composerBusy,
                     focusRequester = composerFocus,
-                    placeholder = "Reply to ${cleanSessionName(chat.name)}…",
+                    placeholder = "",
                     sendLabel = if (canQueueNow) "[QUEUE ↵]" else "[SEND ↵]",
                     showAgentMention = false,
                     onLongClickSend = { launchVoiceDictation() },
