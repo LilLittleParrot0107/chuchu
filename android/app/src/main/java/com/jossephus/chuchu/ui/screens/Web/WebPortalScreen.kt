@@ -208,7 +208,7 @@ fun WebPortalScreen(
     val imageEntries = remember(entries) {
         entries.filter { !it.isDir && it.name.substringAfterLast('.', "").lowercase() in THUMB_IMAGE_EXT }
     }
-    val showPhotosToggle = usedHostLink && hostThumb != null && imageEntries.isNotEmpty()
+    val showPhotosToggle = hostThumb != null && imageEntries.isNotEmpty()
     val showPhotosGrid = showPhotosToggle && photosMode
     val hostWatchFn = rememberUpdatedState(hostWatchFile)
     LaunchedEffect(usedHostLink) {

@@ -205,10 +205,14 @@ object HttpAcpApi {
         keeperId: String,
         text: String,
         images: List<AcpImageAttachment> = emptyList(),
+        echoId: String? = null,
     ): JSONObject {
         val payload = JSONObject()
             .put("id", keeperId)
             .put("text", text)
+        if (!echoId.isNullOrBlank()) {
+            payload.put("echo_id", echoId)
+        }
         if (images.isNotEmpty()) {
             val arr = JSONArray()
             for (img in images) {
@@ -511,6 +515,12 @@ class HttpAcpClient(
                         200 -> {
                             attempt = 0
                             readSseStream(response)
+                            if (synchronized(stateLock) { liveAccumulator.stopReason == "agent_exited" }) {
+                                permanentFailure = IOException(
+                                    synchronized(stateLock) { liveAccumulator.error ?: "Agent exited" },
+                                )
+                                break
+                            }
                         }
                         404 -> {
                             permanentFailure = HttpAcpException(404, "ACP session not found")
@@ -609,7 +619,9 @@ class HttpAcpClient(
         val obj = runCatching { JSONObject(data) }.getOrNull() ?: return
         when (eventName) {
             "summary" -> {
-                val summary = applySummary(obj, flush = true)
+                val isReconnect = obj.optBoolean("reconnect", false) ||
+                    synchronized(stateLock) { lastSeq > 0L }
+                val summary = applySummary(obj, flush = true, preserveTurnActive = isReconnect)
                 if (summary != null) onSummary?.invoke(summary)
             }
             "acp", "" -> {
@@ -692,14 +704,24 @@ class HttpAcpClient(
             }
             "_hub/user_echo" -> {
                 val text = params.optCleanString("text")
+                val echoId = params.optCleanString("echo_id")
                 val turnActive = params.optBoolean("turn_active", params.optBoolean("turnActive", true))
                 synchronized(stateLock) {
-                    if (text.isNotEmpty() && !lastItemMatchesEchoLocked(text)) {
+                    val alreadyEchoed = (echoId.isNotEmpty() && pendingEchoIds.remove(echoId)) ||
+                        recentItemMatchesEchoLocked(text)
+                    if (text.isNotEmpty() && !alreadyEchoed) {
                         liveAccumulator.appendUserEcho(text, nowMs = ts)
                     }
                     if (turnActive) {
                         liveAccumulator.markTurnStarted(nowMs = ts)
                     }
+                    publishStateNowLocked()
+                }
+            }
+            "_hub/gap" -> {
+                val missedFrom = params.optLong("missed_from", 0L)
+                synchronized(stateLock) {
+                    liveAccumulator.error = "Some older events (#$missedFrom+) were missed during reconnect"
                     publishStateNowLocked()
                 }
             }
@@ -834,12 +856,20 @@ class HttpAcpClient(
         }
     }
 
-    private fun lastItemMatchesEchoLocked(incomingText: String): Boolean {
-        val last = _state.value.items.lastOrNull() as? AcpTranscriptItem.User ?: return false
-        if (!last.isEcho) return false
-        val echo = last.text.trim()
+    private val pendingEchoIds = HashSet<String>()
+
+    private fun recentItemMatchesEchoLocked(incomingText: String): Boolean {
         val inc = incomingText.trim()
-        return echo == inc || (inc.isNotEmpty() && echo.startsWith(inc))
+        if (inc.isEmpty()) return false
+        val items = liveAccumulator.snapshot().items
+        val from = (items.size - 8).coerceAtLeast(0)
+        for (i in items.lastIndex downTo from) {
+            val user = items[i] as? AcpTranscriptItem.User ?: continue
+            if (!user.isEcho) continue
+            val echo = user.text.trim()
+            if (echo == inc || echo.startsWith(inc)) return true
+        }
+        return false
     }
 
     override suspend fun prompt(
@@ -861,12 +891,13 @@ class HttpAcpClient(
         }
         val echoId = synchronized(stateLock) {
             val id = liveAccumulator.appendUserEcho(echoText)
+            pendingEchoIds.add(id)
             liveAccumulator.markTurnStarted()
             publishStateNowLocked()
             id
         }
         return try {
-            val resp = HttpAcpApi.postPrompt(baseUrl, token, keeperId, text, images)
+            val resp = HttpAcpApi.postPrompt(baseUrl, token, keeperId, text, images, echoId = echoId)
             resp.optJSONObject("session")?.let { sessionObj ->
                 applySummary(sessionObj, flush = true, preserveTurnActive = true)?.let { onSummary?.invoke(it) }
             }
@@ -875,6 +906,7 @@ class HttpAcpClient(
             throw e
         } catch (e: HttpAcpException) {
             synchronized(stateLock) {
+                pendingEchoIds.remove(echoId)
                 if (e.code == 409) {
                     liveAccumulator.removeById(echoId)
                     liveAccumulator.turnActive = true
@@ -890,6 +922,7 @@ class HttpAcpClient(
             throw e
         } catch (t: Throwable) {
             synchronized(stateLock) {
+                pendingEchoIds.remove(echoId)
                 liveAccumulator.removeById(echoId)
                 if (liveAccumulator.stopReason != "agent_exited") {
                     liveAccumulator.markTurnEnded("error", error = t.message ?: "Prompt failed")
