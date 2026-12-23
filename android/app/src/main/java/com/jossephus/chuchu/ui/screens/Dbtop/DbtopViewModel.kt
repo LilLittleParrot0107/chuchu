@@ -226,12 +226,15 @@ data class DbtopUiState(
     val dashboardPage: Int = 0,
     val selectedPositionKey: String? = null,
     val spending: SpendingState? = null,
+    val spendingError: String? = null,
     /** flow.json (22/9): dòng USDC/USDT vào/ra ví chính; null = chưa tải được. */
     val flow: FlowState? = null,
     /** explorer.json: trend/gain cho tab WATCH. */
     val explorer: ExplorerState? = null,
-    /** options_advisor.json: bộ quét & dẫn dắt kèo option cho tab OPT (thay PROJ). */
+    val explorerError: String? = null,
+    /** options_advisor.json: bộ quét & dẫn dắt kèo option cho tab OPT. */
     val optionsAdvisor: OptionsAdvisorState? = null,
+    val optionsError: String? = null,
     val optSideFilter: OptionsSideFilter = OptionsSideFilter.ALL,
     val optExpiryFilter: String? = null,
     val optExecMode: OptionsExecMode = OptionsExecMode.MAKER,
@@ -445,20 +448,36 @@ class DbtopViewModel(
             AuxResults(spending.await(), flow.await(), options.await(), explorer.await()) to main.await()
         }
         val (aux, mainResult) = fetched
-        val spendingResult = aux.spending
-        if (spendingResult is JsonFileClient.FetchResult.Fresh) {
-            _ui.update { it.copy(spending = spendingResult.state) }
-            withContext(Dispatchers.IO) { cacheManager.saveAux("spending", spendingResult.raw) }
+        when (val spendingResult = aux.spending) {
+            is JsonFileClient.FetchResult.Fresh -> {
+                _ui.update { it.copy(spending = spendingResult.state, spendingError = null) }
+                withContext(Dispatchers.IO) { cacheManager.saveAux("spending", spendingResult.raw) }
+            }
+            is JsonFileClient.FetchResult.Failed -> {
+                val msg = spendingSrc.lastError.ifBlank { "fetch failed" }
+                _ui.update { it.copy(spendingError = msg) }
+            }
+            JsonFileClient.FetchResult.Unchanged -> {
+                _ui.update { it.copy(spendingError = null) }
+            }
         }
         val flowResult = aux.flow
         if (flowResult is JsonFileClient.FetchResult.Fresh) {
             _ui.update { it.copy(flow = flowResult.state) }
             withContext(Dispatchers.IO) { cacheManager.saveAux("flow", flowResult.raw) }
         }
-        val optionsResult = aux.options
-        if (optionsResult is JsonFileClient.FetchResult.Fresh) {
-            _ui.update { it.copy(optionsAdvisor = optionsResult.state) }
-            withContext(Dispatchers.IO) { cacheManager.saveAux("options_advisor", optionsResult.raw) }
+        when (val optionsResult = aux.options) {
+            is JsonFileClient.FetchResult.Fresh -> {
+                _ui.update { it.copy(optionsAdvisor = optionsResult.state, optionsError = null) }
+                withContext(Dispatchers.IO) { cacheManager.saveAux("options_advisor", optionsResult.raw) }
+            }
+            is JsonFileClient.FetchResult.Failed -> {
+                val msg = optionsSrc.lastError.ifBlank { "fetch failed" }
+                _ui.update { it.copy(optionsError = msg) }
+            }
+            JsonFileClient.FetchResult.Unchanged -> {
+                _ui.update { it.copy(optionsError = null) }
+            }
         }
         // 26/10 (user: "cả lô token cũng mất luôn"): tab WATCH trống cả danh sách
         // token LẪN gainers, cả hai đều đọc từ `ui.explorer`. Trước đây nhánh này
@@ -467,12 +486,17 @@ class DbtopViewModel(
         when (val explorerResult = aux.explorer) {
             is JsonFileClient.FetchResult.Fresh -> {
                 lastExplorerDiag = null
-                _ui.update { it.copy(explorer = explorerResult.state) }
+                _ui.update { it.copy(explorer = explorerResult.state, explorerError = null) }
                 withContext(Dispatchers.IO) { cacheManager.saveExplorer(explorerResult.raw) }
             }
-            is JsonFileClient.FetchResult.Failed ->
-                diagExplorer(settings.resolvedExplorerUrl, explorerSrc.lastError.ifBlank { "?" })
-            JsonFileClient.FetchResult.Unchanged -> Unit
+            is JsonFileClient.FetchResult.Failed -> {
+                val msg = explorerSrc.lastError.ifBlank { "fetch failed" }
+                diagExplorer(settings.resolvedExplorerUrl, msg)
+                _ui.update { it.copy(explorerError = msg) }
+            }
+            JsonFileClient.FetchResult.Unchanged -> {
+                _ui.update { it.copy(explorerError = null) }
+            }
         }
 
         when (val result = mainResult) {

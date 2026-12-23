@@ -2,7 +2,6 @@ package com.jossephus.chuchu.ui.screens.Dbtop
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -48,6 +46,7 @@ import com.jossephus.chuchu.ui.components.DAYS_PER_MONTH
 import com.jossephus.chuchu.ui.components.KohiCompactAction
 import com.jossephus.chuchu.ui.components.KohiSelectableRow
 import com.jossephus.chuchu.ui.theme.ChuColors
+import com.jossephus.chuchu.ui.theme.ChuShapes
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import java.util.Locale
 
@@ -68,7 +67,7 @@ internal fun PositionsView(
     wallet: Double,
     onSelect: (DappRow) -> Unit,
 ) {
-    if (rows.isEmpty()) {
+    if (rows.isEmpty() && wallet < MIN_POSITION_USD) {
         DashboardEmpty("NO POSITIONS")
         return
     }
@@ -150,7 +149,7 @@ private fun WalletIdleRow(wallet: Double) {
         Spacer(Modifier.width(6.dp))
         ChuText(
             DeFiFormatter.formatUsdCompact(wallet),
-            style = type.label.copy(fontWeight = FontWeight.Bold),
+            style = type.label.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
             color = colors.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -262,7 +261,7 @@ private fun DappPositionRow(
         Spacer(Modifier.width(6.dp))
         ChuText(
             DeFiFormatter.formatUsdCompact(row.cap),
-            style = type.label.copy(fontWeight = FontWeight.Bold),
+            style = type.label.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
             color = colors.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -443,9 +442,12 @@ internal fun PositionDetailPane(
     showYield: Boolean,
     onClose: () -> Unit,
     maxHeight: androidx.compose.ui.unit.Dp = 280.dp,
+    nowSec: Long = System.currentTimeMillis() / 1_000L,
+    scanOffline: Boolean = false,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
+    val isExpired = row.expiry != null && row.expiry <= nowSec
     // Màu theo LOẠI (COLL/SUP/BOR/RWD) như cũ, nhưng token thứ 2, 3… cùng loại nhạt dần — trước đây
     // PONS và USDG cùng vàng nên dính thành một khối, không soi được tỷ lệ (user chốt phương án A 24/9).
     fun shade(base: Color, i: Int) = base.copy(alpha = base.alpha * TOKEN_SHADES[minOf(i, TOKEN_SHADES.lastIndex)])
@@ -461,8 +463,7 @@ internal fun PositionDetailPane(
             .fillMaxWidth()
             .heightIn(max = maxHeight)
             .background(colors.surface)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-            .verticalScroll(rememberScrollState()),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Row(
@@ -486,95 +487,107 @@ internal fun PositionDetailPane(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            KohiCompactAction(label = "CLOSE", onClick = onClose)
+            KohiCompactAction(label = "CLOSE", onClick = onClose, minHeight = 32.dp)
         }
 
-        val hasRisk = row.health != null || row.debt != null || row.liqAt != null
-        if (hasRisk) {
-            DetailSection("RISK")
-            row.health?.takeIf { it > 0.0 }?.let { hf ->
-                LendingHealthBar(health = hf, liqDrop = row.liqDrop, labelStyle = type.bodySmall)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            val hasRisk = row.health != null || row.debt != null || row.liqAt != null
+            if (hasRisk) {
+                DetailSection("RISK")
+                row.health?.takeIf { it > 0.0 }?.let { hf ->
+                    LendingHealthBar(health = hf, liqDrop = row.liqDrop, labelStyle = type.bodySmall)
+                }
+                if (row.liqAt != null && row.liqAt > 0) {
+                    SpecRow(
+                        label = "LIQ",
+                        value = "${DeFiFormatter.formatTokenPrice(row.liqAt)} (${row.liqBase ?: "ASSET"})",
+                        valueColor = when (healthRisk(row.health)) {
+                            HealthRisk.Critical -> colors.error
+                            HealthRisk.Warning -> colors.warning
+                            else -> colors.textPrimary
+                        },
+                    )
+                }
+                row.debt?.takeIf { it > 0 }?.let { SpecRow("DEBT", DeFiFormatter.formatUsd(it), colors.error) }
+                row.coll?.takeIf { it > 0 }?.let { SpecRow("COLL", DeFiFormatter.formatUsd(it)) }
             }
-            if (row.liqAt != null && row.liqAt > 0) {
-                SpecRow(
-                    label = "LIQ",
-                    value = "${DeFiFormatter.formatTokenPrice(row.liqAt)} (${row.liqBase ?: "ASSET"})",
-                    valueColor = when (healthRisk(row.health)) {
-                        HealthRisk.Critical -> colors.error
-                        HealthRisk.Warning -> colors.warning
-                        else -> colors.textPrimary
-                    },
+
+            val bd = row.detail?.asLendingBreakdown()
+            val showPerDay = showYield && row.perday > 0
+            val showApr = showYield && row.apr != null
+            val showHiddenYield = !showYield && (row.perday != 0.0 || row.apr != null || isExpired || scanOffline)
+            val hasBreakdown = bd != null && (bd.stake != 0.0 || bd.dust != 0.0 || bd.borrow_base != 0.0)
+            if (showPerDay || showApr || showHiddenYield || hasBreakdown) {
+                DetailSection("YIELD")
+                if (showPerDay) {
+                    SpecRow("PER DAY", "+${DeFiFormatter.formatUsd(row.perday)}", colors.success)
+                }
+                if (showApr) {
+                    SpecRow("APR", DeFiFormatter.formatPercent(row.apr!!, false))
+                }
+                if (showHiddenYield) {
+                    val hiddenMsg = when {
+                        isExpired -> "EXPIRED"
+                        scanOffline -> "HIDDEN (SCAN OFFLINE)"
+                        else -> "HIDDEN"
+                    }
+                    SpecRow("YIELD", hiddenMsg, colors.textSecondary)
+                }
+                bd?.let {
+                    if (it.stake != 0.0) SpecRow("STAKE", DeFiFormatter.formatPercent(it.stake, false))
+                    if (it.dust != 0.0) {
+                        val keepTxt = if (it.keep < 0.999) " · KEEP ${(it.keep * 100).toInt()}%" else ""
+                        SpecRow(it.reward_sym, "${DeFiFormatter.formatPercent(it.dust, false)}$keepTxt")
+                    }
+                    if (it.borrow_base != 0.0) {
+                        SpecRow("BORROW", "-${DeFiFormatter.formatPercent(Math.abs(it.borrow_base), false)}", colors.error)
+                    }
+                }
+            }
+
+            row.detail?.option?.let { option ->
+                DetailSection("OPTION")
+                SpecRow("TYPE", option.type.uppercase(), colors.warning)
+                option.strike?.let { SpecRow("STRIKE", DeFiFormatter.formatTokenPrice(it)) }
+                option.prem?.let { SpecRow("PREM", "+${DeFiFormatter.formatUsd(it)}", colors.success) }
+                MoneynessGauge(option)
+                OptionProgressBar(option = option, compact = false, nowSec = nowSec, labelStyle = type.bodySmall)
+            }
+
+            if (tokens.isNotEmpty()) {
+                val assets = tokens.filter { it.first != "BOR" }
+                val debts = tokens.filter { it.first == "BOR" }
+                val assetUsd = assets.sumOf { Math.abs(it.third.usd) }
+                val debtUsd = debts.sumOf { Math.abs(it.third.usd) }
+                DetailSection("TOKENS")
+                CompositionBar(assets.map { (_, color, t) -> color to Math.abs(t.usd) })
+                assets.forEach { (kind, color, t) -> TokenRow(kind, color, t, sharePct(t.usd, assetUsd)) }
+                if (debts.isNotEmpty()) {
+                    val pct = if (assetUsd > 0) (debtUsd / assetUsd * 100).roundToInt() else null
+                    DetailSection(if (pct != null) "BORROW · $pct% OF SUPPLY" else "BORROW")
+                    BlockBarLine(
+                        fraction = if (assetUsd > 0) debtUsd / assetUsd else null,
+                        color = colors.error,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    debts.forEach { (kind, color, t) -> TokenRow(kind, color, t, sharePct(t.usd, assetUsd)) }
+                }
+            }
+            if (row.detail?.option == null && tokens.isEmpty() && row.detail?.breakdown == null) {
+                ChuText(
+                    "BREAKDOWN UNAVAILABLE IN THIS SNAPSHOT",
+                    style = type.bodySmall,
+                    color = colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            row.debt?.takeIf { it > 0 }?.let { SpecRow("DEBT", DeFiFormatter.formatUsd(it), colors.error) }
-            row.coll?.takeIf { it > 0 }?.let { SpecRow("COLL", DeFiFormatter.formatUsd(it)) }
-        }
-
-        DetailSection("YIELD")
-        if (showYield && row.perday > 0) {
-            SpecRow("PER DAY", "+${DeFiFormatter.formatUsd(row.perday)}", colors.success)
-        }
-        if (showYield && row.apr != null) {
-            SpecRow("APR", DeFiFormatter.formatPercent(row.apr, false))
-        }
-        if (!showYield && (row.perday != 0.0 || row.apr != null)) {
-            SpecRow("YIELD", "HIDDEN (SCAN OFFLINE)", colors.textSecondary)
-        }
-        row.detail?.asLendingBreakdown()?.let { bd ->
-            // Tung thanh phan mot dong rieng: chuoi MIX gop (~50 ky tu) la
-            // dong duy nhat trong pane tung wrap roi bi cat lem (28/8).
-            if (bd.stake != 0.0) SpecRow("STAKE", DeFiFormatter.formatPercent(bd.stake, false))
-            if (bd.dust != 0.0) {
-                // KEEP chỉ có nghĩa khi bị cắt (Neverland 50%); thưởng đo thẳng (Morpho/Merkl,
-                // keep = 1) thì ẩn — user chốt 25/9.
-                val keepTxt = if (bd.keep < 0.999) " · KEEP ${(bd.keep * 100).toInt()}%" else ""
-                SpecRow(bd.reward_sym, "${DeFiFormatter.formatPercent(bd.dust, false)}$keepTxt")
-            }
-            if (bd.borrow_base != 0.0) {
-                SpecRow("BORROW", "-${DeFiFormatter.formatPercent(Math.abs(bd.borrow_base), false)}", colors.error)
-            }
-        }
-
-        row.detail?.option?.let { option ->
-            DetailSection("OPTION")
-            SpecRow("TYPE", option.type.uppercase(), colors.warning)
-            option.strike?.let { SpecRow("STRIKE", DeFiFormatter.formatTokenPrice(it)) }
-            option.prem?.let { SpecRow("PREM", "+${DeFiFormatter.formatUsd(it)}", colors.success) }
-            MoneynessGauge(option)
-            OptionProgressBar(option = option, compact = false, labelStyle = type.bodySmall)
-        }
-
-        if (tokens.isNotEmpty()) {
-            // Nợ KHÔNG nằm chung thanh với tài sản: trước đây BOR là một đoạn đỏ trong
-            // cùng thanh COLL/SUP nên đọc như "một phần của supply". Giờ tài sản một
-            // thanh, nợ một thanh RIÊNG ngay dưới, cùng THANG (đầy thanh = tổng tài sản)
-            // — độ dài nói thẳng nợ bằng bao nhiêu phần supply (user chốt 4/9).
-            val assets = tokens.filter { it.first != "BOR" }
-            val debts = tokens.filter { it.first == "BOR" }
-            val assetUsd = assets.sumOf { Math.abs(it.third.usd) }
-            val debtUsd = debts.sumOf { Math.abs(it.third.usd) }
-            DetailSection("TOKENS")
-            CompositionBar(assets.map { (_, color, t) -> color to Math.abs(t.usd) })
-            assets.forEach { (kind, color, t) -> TokenRow(kind, color, t, sharePct(t.usd, assetUsd)) }
-            if (debts.isNotEmpty()) {
-                val pct = if (assetUsd > 0) (debtUsd / assetUsd * 100).roundToInt() else null
-                DetailSection(if (pct != null) "BORROW · $pct% OF SUPPLY" else "BORROW")
-                BlockBarLine(
-                    fraction = if (assetUsd > 0) debtUsd / assetUsd else null,
-                    color = colors.error,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                debts.forEach { (kind, color, t) -> TokenRow(kind, color, t, sharePct(t.usd, assetUsd)) }
-            }
-        }
-        if (row.detail?.option == null && tokens.isEmpty() && row.detail?.breakdown == null) {
-            ChuText(
-                "BREAKDOWN UNAVAILABLE IN THIS SNAPSHOT",
-                style = type.bodySmall,
-                color = colors.textSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
@@ -632,6 +645,7 @@ internal fun SpecRow(
             value,
             style = type.body.copy(
                 fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum",
                 lineHeight = 18.sp,
                 textAlign = TextAlign.End,
             ),
@@ -709,13 +723,13 @@ private fun MoneynessGauge(option: OptionDetail) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(4.dp)
-                .background(colors.surfaceVariant, shape = RoundedCornerShape(2.dp)),
+                .background(colors.surfaceVariant, shape = ChuShapes.Tag),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(fraction = fill)
                     .fillMaxHeight()
-                    .background(tone, shape = RoundedCornerShape(2.dp)),
+                    .background(tone, shape = ChuShapes.Tag),
             )
         }
     }
@@ -746,6 +760,7 @@ private fun TokenRow(kind: String, dotColor: Color, token: TokenPosition, pct: I
                 "$pct%",
                 style = type.bodySmall.copy(
                     fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
                     textAlign = androidx.compose.ui.text.style.TextAlign.End,
                 ),
                 color = colors.textPrimary,
@@ -756,14 +771,14 @@ private fun TokenRow(kind: String, dotColor: Color, token: TokenPosition, pct: I
         }
         ChuText(
             formatAmountCompact(token.amt),
-            style = type.bodySmall,
+            style = type.bodySmall.copy(fontFeatureSettings = "tnum"),
             color = colors.textSecondary,
             maxLines = 1,
         )
         Spacer(Modifier.width(10.dp))
         ChuText(
             DeFiFormatter.formatUsdCompact(token.usd),
-            style = type.body.copy(fontWeight = FontWeight.SemiBold),
+            style = type.body.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
             color = colors.textPrimary,
             maxLines = 1,
         )
@@ -793,6 +808,7 @@ internal fun YieldInsightPane(
     state: DbtopState,
     currentPerDay: Double?,
     modifier: Modifier = Modifier,
+    nowSec: Long = System.currentTimeMillis() / 1_000L,
 ) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
@@ -989,7 +1005,7 @@ internal fun YieldInsightPane(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .background(colors.surfaceVariant, shape = RoundedCornerShape(4.dp))
+                                        .background(colors.surfaceVariant, shape = ChuShapes.Tag)
                                         .padding(horizontal = 8.dp, vertical = 6.dp),
                                     verticalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
@@ -1008,11 +1024,11 @@ internal fun YieldInsightPane(
                                         )
                                         ChuText(
                                             DeFiFormatter.formatUsdCompact(optRow.cap),
-                                            style = typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            style = typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
                                             color = colors.textPrimary,
                                         )
                                     }
-                                    OptionProgressBar(option = opt, compact = true)
+                                    OptionProgressBar(option = opt, compact = true, nowSec = nowSec)
                                 }
                             }
                         }
@@ -1038,8 +1054,8 @@ internal fun PositionsWide(
     currentPerDay: Double?,
     nowSec: Long,
     onSelect: (DappRow) -> Unit,
+    scanOffline: Boolean = false,
 ) {
-    val colors = ChuColors.current
     Row(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.weight(1.1f).fillMaxHeight()) {
             PositionsView(
@@ -1051,21 +1067,20 @@ internal fun PositionsWide(
                 onSelect = onSelect,
             )
         }
-        // 27/10 (ảnh máy thật): cả cột này từng tô nền surface + viền, rồi các card
-        // bên trong lại thêm nền surface + viền — một mảng xám lớn, box lồng box. Cột
-        // giờ nằm trên nền theme; chỉ các card (và tấm chi tiết vị thế) có khung.
         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
             if (selectedRow != null) {
-                Box(Modifier.padding(10.dp).border(1.dp, colors.border)) {
+                Box(Modifier.padding(10.dp)) {
                     PositionDetailPane(
                         row = selectedRow,
                         showYield = currentPerDay != null && (selectedRow.expiry == null || selectedRow.expiry > nowSec),
                         onClose = { onSelect(selectedRow) },
                         maxHeight = Dp.Infinity,
+                        nowSec = nowSec,
+                        scanOffline = scanOffline,
                     )
                 }
             } else {
-                YieldInsightPane(state = state, currentPerDay = currentPerDay)
+                YieldInsightPane(state = state, currentPerDay = currentPerDay, nowSec = nowSec)
             }
         }
     }

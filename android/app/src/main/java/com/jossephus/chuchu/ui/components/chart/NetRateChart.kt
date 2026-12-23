@@ -4,7 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,7 +31,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
@@ -345,6 +344,8 @@ fun NetRateChart(
     modifier: Modifier = Modifier,
     aprFactor: Double? = null,
     height: Dp = 200.dp,
+    hideUsd: Boolean = false,
+    tooltipBorder: Color = gridColor,
 ) {
     if (points.isEmpty()) return
 
@@ -386,8 +387,7 @@ fun NetRateChart(
     val labelStyle = remember(textColor, typography) {
         typography.labelSmall.copy(
             color = textColor,
-            fontSize = 9.sp,
-            fontFamily = FontFamily.Monospace,
+            fontSize = 10.5.sp,
             fontFeatureSettings = "tnum",
             fontWeight = FontWeight.Normal,
         )
@@ -395,8 +395,9 @@ fun NetRateChart(
     val gridValues = remember(yMin, yMax) {
         (0..3).map { i -> yMin + (yMax - yMin) * (i.toDouble() / 3.0) }
     }
-    val usdLabels = remember(gridValues, labelStyle) {
-        gridValues.map { textMeasurer.measure(DeFiFormatter.formatUsdCompact(it), labelStyle) }
+    val usdLabels = remember(gridValues, labelStyle, hideUsd) {
+        if (hideUsd) emptyList()
+        else gridValues.map { textMeasurer.measure(DeFiFormatter.formatUsdCompact(it), labelStyle) }
     }
     val aprLabels = remember(gridValues, labelStyle, aprFactor) {
         aprFactor?.let { f -> gridValues.map { textMeasurer.measure(String.format(Locale.US, "%.0f%%", it * f), labelStyle) } }
@@ -408,16 +409,16 @@ fun NetRateChart(
     }
 
     val grossStyle = remember(grossColor, typography) {
-        typography.labelSmall.copy(color = grossColor, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum", fontWeight = FontWeight.Bold)
+        typography.labelSmall.copy(color = grossColor, fontSize = 11.sp, fontFeatureSettings = "tnum", fontWeight = FontWeight.Bold)
     }
     val spendStyle = remember(spendColor, typography) {
-        typography.labelSmall.copy(color = spendColor, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum", fontWeight = FontWeight.Bold)
+        typography.labelSmall.copy(color = spendColor, fontSize = 11.sp, fontFeatureSettings = "tnum", fontWeight = FontWeight.Bold)
     }
     val netStyle = remember(netColor, typography) {
-        typography.labelSmall.copy(color = netColor, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum", fontWeight = FontWeight.Bold)
+        typography.labelSmall.copy(color = netColor, fontSize = 11.sp, fontFeatureSettings = "tnum", fontWeight = FontWeight.Bold)
     }
     val titleStyle = remember(tooltipText, typography) {
-        typography.labelSmall.copy(color = tooltipText, fontSize = 9.sp, fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum", fontWeight = FontWeight.Bold)
+        typography.labelSmall.copy(color = tooltipText, fontSize = 10.5.sp, fontFeatureSettings = "tnum", fontWeight = FontWeight.Bold)
     }
 
     val curvePath = remember { Path() }
@@ -430,19 +431,28 @@ fun NetRateChart(
 
     val sidePadDp = 8.dp
     val sidePadPx = with(density) { sidePadDp.toPx() }
+    val axisGapPx = with(density) { 6.dp.toPx() }
+    val leftGutterPx = remember(aprLabels, sidePadPx, axisGapPx) {
+        val w = aprLabels?.maxOfOrNull { it.size.width } ?: 0
+        if (w > 0) w + axisGapPx else sidePadPx
+    }
+    val rightGutterPx = remember(usdLabels, sidePadPx, axisGapPx, hideUsd) {
+        if (hideUsd || usdLabels.isEmpty()) sidePadPx
+        else usdLabels.maxOf { it.size.width } + axisGapPx
+    }
 
     fun indexAt(x: Float, width: Int): Int {
-        val plotW = (width - sidePadPx * 2).coerceAtLeast(1f)
+        val plotW = (width - leftGutterPx - rightGutterPx).coerceAtLeast(1f)
         val slotW = plotW / points.size
-        return ((x - sidePadPx) / slotW).toInt().coerceIn(0, points.size - 1)
+        return ((x - leftGutterPx) / slotW).toInt().coerceIn(0, points.size - 1)
     }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
-            .pointerInput(points) {
-                detectDragGestures(
+            .pointerInput(points, leftGutterPx, rightGutterPx) {
+                detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         val idx = indexAt(offset.x, size.width)
                         if (selectedIndexState.intValue != idx) {
@@ -452,7 +462,7 @@ fun NetRateChart(
                     },
                     onDragEnd = { selectedIndexState.intValue = -1 },
                     onDragCancel = { selectedIndexState.intValue = -1 },
-                    onDrag = { change, _ ->
+                    onHorizontalDrag = { change, _ ->
                         val idx = indexAt(change.position.x, size.width)
                         if (selectedIndexState.intValue != idx) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -461,16 +471,12 @@ fun NetRateChart(
                     },
                 )
             }
-            .pointerInput(points) {
+            .pointerInput(points, leftGutterPx, rightGutterPx) {
                 detectTapGestures(
-                    onPress = { offset ->
+                    onTap = { offset ->
                         val idx = indexAt(offset.x, size.width)
-                        if (selectedIndexState.intValue != idx) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            selectedIndexState.intValue = idx
-                        }
-                        tryAwaitRelease()
-                        selectedIndexState.intValue = -1
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        selectedIndexState.intValue = if (selectedIndexState.intValue == idx) -1 else idx
                     },
                 )
             },
@@ -480,8 +486,9 @@ fun NetRateChart(
             val h = size.height
             val topPad = 16.dp.toPx()
             val bottomPad = 18.dp.toPx()
-            val sidePad = sidePadPx
-            val plotW = w - sidePad * 2
+            val plotLeft = leftGutterPx
+            val plotRight = w - rightGutterPx
+            val plotW = plotRight - plotLeft
             val plotH = h - topPad - bottomPad
             if (plotW <= 0 || plotH <= 0) return@Canvas
 
@@ -490,28 +497,29 @@ fun NetRateChart(
             val yZero = yOf(0.0)
             val plotBottom = topPad + plotH
 
-            // 1. Luoi + hai truc: %APR ben trai, USD/ngay ben phai.
+            // 1. Luoi + hai truc: %APR ben trai, USD/ngay ben phai (trong gutter rieng).
             gridValues.forEachIndexed { i, v ->
                 val yLine = yOf(v)
                 drawLine(
                     color = gridColor,
-                    start = Offset(sidePad, yLine),
-                    end = Offset(w - sidePad, yLine),
+                    start = Offset(plotLeft, yLine),
+                    end = Offset(plotRight, yLine),
                     strokeWidth = 1.dp.toPx(),
                     pathEffect = dashEffect,
                 )
-                val usd = usdLabels[i]
-                drawText(usd, topLeft = Offset(w - sidePad - usd.size.width - 2.dp.toPx(), yLine - usd.size.height / 2f))
+                usdLabels.getOrNull(i)?.let { usd ->
+                    drawText(usd, topLeft = Offset(plotRight + 4.dp.toPx(), yLine - usd.size.height / 2f))
+                }
                 aprLabels?.get(i)?.let { apr ->
-                    drawText(apr, topLeft = Offset(sidePad + 2.dp.toPx(), yLine - apr.size.height / 2f))
+                    drawText(apr, topLeft = Offset((plotLeft - apr.size.width - 4.dp.toPx()).coerceAtLeast(0f), yLine - apr.size.height / 2f))
                 }
             }
 
             // 2. Vach 0 — ranh gioi tien vao / tien ra.
             drawLine(
                 color = textColor.copy(alpha = 0.55f),
-                start = Offset(sidePad, yZero),
-                end = Offset(w - sidePad, yZero),
+                start = Offset(plotLeft, yZero),
+                end = Offset(plotRight, yZero),
                 strokeWidth = 1.2.dp.toPx(),
             )
 
@@ -545,7 +553,7 @@ fun NetRateChart(
             // 3. Cot: yield len tren, chi tieu xuong duoi.
             for (i in 0 until n) {
                 val p = points[i]
-                val cx = sidePad + (i + 0.5f) * slotW
+                val cx = plotLeft + (i + 0.5f) * slotW
                 val left = cx - barW / 2f
                 val alpha = if (activeIdx < 0 || activeIdx == i) 1f else 0.3f
 
@@ -603,7 +611,7 @@ fun NetRateChart(
             val yNet = FloatArray(n)
             val yGross = FloatArray(n)
             for (i in 0 until n) {
-                xs[i] = sidePad + (i + 0.5f) * slotW
+                xs[i] = plotLeft + (i + 0.5f) * slotW
                 yNet[i] = yOf(points[i].trailNet * anim)
                 yGross[i] = yOf(points[i].trailGross * anim)
             }
@@ -647,15 +655,15 @@ fun NetRateChart(
             // 5. Moc ngay: dau — giua — cuoi.
             if (activeIdx < 0) {
                 dateTicks.forEach { (i, lbl) ->
-                    val cx = sidePad + (i + 0.5f) * slotW
+                    val cx = plotLeft + (i + 0.5f) * slotW
                     var lx = cx - lbl.size.width / 2f
-                    if (lx < sidePad) lx = sidePad
-                    if (lx + lbl.size.width > w - sidePad) lx = w - sidePad - lbl.size.width
+                    if (lx < plotLeft) lx = plotLeft
+                    if (lx + lbl.size.width > plotRight) lx = plotRight - lbl.size.width
                     drawText(lbl, topLeft = Offset(lx, plotBottom + 4.dp.toPx()))
                 }
             }
 
-            // 6. HUD khi keo.
+            // 6. HUD khi keo hoac tap-ghim.
             if (activeIdx in 0 until n) {
                 val p = points[activeIdx]
                 val cx = xs[activeIdx]
@@ -673,13 +681,13 @@ fun NetRateChart(
                 val aprNote = aprFactor?.let { String.format(Locale.US, " (%s%.1f%%)", if (p.trailNet >= 0) "+" else "-", abs(p.trailNet * it)) } ?: ""
                 val lines = buildList {
                     add(textMeasurer.measure(p.date.takeLast(5) + covNote, titleStyle))
-                    add(textMeasurer.measure("YIELD +${DeFiFormatter.formatUsd(p.gross)}", grossStyle))
+                    add(textMeasurer.measure("YIELD " + (if (hideUsd) "••••" else "+${DeFiFormatter.formatUsd(p.gross)}"), grossStyle))
                     if (p.trailSpend > 0.0) {
-                        val lump = if (p.spend > 0.0) " · LUMP ${DeFiFormatter.formatUsd(p.spend)}" else ""
-                        add(textMeasurer.measure("SPEND -${DeFiFormatter.formatUsd(p.trailSpend)}/D$lump", spendStyle))
+                        val lump = if (p.spend > 0.0) " · LUMP " + (if (hideUsd) "••••" else DeFiFormatter.formatUsd(p.spend)) else ""
+                        add(textMeasurer.measure("SPEND " + (if (hideUsd) "••••" else "-${DeFiFormatter.formatUsd(p.trailSpend)}/D") + lump, spendStyle))
                     }
                     add(textMeasurer.measure(
-                        "NET ${if (p.trailNet >= 0) "+" else "-"}${DeFiFormatter.formatUsd(abs(p.trailNet))}/D$aprNote",
+                        "NET " + (if (hideUsd) "••••" else "${if (p.trailNet >= 0) "+" else "-"}${DeFiFormatter.formatUsd(abs(p.trailNet))}/D") + aprNote,
                         netStyle,
                     ))
                 }
@@ -691,13 +699,14 @@ fun NetRateChart(
                 val ttH = lines.sumOf { it.size.height }.toFloat() + gap * (lines.size - 1) + padV * 2
 
                 var left = cx - ttW / 2f
-                if (left + ttW > w - sidePad) left = w - sidePad - ttW
-                if (left < sidePad) left = sidePad
+                if (left + ttW > plotRight) left = plotRight - ttW
+                if (left < plotLeft) left = plotLeft
                 val top = topPad + 2.dp.toPx()
 
                 tooltipPath.rewind()
                 tooltipPath.addRoundRect(RoundRect(left, top, left + ttW, top + ttH, CornerRadius(4.dp.toPx(), 4.dp.toPx())))
                 drawPath(tooltipPath, color = tooltipBg)
+                drawPath(tooltipPath, color = tooltipBorder, style = Stroke(width = 1.dp.toPx()))
 
                 var ty = top + padV
                 lines.forEach { l ->

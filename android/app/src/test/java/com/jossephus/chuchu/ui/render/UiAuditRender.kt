@@ -36,8 +36,6 @@ import com.jossephus.chuchu.ui.screens.Dbtop.OptionsAdvisorPane
 import com.jossephus.chuchu.ui.screens.Dbtop.PositionDetailPane
 import com.jossephus.chuchu.ui.screens.Dbtop.PositionsView
 import com.jossephus.chuchu.ui.screens.Dbtop.PositionsWide
-import com.jossephus.chuchu.ui.screens.Dbtop.ProjectFilter
-import com.jossephus.chuchu.ui.screens.Dbtop.ProjectsPane
 import com.jossephus.chuchu.ui.screens.Dbtop.SpendingView
 import com.jossephus.chuchu.ui.screens.Dbtop.WatchlistMergedPane
 import com.jossephus.chuchu.ui.screens.Dbtop.YieldInsightPane
@@ -260,33 +258,6 @@ class UiAuditRender {
                     onConsumeFeedback = {}, composerFocus = androidx.compose.ui.focus.FocusRequester(),
                     modifier = Modifier.fillMaxWidth().weight(1f),
                 )
-            }
-        }
-    }
-
-    /** Radar chiến dịch thưởng (25/11): tab PROJ, bộ lọc Rewards, dữ liệu explorer.json thật. */
-    @Test fun rewardsRadar() {
-        val d = dash(); assumeTrue(d != null)
-        for ((label, w, h) in sizes) {
-            shoot("radar-$label", w, h) {
-                ProjectsPane(payload = d!!.projects, details = d.explorer?.details ?: emptyMap(),
-                    radar = d.explorer?.radar ?: emptyList(), filter = ProjectFilter.REWARDS)
-            }
-        }
-    }
-
-    /** Dossier dự án (4/11) — vẽ inline, cao đủ để thấy TOÀN BỘ nội dung cuộn của sheet. */
-    @Test fun projectDossiers() {
-        val d = dash(); assumeTrue(d != null)
-        val want = File(dataDir, "DOSSIERS").takeIf { it.isFile }?.readLines()?.map { it.trim() }?.filter { it.isNotEmpty() }
-        val picks = d!!.explorer?.details.orEmpty().filterKeys { want == null || it in want }.values
-            .filter { it.play.isNotBlank() }.take(3)
-        picks.forEachIndexed { i, det ->
-            shoot("project-dossier-$i", 360, 4200) {
-                androidx.compose.runtime.CompositionLocalProvider(com.jossephus.chuchu.ui.screens.Dbtop.LocalInlineSheet provides true) {
-                    com.jossephus.chuchu.ui.screens.Dbtop.ProjectDetailSheet(
-                        title = det.name, subtitle = det.facts.category.orEmpty(), detail = det, onDismiss = {})
-                }
             }
         }
     }

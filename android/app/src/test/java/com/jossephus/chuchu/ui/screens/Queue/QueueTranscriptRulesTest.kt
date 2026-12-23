@@ -61,4 +61,12 @@ class QueueTranscriptRulesTest {
         assertEquals(-1, lastUserMessageIndex(emptyList()))
         assertEquals(-1, lastUserMessageIndex(listOf(msg("assistant", 1))))
     }
+
+    /** Marker tiến độ "⏵" của DSH bị lột ở đầu tin, chữ còn lại giữ nguyên. */
+    @Test
+    fun `marker dsh bi lot o dau tin`() {
+        assertEquals("**Tìm ra**: lỗi ở offset 70884", stripStepMarker("⏵ **Tìm ra**: lỗi ở offset 70884"))
+        assertEquals("không có marker", stripStepMarker("không có marker"))
+        assertEquals("giữa ⏵ vẫn giữ", stripStepMarker("giữa ⏵ vẫn giữ"))
+    }
 }

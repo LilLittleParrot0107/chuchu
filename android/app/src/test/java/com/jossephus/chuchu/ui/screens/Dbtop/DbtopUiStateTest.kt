@@ -205,4 +205,12 @@ class DbtopUiStateTest {
         val watchlist = testState.buildWatchlist()
         assertEquals(0, watchlist.size)
     }
+
+    @Test
+    fun `formatMoney formats negative VND and boundary rounding cleanly`() {
+        assertEquals("-₫13.0M", formatMoney(-500.0, MoneyDisplay.VND, 26_000.0))
+        assertEquals("₫1.0M", formatMoney(999_600.0, MoneyDisplay.VND, 1.0))
+        assertEquals("₫1.00B", formatMoney(999_960_000.0, MoneyDisplay.VND, 1.0))
+        assertEquals("••••", formatMoney(-500.0, MoneyDisplay.HIDDEN, 26_000.0))
+    }
 }

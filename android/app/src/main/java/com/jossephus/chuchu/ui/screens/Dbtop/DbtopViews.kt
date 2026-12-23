@@ -1,7 +1,7 @@
 package com.jossephus.chuchu.ui.screens.Dbtop
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import com.jossephus.chuchu.ui.layout.gridColumns
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,7 +28,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
@@ -46,7 +44,6 @@ import com.jossephus.chuchu.data.model.dbtop.buildSpendOverview
 import com.jossephus.chuchu.data.model.dbtop.currentMonthKey
 import com.jossephus.chuchu.data.model.dbtop.FlowState
 import com.jossephus.chuchu.data.model.dbtop.SpendingState
-import com.jossephus.chuchu.data.model.explorer.ExplorerState
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.components.ChuCard
 import com.jossephus.chuchu.ui.components.ChuText
@@ -113,7 +110,6 @@ internal fun WatchlistTokenRow(
                 ChuText(
                     "hold $it",
                     style = type.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
                         fontFeatureSettings = "tnum",
                     ),
                     color = colors.textMuted,
@@ -126,7 +122,6 @@ internal fun WatchlistTokenRow(
             ChuText(
                 if (token.price > 0.0) DeFiFormatter.formatTokenPrice(token.price) else "—",
                 style = type.label.copy(
-                    fontFamily = FontFamily.Monospace,
                     fontFeatureSettings = "tnum",
                     fontWeight = FontWeight.Bold,
                 ),
@@ -140,7 +135,6 @@ internal fun WatchlistTokenRow(
                     if (kotlin.math.abs(it) < 0.05) "0.0%" else String.format(Locale.US, "%+.1f%%", it)
                 } ?: "—",
                 style = type.labelSmall.copy(
-                    fontFamily = FontFamily.Monospace,
                     fontFeatureSettings = "tnum",
                     fontWeight = FontWeight.Bold,
                 ),
@@ -167,52 +161,57 @@ internal fun NetRateSection(
     kpis: CashflowKpiSummary,
     ratePoints: List<NetRatePoint>,
     aprFactor: Double? = null,
+    hideUsd: Boolean = false,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
 
-    // So lieu do DbtopScreen tinh mot lan roi truyen xuong (user chot 26/9):
-    // section chi ve, khong tu tinh lai de khoi lech voi bang summary.
-    val netAprVal = kpis.netRunRateApr
     val perDay = kpis.netRunRatePerDay
+    val netColor = if (perDay >= 0) colors.success else colors.error
+    val netDayText = if (hideUsd) "••••/D NET" else "${if (perDay >= 0) "+" else "-"}${DeFiFormatter.formatUsd(abs(perDay))}/D NET"
     val baseMeta = when {
         currentPerDay == null && daily.isEmpty() -> "SCAN OFFLINE"
-        netAprVal != null -> "${if (netAprVal >= 0) "+" else ""}${String.format(Locale.US, "%.1f%% NET APR", netAprVal)}"
-        else -> "${if (perDay >= 0) "+" else "-"}${DeFiFormatter.formatUsd(abs(perDay))}/D NET"
+        kpis.burnRatioPct != null -> "$netDayText · BURN ${String.format(Locale.US, "%.0f%%", kpis.burnRatioPct)}"
+        else -> netDayText
     }
-    // 3/10 (user): history < 30 ngay thi ghi ro n= de biet so lieu non. kpis.windowDays
-    // chinh la so ngay cua cua so 30d (computeKpis nhan dung list da cat o DbtopScreen).
     val meta = if (kpis.windowDays < CashflowEngine.SPEND_WINDOW_DAYS) "$baseMeta · n=${kpis.windowDays}" else baseMeta
     KohiSectionBand(
         label = "NET RATE · TRAILING · 30D",
         meta = meta,
         containerColor = colors.background,
-        accent = if (perDay >= 0) colors.success else colors.error,
+        accent = netColor,
     )
-    // 3/10: 30d-only, bỏ nút khung nhìn (user chốt) — chart luôn 30 ngày gần nhất.
     ChuCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 4.dp),
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (ratePoints.isEmpty()) {
                 ChuText("NO DAILY YIELD DATA", style = type.bodySmall, color = colors.textMuted)
             } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChuText("▪ YIELD", style = type.labelSmall, color = colors.accent)
+                    ChuText("▪ SPEND", style = type.labelSmall, color = colors.accentSecondary)
+                    ChuText("╌ GROSS", style = type.labelSmall, color = colors.accent)
+                    ChuText("─ NET", style = type.labelSmall, color = netColor)
+                }
                 NetRateChart(
                     points = ratePoints,
                     grossColor = colors.accent,
-                    netColor = if (perDay >= 0) colors.success else colors.error,
-                    // KHÔNG dùng warning: cam cạnh vàng (yield) nhìn lẫn (user 5/9).
-                    // Cũng không dùng error: lúc chi vượt yield, đường NET đỏ sẽ
-                    // chìm vào cột đỏ — đúng lúc cần đọc nhất.
+                    netColor = netColor,
                     spendColor = colors.accentSecondary,
                     gridColor = colors.border.copy(alpha = 0.4f),
                     textColor = colors.textSecondary,
-                    tooltipBg = colors.surfaceVariant,
+                    tooltipBg = colors.background.copy(alpha = 0.94f),
                     tooltipText = colors.textPrimary,
+                    tooltipBorder = colors.border,
                     aprFactor = aprFactor,
-                    // 27/9 user: "chart bên spend ngắn lại 1 chút" — 200 → 168dp.
+                    hideUsd = hideUsd,
                     height = 168.dp,
                 )
             }
@@ -249,11 +248,17 @@ internal fun SpendingView(
     kpis: CashflowKpiSummary,
     ratePoints: List<NetRatePoint>,
     aprFactor: Double? = null,
+    spendingError: String? = null,
+    onRetry: (() -> Unit)? = null,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     if (spending == null) {
-        DashboardEmpty("NO SPENDING DATA (SCAN PENDING)")
+        DashboardEmpty(
+            text = if (spendingError != null) "FAILED TO LOAD · TAP TO RETRY" else "NO SPENDING DATA (SCAN PENDING)",
+            isError = spendingError != null,
+            onClick = if (spendingError != null) onRetry else null,
+        )
         return
     }
     // Data join nằm trong SpendOverview (thuần, có test); composable chỉ vẽ.
@@ -412,30 +417,40 @@ internal fun SpendingView(
                 kpis = kpis,
                 ratePoints = ratePoints,
                 aprFactor = aprFactor,
+                hideUsd = hidden,
             )
         }
         if (flowMonth != null) {
-            // Phân vùng FLOW: dải gấp, trạng thái nhớ trong phiên (rememberSaveable); xổ ra là bảng ngày.
+            // Phân vùng FLOW: dải gấp, không lặp IN/OUT đã hiện trên summary card.
             item(key = "flow_fold") {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 10.dp)
-                        .padding(top = 8.dp)
-                        .border(1.dp, colors.border)
-                        .noRippleClickable { flowOpen = !flowOpen }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(top = 8.dp),
                 ) {
-                    ChuText(
-                        (if (flowOpen) "▾ " else "▸ ") + "FLOW · ${monthAbbr(overview.month)}",
-                        style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = colors.accent,
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    ChuText(pos + money(flowMonth.inUsd), style = type.labelSmall, color = colors.success)
-                    ChuText(" · ", style = type.labelSmall, color = colors.textMuted)
-                    ChuText(neg + money(flowMonth.out), style = type.labelSmall, color = colors.warning)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 36.dp)
+                            .background(colors.surface)
+                            .noRippleClickable { flowOpen = !flowOpen }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ChuText(
+                            (if (flowOpen) "▾ " else "▸ ") + "FLOW · ${monthAbbr(overview.month)}",
+                            style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.accent,
+                        )
+                        ChuText(
+                            "${flowDays.size} DAYS",
+                            style = type.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.textMuted,
+                        )
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)))
                 }
             }
             if (flowOpen) {
@@ -475,7 +490,6 @@ private fun FlowDayTable(
     val colors = ChuColors.current
     val type = ChuTypography.current
     val numStyle = type.label.copy(
-        fontFamily = FontFamily.Monospace,
         fontFeatureSettings = "tnum",
         fontWeight = FontWeight.Bold,
     )
@@ -491,7 +505,7 @@ private fun FlowDayTable(
     fun RowScope.Num(value: Double, prefix: String, color: Color) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
             if (value <= 0.0) {
-                ChuText("0", style = type.labelSmall, color = colors.textMuted, maxLines = 1)
+                ChuText("0", style = numStyle.copy(fontWeight = FontWeight.Normal), color = colors.textMuted, maxLines = 1)
             } else {
                 ChuText((if (hidden) "" else prefix) + money(value), style = numStyle, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -502,7 +516,7 @@ private fun FlowDayTable(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 3.dp)
-            .border(1.dp, colors.border),
+            .background(colors.surface),
     ) {
         Row(
             modifier = Modifier
@@ -574,11 +588,9 @@ private fun FlowDaySheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                // 560.dp riêng từng sheet, đừng gộp const chung.
                 .heightIn(max = 560.dp)
                 .background(colors.surface)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-                .verticalScroll(rememberScrollState()),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Row(
@@ -601,36 +613,41 @@ private fun FlowDaySheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                KohiCompactAction(label = "CLOSE", onClick = onDismiss)
+                KohiCompactAction(label = "CLOSE", onClick = onDismiss, minHeight = 32.dp)
             }
 
-            DetailSection("TOTAL")
-            SpecRow("IN", pos + money(sumIn), colors.success)
-            SpecRow("OUT", neg + money(sumOut), colors.warning)
-            SpecRow(
-                "NET",
-                (if (net >= 0) pos else neg) + money(kotlin.math.abs(net)),
-                if (net >= 0) colors.accent else colors.warning,
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                DetailSection("TOTAL")
+                SpecRow("IN", pos + money(sumIn), colors.success)
+                SpecRow("OUT", neg + money(sumOut), colors.warning)
+                SpecRow(
+                    "NET",
+                    (if (net >= 0) pos else neg) + money(kotlin.math.abs(net)),
+                    if (net >= 0) colors.accent else colors.warning,
+                )
 
-            DetailSection("TRANSFERS")
-            if (rows.isEmpty()) {
-                ChuText("no transfers", style = type.bodySmall, color = colors.textSecondary)
-            }
-            // Mỗi lệnh cách nhau một vạch mờ và cao hơn dòng spec thường (user 22/9 tối: "cần có vạch
-            // phân giữa các mục tiền in out, nhìn cho dễ"). Vạch lấy xám chữ, không lấy border — border
-            // trên surface gần như tàng hình (đo 28/8, xem DetailSection).
-            rows.forEachIndexed { i, tx ->
-                val inbound = tx.usd >= 0
-                Box(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                    SpecRow(
-                        label = remember(tx.ts) { clock.format(Date(tx.ts * 1000)) },
-                        value = (if (inbound) pos else neg) + money(kotlin.math.abs(tx.usd)) + " " + tx.token,
-                        valueColor = if (inbound) colors.success else colors.warning,
-                    )
+                DetailSection("TRANSFERS")
+                if (rows.isEmpty()) {
+                    ChuText("no transfers", style = type.bodySmall, color = colors.textSecondary)
                 }
-                if (i < rows.lastIndex) {
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.textMuted.copy(alpha = 0.25f)))
+                rows.forEachIndexed { i, tx ->
+                    val inbound = tx.usd >= 0
+                    Box(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                        SpecRow(
+                            label = remember(tx.ts) { clock.format(Date(tx.ts * 1000)) },
+                            value = (if (inbound) pos else neg) + money(kotlin.math.abs(tx.usd)) + " " + tx.token,
+                            valueColor = if (inbound) colors.success else colors.warning,
+                        )
+                    }
+                    if (i < rows.lastIndex) {
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(colors.textMuted.copy(alpha = 0.25f)))
+                    }
                 }
             }
         }
@@ -669,7 +686,6 @@ private fun SpendCell(
         ChuText(
             value,
             style = type.label.copy(
-                fontFamily = FontFamily.Monospace,
                 fontFeatureSettings = "tnum",
                 fontWeight = FontWeight.Bold,
             ),
@@ -690,9 +706,23 @@ private fun SpendCell(
 }
 
 @Composable
-internal fun DashboardEmpty(text: String) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        ChuText(text, style = ChuTypography.current.body, color = ChuColors.current.textMuted)
+internal fun DashboardEmpty(
+    text: String,
+    isError: Boolean = false,
+    onClick: (() -> Unit)? = null,
+) {
+    val colors = ChuColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        ChuText(
+            text,
+            style = ChuTypography.current.body,
+            color = if (isError) colors.error else colors.textMuted,
+        )
     }
 }
 

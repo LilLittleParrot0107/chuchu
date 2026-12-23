@@ -8,26 +8,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import com.jossephus.chuchu.service.agents.BubbleDiag
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +35,7 @@ import com.jossephus.chuchu.ui.components.chart.CashflowEngine
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.components.DashboardTheme
 import com.jossephus.chuchu.ui.components.KohiNoticeBand
+import com.jossephus.chuchu.ui.components.KohiPullToRefreshBox
 import com.jossephus.chuchu.ui.components.rememberTallSafeInsets
 import com.jossephus.chuchu.ui.theme.ChuColors
 
@@ -232,28 +224,22 @@ fun DbtopScreen(
                     viewModel.cycleMoneyDisplay()
                 },
             )
-            DashboardViewBand(
-                selected = currentGroup,
-                onSelect = { nextGroup ->
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    val target = nextGroup.firstPage
-                    // Bấm tab = tới thẳng trang, KHÔNG lướt (user 27/9); vuốt tay vẫn
-                    // đi lần lượt như cũ.
-                    coroutineScope.launch {
-                        pagerState.scrollToPage(target)
-                    }
-                },
-            )
+            if (ui.everLoaded) {
+                DashboardViewBand(
+                    selected = currentGroup,
+                    onSelect = { nextGroup ->
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val target = nextGroup.firstPage
+                        coroutineScope.launch {
+                            pagerState.scrollToPage(target)
+                        }
+                    },
+                )
+            }
 
-            // 23/10: dải sub-tab của PROJ đã bị xoá cùng 3 sub-tab cũ (BUZZ/FOLLOW/
-            // PROJECTS). PROJ giờ là MỘT trang — bảng dự án duy nhất — nên không còn
-            // dải thứ hai nằm dưới tab band.
-
-            // HorizontalPager: vuốt trái/phải đi lần lượt 4 trang — POS · SPEND ·
-            // WATCH (tokens + gainers gộp) · PROJ. Một nhóm = một trang (xem DbtopGroup).
+            // HorizontalPager: 4 pages — POS · WATCH · SPEND · OPT.
+            val scanOffline = ui.state.freshness(nowSec) is DataFreshness.Dead
             if (!ui.everLoaded) {
-                // Chưa có snapshot (cold start / scan đầu lỗi): đừng render
-                // "NO POSITIONS" + $0.00 như thể ví thật sự rỗng.
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -261,16 +247,23 @@ fun DbtopScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     DashboardEmpty(
-                        if (ui.error != null) "NO SNAPSHOT YET — RETRY ABOVE" else "SCANNING…",
+                        text = if (ui.error != null) "NO SNAPSHOT YET — TAP TO RETRY" else "LOADING SNAPSHOT…",
+                        isError = ui.error != null,
+                        onClick = if (ui.error != null) ({ viewModel.refreshNow() }) else null,
                     )
                 }
             } else {
-            HorizontalPager(
-                state = pagerState,
-                key = { it },
+            KohiPullToRefreshBox(
+                isRefreshing = ui.isRefreshing,
+                onRefresh = { viewModel.refreshNow() },
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
+            ) {
+            HorizontalPager(
+                state = pagerState,
+                key = { it },
+                modifier = Modifier.fillMaxSize(),
             ) { page ->
                 when (DbtopGroup.groupOf(page)) {
                     DbtopGroup.POS -> {
@@ -285,6 +278,7 @@ fun DbtopScreen(
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     viewModel.togglePosition(row.positionKey())
                                 },
+                                scanOffline = scanOffline,
                             )
                         } else {
                             PositionsView(
@@ -309,12 +303,16 @@ fun DbtopScreen(
                         kpis = kpiSummary,
                         ratePoints = ratePoints,
                         aprFactor = aprFactor,
+                        spendingError = ui.spendingError,
+                        onRetry = { viewModel.refreshNow() },
                     )
                     DbtopGroup.WATCH -> WatchlistMergedPane(
                         items = watchlistItems,
                         explorer = watchExplorer,
                         moneyDisplay = ui.moneyDisplay,
                         vndRate = ui.spending?.usdVnd ?: 0.0,
+                        explorerError = ui.explorerError,
+                        onRetry = { viewModel.refreshNow() },
                     )
                     DbtopGroup.OPT -> OptionsAdvisorPane(
                         advisor = ui.optionsAdvisor,
@@ -325,13 +323,14 @@ fun DbtopScreen(
                         onSideFilter = viewModel::setOptSideFilter,
                         onExpiryFilter = viewModel::setOptExpiryFilter,
                         onExecMode = viewModel::setOptExecMode,
+                        optionsError = ui.optionsError,
+                        onRetry = { viewModel.refreshNow() },
                     )
-                    }
                 }
             }
+            }
+            }
 
-            // Màn hẹp: chi tiết là BOTTOM SHEET (user đòi 27/8). 23/10 refactor PROJ
-            // (29e6f43) lỡ xoá khối này nên bấm vị thế ở màn ngoài không ra gì (27/10).
             if (!wide && currentGroup == DbtopGroup.POS) {
                 selectedRow?.let { row ->
                     val dismiss = { viewModel.togglePosition(row.positionKey()) }
@@ -341,6 +340,8 @@ fun DbtopScreen(
                             showYield = currentPerDay != null && (row.expiry == null || row.expiry > nowSec),
                             onClose = dismiss,
                             maxHeight = 560.dp,
+                            nowSec = nowSec,
+                            scanOffline = scanOffline,
                         )
                     }
                 }

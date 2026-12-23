@@ -10,13 +10,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,9 +71,12 @@ internal fun DbtopTopBar(
         titleSize = 18.sp,
     ) {
         KohiCompactAction(
-            label = if (isRefreshing) "SCANNING" else "↻",
+            label = if (isRefreshing) "…" else "↻",
             onClick = onRefresh,
             enabled = !isRefreshing,
+            minHeight = 34.dp,
+            contentDescription = if (isRefreshing) "Refreshing dashboard" else "Refresh dashboard",
+            modifier = Modifier.widthIn(min = 36.dp),
         )
     }
 }
@@ -121,12 +125,19 @@ internal fun DashboardSummary(
                 // a = căn ngang của ô; null = mặc định của bố cục hai hàng (alignEnd).
                 val cells = listOf<@Composable (Modifier, Alignment.Horizontal?) -> Unit>(
                     { m, a ->
+                        val modeTag = when (moneyDisplay) {
+                            MoneyDisplay.USD -> "USD"
+                            MoneyDisplay.VND -> "VND"
+                            MoneyDisplay.HIDDEN -> "HIDE"
+                        }
                         MetricCell(
-                            label = "NET WORTH",
+                            label = "NET WORTH · $modeTag",
                             value = if (loaded) formatMoney(netWorth, moneyDisplay, vndRate) else "—",
                             color = colors.accent,
                             align = a,
-                            modifier = m.clickable(onClick = onCycleMoney),
+                            modifier = m
+                                .clickable(onClickLabel = "Cycle currency display", onClick = onCycleMoney)
+                                .semantics { contentDescription = "Net worth $modeTag, tap to cycle currency display" },
                         )
                     },
                     { m, a ->
@@ -146,7 +157,7 @@ internal fun DashboardSummary(
                     { m, a ->
                         MetricCell(
                             label = "NET RUN-RATE APR",
-                            value = netApr?.let { String.format(Locale.US, "%s%.1f%%", if (it >= 0) "+" else "", it) } ?: "--",
+                            value = netApr?.let { String.format(Locale.US, "%s%.1f%%", if (it >= 0) "+" else "", it) } ?: "—",
                             color = when {
                                 netApr == null -> colors.textMuted
                                 netApr >= 0 -> colors.success
@@ -159,7 +170,7 @@ internal fun DashboardSummary(
                     { m, a ->
                         MetricCell(
                             label = "GROSS APR",
-                            value = if (loaded) kpis.grossApr?.let { String.format(Locale.US, "%.1f%%", it) } ?: "--" else "--",
+                            value = if (loaded) kpis.grossApr?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—" else "—",
                             color = colors.accent,
                             alignEnd = true,
                             align = a,
@@ -233,7 +244,6 @@ internal fun MetricCell(
         ChuText(
             value,
             style = type.title.copy(
-                fontFamily = FontFamily.Monospace,
                 fontFeatureSettings = "tnum",
                 fontWeight = FontWeight.Bold,
             ),
@@ -269,7 +279,7 @@ internal fun DashboardViewBand(
                 onClick = { onSelect(view) },
                 variant = if (active) ChuButtonVariant.Filled else ChuButtonVariant.Ghost,
                 contentPadding = PaddingValues(horizontal = 2.dp, vertical = 3.dp),
-                minHeight = 24.dp,
+                minHeight = 36.dp,
                 modifier = Modifier.weight(1f),
             ) {
                 ChuText(

@@ -39,11 +39,12 @@ internal fun formatMoney(
 }
 
 private fun formatVnd(v: Double): String {
+    val sign = if (v < 0) "-" else ""
     val a = abs(v)
     return when {
-        a >= 1e9 -> String.format(Locale.US, "₫%.2fB", v / 1e9)
-        a >= 1e6 -> String.format(Locale.US, "₫%.1fM", v / 1e6)
-        a >= 1e3 -> String.format(Locale.US, "₫%.0fK", v / 1e3)
-        else -> String.format(Locale.US, "₫%.0f", v)
+        a >= 999_950_000.0 -> String.format(Locale.US, "%s₫%.2fB", sign, a / 1e9)
+        a >= 999_500.0 -> String.format(Locale.US, "%s₫%.1fM", sign, a / 1e6)
+        a >= 999.5 -> String.format(Locale.US, "%s₫%.0fK", sign, a / 1e3)
+        else -> String.format(Locale.US, "%s₫%.0f", sign, a)
     }
 }
