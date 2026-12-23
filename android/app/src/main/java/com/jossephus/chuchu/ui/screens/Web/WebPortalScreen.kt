@@ -139,11 +139,11 @@ private object WebPortalCache {
         cache.put("$hostCacheKey:$url:$path", entries)
     }
 
-    fun getThumb(hostCacheKey: String, hostPath: String): ImageBitmap? =
-        thumbCache.get("$hostCacheKey|$hostPath")
+    fun getThumb(hostCacheKey: String, hostPath: String, mtimeMs: Long, size: Long): ImageBitmap? =
+        thumbCache.get("$hostCacheKey|$hostPath|$mtimeMs|$size")
 
-    fun putThumb(hostCacheKey: String, hostPath: String, bitmap: ImageBitmap) {
-        thumbCache.put("$hostCacheKey|$hostPath", bitmap)
+    fun putThumb(hostCacheKey: String, hostPath: String, mtimeMs: Long, size: Long, bitmap: ImageBitmap) {
+        thumbCache.put("$hostCacheKey|$hostPath|$mtimeMs|$size", bitmap)
     }
 }
 
@@ -732,6 +732,8 @@ fun WebPortalScreen(
                     PhotoThumbTile(
                         name = entry.name,
                         hostPath = hostPath,
+                        mtimeMs = entry.mtimeMs,
+                        size = entry.size,
                         hostCacheKey = hostCacheKey,
                         fetchThumb = { p -> hostThumbFn.value?.invoke(p, 256) },
                         onClick = { openEntry(entry) },
@@ -785,18 +787,20 @@ fun WebPortalScreen(
 private fun PhotoThumbTile(
     name: String,
     hostPath: String,
+    mtimeMs: Long,
+    size: Long,
     hostCacheKey: String,
     fetchThumb: suspend (String) -> ByteArray?,
     onClick: () -> Unit,
 ) {
     val colors = ChuColors.current
     val typography = ChuTypography.current
-    var bitmap by remember(hostCacheKey, hostPath) {
-        mutableStateOf(WebPortalCache.getThumb(hostCacheKey, hostPath))
+    var bitmap by remember(hostCacheKey, hostPath, mtimeMs, size) {
+        mutableStateOf(WebPortalCache.getThumb(hostCacheKey, hostPath, mtimeMs, size))
     }
-    var failed by remember(hostCacheKey, hostPath) { mutableStateOf(false) }
-    LaunchedEffect(hostCacheKey, hostPath) {
-        val cached = WebPortalCache.getThumb(hostCacheKey, hostPath)
+    var failed by remember(hostCacheKey, hostPath, mtimeMs, size) { mutableStateOf(false) }
+    LaunchedEffect(hostCacheKey, hostPath, mtimeMs, size) {
+        val cached = WebPortalCache.getThumb(hostCacheKey, hostPath, mtimeMs, size)
         if (cached != null) {
             bitmap = cached
             failed = false
@@ -814,7 +818,7 @@ private fun PhotoThumbTile(
             }
         }
         if (decoded != null) {
-            WebPortalCache.putThumb(hostCacheKey, hostPath, decoded)
+            WebPortalCache.putThumb(hostCacheKey, hostPath, mtimeMs, size, decoded)
         }
         bitmap = decoded
         failed = decoded == null

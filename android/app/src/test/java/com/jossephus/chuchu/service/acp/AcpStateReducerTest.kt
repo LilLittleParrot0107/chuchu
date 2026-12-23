@@ -602,4 +602,89 @@ class AcpStateReducerTest {
         )
         assertNull(AcpClient.extractRequestId(JSONObject().put("requestId", JSONObject.NULL)))
     }
+
+    @Test
+    fun subagentParentToolUseIdAndBackgroundTaskNotificationsUpdateStateAndAccumulator() {
+        val parentCall = JSONObject()
+            .put("sessionUpdate", "tool_call")
+            .put("toolCallId", "tc-agent-1")
+            .put("title", "Explore backend")
+            .put("kind", "Task")
+            .put("status", "in_progress")
+            .put("rawInput", JSONObject().put("prompt", "Find auth bugs"))
+        val childMsg = JSONObject()
+            .put("sessionUpdate", "agent_message_chunk")
+            .put("parentToolUseId", "tc-agent-1")
+            .put("content", JSONObject().put("type", "text").put("text", "Scanning files..."))
+        val childTool = JSONObject()
+            .put("sessionUpdate", "tool_call")
+            .put("parent_tool_use_id", "tc-agent-1")
+            .put("toolCallId", "tc-sub-1")
+            .put("title", "grep auth")
+            .put("status", "completed")
+        val bgChanged = JSONObject()
+            .put("type", "system")
+            .put("subtype", "background_tasks_changed")
+            .put(
+                "tasks",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", "bg-1")
+                        .put("description", "npm run build")
+                        .put("status", "running"),
+                ),
+            )
+        val taskNotif = JSONObject()
+            .put("type", "system")
+            .put("subtype", "task_notification")
+            .put("task_id", "bg-1")
+            .put("status", "completed")
+            .put("summary", "Build succeeded")
+        val subagentNotif = JSONObject()
+            .put("task_id", "tc-agent-1")
+            .put("status", "completed")
+            .put("summary", "Found 2 issues")
+        val unknownSdk = JSONObject()
+            .put("type", "system")
+            .put("subtype", "something_new")
+            .put("payload", JSONObject().put("nested", true))
+
+        var state = AcpSessionState(sessionId = "s1")
+            .applyUpdate(parentCall, nowMs = 10L)
+            .applyUpdate(childMsg, nowMs = 20L)
+            .applyUpdate(childTool, nowMs = 30L)
+            .applySdkMessage(JSONObject().put("message", bgChanged), nowMs = 40L)
+            .applySdkMessage(JSONObject().put("message", unknownSdk), nowMs = 45L)
+            .applySdkMessage(taskNotif, nowMs = 50L)
+            .applyTaskNotification(subagentNotif, nowMs = 60L)
+
+        assertEquals(1, state.items.size)
+        assertEquals(1, state.subagents.size)
+        val sa = state.subagents[0]
+        assertEquals("tc-agent-1", sa.id)
+        assertEquals("Explore backend", sa.label)
+        assertEquals("completed", sa.status)
+        assertEquals(2, sa.items.size)
+        assertEquals("Scanning files...", (sa.items[0] as AcpTranscriptItem.Assistant).text)
+        assertEquals("grep auth", (sa.items[1] as AcpTranscriptItem.ToolCall).title)
+
+        assertEquals(2, state.backgroundTasks.size)
+        assertEquals("bg-1", state.backgroundTasks[0].id)
+        assertEquals("completed", state.backgroundTasks[0].status)
+        assertEquals("Build succeeded", state.backgroundTasks[0].label)
+
+        // Verify parity with mutable AcpTranscriptAccumulator
+        val acc = AcpTranscriptAccumulator(AcpSessionState(sessionId = "s1"))
+        assertTrue(acc.applyUpdate(parentCall, nowMs = 10L))
+        assertTrue(acc.applyUpdate(childMsg, nowMs = 20L))
+        assertTrue(acc.applyUpdate(childTool, nowMs = 30L))
+        assertTrue(acc.applySdkMessage(JSONObject().put("message", bgChanged), nowMs = 40L))
+        assertFalse(acc.applySdkMessage(JSONObject().put("message", unknownSdk), nowMs = 45L))
+        assertTrue(acc.applySdkMessage(taskNotif, nowMs = 50L))
+        assertTrue(acc.applyTaskNotification(subagentNotif, nowMs = 60L))
+
+        val snap = acc.snapshot()
+        assertEquals(state.subagents, snap.subagents)
+        assertEquals(state.backgroundTasks, snap.backgroundTasks)
+    }
 }

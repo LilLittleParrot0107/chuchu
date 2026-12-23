@@ -2,6 +2,7 @@ package com.jossephus.chuchu.service.update
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.core.content.FileProvider
 import com.jossephus.chuchu.service.tailnet.TailnetHttp
 import java.io.File
@@ -113,7 +114,7 @@ class AppUpdater(
                                 val pct = ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
                                 if (pct != lastPct) {
                                     lastPct = pct
-                                    onProgress(pct)
+                                    withContext(Dispatchers.Main.immediate) { onProgress(pct) }
                                 }
                             }
                         }
@@ -149,7 +150,7 @@ class AppUpdater(
                 partFile.copyTo(destFile, overwrite = true)
                 partFile.delete()
             }
-            onProgress(100)
+            withContext(Dispatchers.Main.immediate) { onProgress(100) }
             destFile
         } catch (t: Throwable) {
             partFile.delete()
@@ -217,31 +218,26 @@ class AppUpdater(
             return false
         }
 
-        internal fun parseReleaseJson(json: JSONObject): UpdateInfo? {
+        internal fun parseReleaseJson(
+            json: JSONObject,
+            supportedAbis: List<String> = Build.SUPPORTED_ABIS?.filterNotNull().orEmpty(),
+        ): UpdateInfo? {
             val tagName = json.optString("tag_name", "").trim()
             val versionName = tagName.removePrefix("v").removePrefix("V").trim()
             val notes = json.optString("body", "")
             val publishedAt = json.optString("published_at", "")
             val assets = json.optJSONArray("assets") ?: return null
 
-            var apkUrl: String? = null
-            var apkDigest: String? = null
-            for (i in 0 until assets.length()) {
-                val asset = assets.optJSONObject(i) ?: continue
-                val name = asset.optString("name", "")
-                val url = asset.optString("browser_download_url", "")
-                if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank()) {
-                    apkUrl = url
-                    val rawDigest = if (asset.has("digest") && !asset.isNull("digest")) {
-                        asset.optString("digest", "")
-                    } else {
-                        ""
-                    }
-                    apkDigest = normalizeSha256(rawDigest)
-                    break
-                }
+            val selected = selectApkAsset(assets, supportedAbis) ?: return null
+            val apkUrl = selected.optString("browser_download_url", "")
+            if (apkUrl.isBlank()) return null
+
+            val rawDigest = if (selected.has("digest") && !selected.isNull("digest")) {
+                selected.optString("digest", "")
+            } else {
+                ""
             }
-            if (apkUrl.isNullOrBlank()) return null
+            val apkDigest = normalizeSha256(rawDigest)
 
             val expectedSha = apkDigest ?: extractSha256FromBody(notes)
             return UpdateInfo(
@@ -254,18 +250,12 @@ class AppUpdater(
             )
         }
 
-        internal fun findSha256AssetUrl(json: JSONObject): String? {
+        internal fun findSha256AssetUrl(
+            json: JSONObject,
+            supportedAbis: List<String> = Build.SUPPORTED_ABIS?.filterNotNull().orEmpty(),
+        ): String? {
             val assets = json.optJSONArray("assets") ?: return null
-            var apkName: String? = null
-            for (i in 0 until assets.length()) {
-                val asset = assets.optJSONObject(i) ?: continue
-                val name = asset.optString("name", "")
-                val url = asset.optString("browser_download_url", "")
-                if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank()) {
-                    apkName = name
-                    break
-                }
-            }
+            val apkName = selectApkAsset(assets, supportedAbis)?.optString("name", "")?.takeIf { it.isNotBlank() }
             var fallbackUrl: String? = null
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
@@ -282,6 +272,45 @@ class AppUpdater(
                 }
             }
             return fallbackUrl
+        }
+
+        internal fun selectApkAsset(
+            assets: org.json.JSONArray,
+            supportedAbis: List<String> = Build.SUPPORTED_ABIS?.filterNotNull().orEmpty(),
+        ): JSONObject? {
+            var bestAsset: JSONObject? = null
+            var bestScore = Int.MAX_VALUE
+            val universalScore = supportedAbis.size
+            val fallbackScore = supportedAbis.size + 1
+
+            for (i in 0 until assets.length()) {
+                val asset = assets.optJSONObject(i) ?: continue
+                val name = asset.optString("name", "")
+                val url = asset.optString("browser_download_url", "")
+                if (!name.endsWith(".apk", ignoreCase = true) || url.isBlank()) continue
+
+                val lowerName = name.lowercase()
+                val abiIdx = supportedAbis.indexOfFirst { abi -> apkMatchesAbi(lowerName, abi) }
+                val score = when {
+                    abiIdx >= 0 -> abiIdx
+                    lowerName.contains("universal") -> universalScore
+                    else -> fallbackScore
+                }
+                if (score < bestScore) {
+                    bestScore = score
+                    bestAsset = asset
+                }
+            }
+            return bestAsset
+        }
+
+        private val X86_32_REGEX = Regex("""(^|[^a-z0-9])x86($|[^a-z0-9_])""")
+
+        private fun apkMatchesAbi(lowerName: String, abi: String): Boolean {
+            val lowerAbi = abi.lowercase().trim()
+            if (lowerAbi.isEmpty()) return false
+            if (lowerAbi == "x86") return X86_32_REGEX.containsMatchIn(lowerName)
+            return lowerName.contains(lowerAbi)
         }
 
         internal fun extractSha256FromBody(body: String): String? =

@@ -3,6 +3,8 @@ package com.jossephus.chuchu.ui.screens.Queue
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -16,6 +18,7 @@ import com.jossephus.chuchu.data.repository.HostRepository
 import com.jossephus.chuchu.data.repository.SettingsRepository
 import com.jossephus.chuchu.model.HostProfile
 import com.jossephus.chuchu.model.Transport
+import com.jossephus.chuchu.service.acp.AcpBackgroundTask
 import com.jossephus.chuchu.service.acp.AcpCommand
 import com.jossephus.chuchu.service.acp.AcpConfigOption
 import com.jossephus.chuchu.service.acp.AcpElicitationRequest
@@ -24,7 +27,10 @@ import com.jossephus.chuchu.service.acp.AcpPastSession
 import com.jossephus.chuchu.service.acp.AcpPlanEntry
 import com.jossephus.chuchu.service.acp.AcpRepository
 import com.jossephus.chuchu.service.acp.AcpSessionState
+import com.jossephus.chuchu.service.acp.AcpSubagent
 import com.jossephus.chuchu.service.acp.KeeperSummary
+import com.jossephus.chuchu.service.acp.MadeAsset
+import com.jossephus.chuchu.service.acp.MadeKind
 import com.jossephus.chuchu.service.acp.acpPaneId
 import com.jossephus.chuchu.service.acp.findModelConfigId
 import com.jossephus.chuchu.service.acp.keeperIdFromPane
@@ -36,12 +42,16 @@ import com.jossephus.chuchu.service.hostwire.HerdrPane
 import com.jossephus.chuchu.service.hostwire.HostFileEntry
 import com.jossephus.chuchu.service.hostwire.HostFilesService
 import com.jossephus.chuchu.service.hostwire.HostHerdrService
+import com.jossephus.chuchu.service.hostwire.HostKeeperFollowService
 import com.jossephus.chuchu.service.hostwire.HostLink
 import com.jossephus.chuchu.service.hostwire.HostLinkManager
 import com.jossephus.chuchu.service.hostwire.HostLinkState
 import com.jossephus.chuchu.service.hostwire.HostPortListener
 import com.jossephus.chuchu.service.hostwire.HostPortsService
 import com.jossephus.chuchu.service.hostwire.HostTransferService
+import com.jossephus.chuchu.service.hostwire.HostVerifyService
+import com.jossephus.chuchu.service.hostwire.VerifyResult
+import com.jossephus.chuchu.service.hostwire.VerifyTarget
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -123,6 +133,8 @@ data class ChatUiState(
     val currentModeId: String = "",
     val supportsFork: Boolean = false,
     val availableCommands: List<AcpCommand> = emptyList(),
+    val subagents: List<AcpSubagent> = emptyList(),
+    val backgroundTasks: List<AcpBackgroundTask> = emptyList(),
 )
 
 data class QueueUiState(
@@ -634,6 +646,14 @@ class QueueViewModel(
             pendingOpenPane = null
             openChat(pending)
         }
+        if (settings.hostLinkEnabled.value) {
+            sessions.forEach { (keeperId, session) ->
+                val pane = acpPaneId(keeperId)
+                if (pane != _chat.value.pane) {
+                    maybeDispatchQueuedOnTurnEnd(pane, keeperId, session)
+                }
+            }
+        }
     }
 
     fun setHostLinkHost(hostId: Long) {
@@ -720,6 +740,43 @@ class QueueViewModel(
         val link = hostLinkManager?.ensureConnected() ?: return@flow
         HostFilesService(link).watch(listOf(path)).collect { emit(it) }
     }.flowOn(Dispatchers.IO)
+
+    suspend fun verifyMadeAssets(assets: List<MadeAsset>): Map<String, VerifyResult> {
+        if (assets.isEmpty() || !settings.hostLinkEnabled.value) return emptyMap()
+        val mgr = hostLinkManager ?: return emptyMap()
+        val targets = assets.mapNotNull { asset ->
+            when {
+                asset.port != null && asset.port > 0 -> VerifyTarget.Port(asset.id, asset.port)
+                asset.kind == MadeKind.LINK -> null
+                asset.pathOrUrl.startsWith("http://", ignoreCase = true) ||
+                    asset.pathOrUrl.startsWith("https://", ignoreCase = true) -> null
+                asset.pathOrUrl.isNotBlank() -> VerifyTarget.Path(asset.id, asset.pathOrUrl)
+                else -> null
+            }
+        }
+        if (targets.isEmpty()) return emptyMap()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                mgr.withLink { link -> HostVerifyService(link).verify(targets) }
+            }.getOrDefault(emptyMap())
+        }
+    }
+
+    fun followTerminalLog(path: String): Flow<String> = flow {
+        if (path.isBlank() || !settings.hostLinkEnabled.value) return@flow
+        val link = hostLinkManager?.ensureConnected() ?: return@flow
+        HostKeeperFollowService(link).follow(path).collect { emit(it) }
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun fetchTerminalBlob(path: String, digest: String): ByteArray? {
+        if (path.isBlank() || digest.isBlank() || !settings.hostLinkEnabled.value) return null
+        val mgr = hostLinkManager ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                mgr.withLink { link -> HostKeeperFollowService(link).blob(path, digest) }
+            }.getOrNull()
+        }
+    }
 
     suspend fun resolveChatFilePath(rawPath: String, cwd: String): List<String> {
         if (!settings.hostLinkEnabled.value) return emptyList()
@@ -1536,11 +1593,40 @@ class QueueViewModel(
         )
     }
 
+    private fun dispatchQueuedIfIdle(pane: String, keeperId: String) {
+        if (_queuedMessages.value[pane].orEmpty().isEmpty()) return
+        val busyKey = "chat-send:$pane"
+        viewModelScope.launch {
+            val ready = withTimeoutOrNull(2_000L) {
+                _ui.first { busyKey !in it.busyOps }
+                true
+            } ?: false
+            if (!ready) return@launch
+            val client = acpRepo?.clientFor(keeperId) ?: return@launch
+            if (client.state.value.turnActive || client.state.value.error != null) return@launch
+            val next = popNextQueuedMessage(pane) ?: return@launch
+            sendAcpChat(pane, keeperId, next, fromChat = (_chat.value.pane == pane))
+        }
+    }
+
+    private fun maybeDispatchQueuedOnTurnEnd(
+        pane: String,
+        keeperId: String,
+        state: AcpSessionState,
+    ) {
+        val prevTurnActive = prevAcpTurnActive.put(pane, state.turnActive) ?: false
+        if (prevTurnActive && !state.turnActive && state.error == null) {
+            dispatchQueuedIfIdle(pane, keeperId)
+        }
+    }
+
     private suspend fun applyAcpSessionState(
         pane: String,
         keeper: KeeperSummary,
         state: AcpSessionState,
     ) {
+        keeperIdFromPane(pane)?.let { maybeDispatchQueuedOnTurnEnd(pane, it, state) }
+        if (_chat.value.pane != pane) return
         val window = acpMessageWindow
         val supportsFork = keeperIdFromPane(pane)?.let { acpRepo?.clientFor(it)?.supportsFork } ?: false
         val (windowedUiState, modelsState) = withContext(Dispatchers.Default) {
@@ -1563,24 +1649,6 @@ class QueueViewModel(
         _chatModels.value = modelsState
         if (windowedUiState.rev.isNotBlank()) {
             markChatSeen(pane, windowedUiState.rev)
-        }
-        val prevTurnActive = prevAcpTurnActive.put(pane, state.turnActive) ?: false
-        if (prevTurnActive && !state.turnActive && state.error == null) {
-            val keeperId = keeperIdFromPane(pane)
-            if (keeperId != null && _queuedMessages.value[pane].orEmpty().isNotEmpty()) {
-                val busyKey = "chat-send:$pane"
-                viewModelScope.launch {
-                    val ready = withTimeoutOrNull(2_000L) {
-                        _ui.first { busyKey !in it.busyOps }
-                        true
-                    } ?: false
-                    if (!ready || _chat.value.pane != pane) return@launch
-                    val client = acpRepo?.clientFor(keeperId) ?: return@launch
-                    if (client.state.value.turnActive || client.state.value.error != null) return@launch
-                    val next = popNextQueuedMessage(pane) ?: return@launch
-                    sendAcpChat(pane, keeperId, next, fromChat = true)
-                }
-            }
         }
     }
 
@@ -1673,6 +1741,12 @@ class QueueViewModel(
                             streamClosed = true
                             closedCause = client.closedCause.value
                         } else {
+                            if (!client.state.value.turnActive &&
+                                client.state.value.error == null &&
+                                _queuedMessages.value[pane].orEmpty().isNotEmpty()
+                            ) {
+                                dispatchQueuedIfIdle(pane, keeperId)
+                            }
                             try {
                                 coroutineScope {
                                     val closeWatcher = launch {
@@ -2429,30 +2503,35 @@ class QueueViewModel(
         }
     }
 
-    fun sendAcpWithImages(pane: String, text: String, imageUris: List<Uri>) {
-        if (pane.isBlank()) return
+    fun sendAcpWithImages(pane: String, text: String, imageUris: List<Uri>): Boolean {
+        if (pane.isBlank()) return false
         val trimmed = text.trim()
-        if (trimmed.isEmpty() && imageUris.isEmpty()) return
+        val cappedUris = imageUris.take(MAX_ACP_IMAGES)
+        if (trimmed.isEmpty() && cappedUris.isEmpty()) return false
         val keeperId = keeperIdFromPane(pane) ?: run {
-            if (trimmed.isNotEmpty()) sendToPane(pane, trimmed, fromChat = _chat.value.pane == pane)
-            return
-        }
-        if (imageUris.isEmpty()) {
-            sendAcpChat(pane, keeperId, trimmed, fromChat = _chat.value.pane == pane)
-            return
+            if (trimmed.isNotEmpty()) {
+                if ("chat-send:$pane" in _ui.value.busyOps) return false
+                sendToPane(pane, trimmed, fromChat = _chat.value.pane == pane)
+                return true
+            }
+            return false
         }
         val repo = acpRepo ?: run {
             postFeedback("", "HostLink is unavailable", QueueFeedbackTone.Error)
-            return
-        }
-        val app = application ?: run {
-            postFeedback("", "Context unavailable", QueueFeedbackTone.Error)
-            return
+            return false
         }
         val key = "chat-send:$pane"
         if (key in _ui.value.busyOps || repo.clientFor(keeperId)?.state?.value?.turnActive == true) {
             postFeedback("", "Agent is busy — tap STOP first", QueueFeedbackTone.Warning)
-            return
+            return false
+        }
+        if (cappedUris.isEmpty()) {
+            sendAcpChat(pane, keeperId, trimmed, fromChat = _chat.value.pane == pane)
+            return true
+        }
+        val app = application ?: run {
+            postFeedback("", "Context unavailable", QueueFeedbackTone.Error)
+            return false
         }
         val fromChat = _chat.value.pane == pane
         _ui.update { it.copy(busyOps = it.busyOps + key) }
@@ -2460,7 +2539,7 @@ class QueueViewModel(
         viewModelScope.launch {
             try {
                 val attachments = withContext(Dispatchers.IO) {
-                    imageUris.mapIndexed { idx, uri -> encodeAcpImage(app, uri, idx) }
+                    cappedUris.mapIndexed { idx, uri -> encodeAcpImage(app, uri, idx) }
                 }
                 val client = withContext(Dispatchers.IO) {
                     repo.clientFor(keeperId) ?: repo.attachKeeper(keeperId)
@@ -2483,6 +2562,7 @@ class QueueViewModel(
                 if (fromChat && _chat.value.pane == pane) _chat.update { it.copy(sending = false) }
             }
         }
+        return true
     }
 
     private fun encodeAcpImage(app: Application, uri: Uri, index: Int): AcpImageAttachment {
@@ -2499,6 +2579,15 @@ class QueueViewModel(
         val name = displayName?.takeIf { it.isNotBlank() }
             ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
             ?: "image_${index + 1}.jpg"
+
+        val orientation = runCatching {
+            resolver.openInputStream(uri)?.use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            }
+        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
 
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { stream ->
@@ -2521,9 +2610,10 @@ class QueueViewModel(
         } ?: throw IllegalStateException("Could not decode $name")
 
         var scaled: Bitmap? = null
+        var rotated: Bitmap? = null
         val jpegBytes = try {
             val maxDim = maxOf(decoded.width, decoded.height)
-            val outputBitmap = if (maxDim > ACP_IMAGE_MAX_DIM_PX) {
+            val sizedBitmap = if (maxDim > ACP_IMAGE_MAX_DIM_PX) {
                 val scale = ACP_IMAGE_MAX_DIM_PX.toFloat() / maxDim.toFloat()
                 val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
                 val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
@@ -2533,6 +2623,22 @@ class QueueViewModel(
             } else {
                 decoded
             }
+            val matrix = exifOrientationMatrix(orientation)
+            val outputBitmap = if (matrix != null) {
+                Bitmap.createBitmap(
+                    sizedBitmap,
+                    0,
+                    0,
+                    sizedBitmap.width,
+                    sizedBitmap.height,
+                    matrix,
+                    true,
+                ).also {
+                    if (it !== sizedBitmap) rotated = it
+                }
+            } else {
+                sizedBitmap
+            }
             ByteArrayOutputStream().use { out ->
                 // Re-encoding Bitmap as JPEG strips EXIF metadata.
                 if (!outputBitmap.compress(Bitmap.CompressFormat.JPEG, ACP_IMAGE_JPEG_QUALITY, out)) {
@@ -2541,12 +2647,34 @@ class QueueViewModel(
                 out.toByteArray()
             }
         } finally {
+            rotated?.recycle()
             scaled?.recycle()
             decoded.recycle()
         }
 
         val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
         return AcpImageAttachment(mimeType = "image/jpeg", base64Data = b64, name = name)
+    }
+
+    private fun exifOrientationMatrix(orientation: Int): Matrix? {
+        val m = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                m.postRotate(90f)
+                m.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                m.postRotate(270f)
+                m.postScale(-1f, 1f)
+            }
+            else -> return null
+        }
+        return m
     }
 
     /** Keep polling off while the app is paused, regardless of the visible route. */
@@ -2986,6 +3114,7 @@ class QueueViewModel(
         private const val HOSTLINK_FOREGROUND_GAP_MS = 5_000L
         private const val ACP_MESSAGE_WINDOW_STEP = 80
         private const val MAX_ACP_RECONNECT_ATTEMPTS = 5
+        const val MAX_ACP_IMAGES = 6
         private const val ACP_IMAGE_MAX_DIM_PX = 1600
         private const val ACP_IMAGE_JPEG_QUALITY = 82
         private val FILE_PATH_LINE_COL_SUFFIX = Regex(":\\d+(?::\\d+)?$")

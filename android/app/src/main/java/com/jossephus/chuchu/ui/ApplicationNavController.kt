@@ -781,6 +781,7 @@ private fun QueueDestination(
         onFetchHostThumb = sharedQueueVm::fetchHostThumb,
         onWatchHostFile = sharedQueueVm::watchHostFile,
         onResolveChatPath = sharedQueueVm::resolveChatFilePath,
+        onVerifyMadeAssets = sharedQueueVm::verifyMadeAssets,
         queuedMessages = queuedMessagesByPane,
         onEnqueueMessage = sharedQueueVm::enqueueMessage,
         onRemoveQueuedMessage = sharedQueueVm::removeQueuedMessage,

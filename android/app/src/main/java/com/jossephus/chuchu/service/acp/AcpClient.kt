@@ -230,6 +230,33 @@ class AcpClient(
                     publishStateNowLocked()
                 }
             }
+            "_claude/sdkMessage" -> {
+                synchronized(stateLock) {
+                    val target = stagingAccumulator ?: liveAccumulator
+                    val changed = target.applySdkMessage(params)
+                    if (stagingAccumulator == null && changed) {
+                        publishStateNowLocked()
+                    }
+                }
+            }
+            "background_tasks_changed" -> {
+                synchronized(stateLock) {
+                    val target = stagingAccumulator ?: liveAccumulator
+                    val changed = target.applyBackgroundTasksChanged(params)
+                    if (stagingAccumulator == null && changed) {
+                        publishStateNowLocked()
+                    }
+                }
+            }
+            "task_notification" -> {
+                synchronized(stateLock) {
+                    val target = stagingAccumulator ?: liveAccumulator
+                    val changed = target.applyTaskNotification(params)
+                    if (stagingAccumulator == null && changed) {
+                        publishStateNowLocked()
+                    }
+                }
+            }
             "_herdr/agent_exited" -> {
                 val exitCode = when {
                     params.has("exit_code") && !params.isNull("exit_code") -> params.opt("exit_code")

@@ -31,8 +31,12 @@ import android.os.Build
 import android.provider.MediaStore
 import android.speech.RecognizerIntent
 import android.util.Size
+import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
+import kotlinx.coroutines.Job
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -45,6 +49,7 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -103,13 +108,20 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.offset
+import com.jossephus.chuchu.service.acp.AcpBackgroundTask
 import com.jossephus.chuchu.service.acp.AcpConfigOption
 import com.jossephus.chuchu.service.acp.AcpElicitationRequest
 import com.jossephus.chuchu.service.acp.AcpPastSession
+import com.jossephus.chuchu.service.acp.AcpSubagent
+import com.jossephus.chuchu.service.acp.AcpTranscriptItem
+import com.jossephus.chuchu.service.acp.MadeAsset
+import com.jossephus.chuchu.service.acp.MadeKind
+import com.jossephus.chuchu.service.acp.SessionMadeExtractor
 import com.jossephus.chuchu.service.hostwire.FileWatchEvent
 import com.jossephus.chuchu.service.hostwire.HostFileEntry
 import com.jossephus.chuchu.service.hostwire.HostLinkState
 import com.jossephus.chuchu.service.hostwire.HostPortListener
+import com.jossephus.chuchu.service.hostwire.VerifyResult
 import kotlinx.coroutines.flow.Flow
 import com.jossephus.chuchu.ui.components.ChuDialog
 import com.jossephus.chuchu.ui.components.ChuTextField
@@ -219,10 +231,11 @@ fun QueueScreen(
     onFetchHostThumb: (suspend (String, Int) -> ByteArray?)? = null,
     onWatchHostFile: ((String) -> Flow<FileWatchEvent>)? = null,
     onResolveChatPath: (suspend (String, String) -> List<String>)? = null,
+    onVerifyMadeAssets: (suspend (List<MadeAsset>) -> Map<String, VerifyResult>)? = null,
     queuedMessages: Map<String, List<String>> = emptyMap(),
     onEnqueueMessage: ((String, String) -> Unit)? = null,
     onRemoveQueuedMessage: ((String, Int) -> Unit)? = null,
-    onSendAcpWithImages: ((String, String, List<Uri>) -> Unit)? = null,
+    onSendAcpWithImages: ((String, String, List<Uri>) -> Boolean)? = null,
     hostCacheKey: String = "",
     modifier: Modifier = Modifier,
 ) {
@@ -296,6 +309,8 @@ fun QueueScreen(
     var searchCursor by remember { mutableIntStateOf(0) }
     var attachSheetOpen by remember { mutableStateOf(false) }
     var pathFinderOpen by remember { mutableStateOf(false) }
+    var madeSheetOpen by remember { mutableStateOf(false) }
+    var swarmSheetOpen by remember { mutableStateOf(false) }
     LaunchedEffect(chat.pane) {
         modelSheet = false
         optsSheet = false
@@ -304,7 +319,13 @@ fun QueueScreen(
         searchCursor = 0
         attachSheetOpen = false
         pathFinderOpen = false
+        madeSheetOpen = false
+        swarmSheetOpen = false
     }
+    val madeAssets = remember(chatOpen, chat.messages, chat.cwd) {
+        if (chatOpen) SessionMadeExtractor.extract(chat.messages, chat.cwd) else emptyList()
+    }
+    val swarmCount = if (chatOpen) chat.subagents.size + chat.backgroundTasks.size else 0
     var portsOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(portsOpen) {
         onPortsSheetOpenChange?.invoke(portsOpen)
@@ -525,12 +546,13 @@ fun QueueScreen(
             AttachSheetContent(
                 isAcp = chat.isAcp && onSendAcpWithImages != null,
                 cwd = chat.cwd,
+                existingPhotoCount = selectedAcpPhotos.size,
                 onPickDeviceFiles = {
                     attachSheetOpen = false
                     attachLauncher.launch("*/*")
                 },
                 onAddAcpPhotos = { uris ->
-                    val merged = (selectedAcpPhotos + uris).distinct()
+                    val merged = (selectedAcpPhotos + uris).distinct().take(QueueViewModel.MAX_ACP_IMAGES)
                     selectedAcpPhotos = merged
                     attachSheetOpen = false
                 },
@@ -545,6 +567,98 @@ fun QueueScreen(
                 },
                 onHostSearchFiles = onHostSearchFiles,
                 onResolveChatPath = onResolveChatPath,
+            )
+        }
+    }
+    if (madeSheetOpen && chatOpen && madeAssets.isNotEmpty()) {
+        KohiBottomSheet(onDismiss = { madeSheetOpen = false }) {
+            MadeAssetsSheetContent(
+                assets = madeAssets,
+                onVerify = onVerifyMadeAssets,
+                onCopy = { text ->
+                    clipboard.setText(AnnotatedString(text))
+                    onShowFeedback("Copied $text", QueueFeedbackTone.Success)
+                },
+                onOpen = { asset ->
+                    val target = asset.pathOrUrl
+                    when {
+                        asset.kind == MadeKind.LINK ||
+                            target.startsWith("http://", ignoreCase = true) ||
+                            target.startsWith("https://", ignoreCase = true) -> {
+                            val opened = runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            }.isSuccess
+                            if (!opened) {
+                                clipboard.setText(AnnotatedString(target))
+                                onShowFeedback("Copied $target", QueueFeedbackTone.Info)
+                            }
+                        }
+                        asset.port != null && asset.port > 0 -> {
+                            val url = "http://127.0.0.1:${asset.port}"
+                            val opened = runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            }.isSuccess
+                            if (!opened) {
+                                clipboard.setText(AnnotatedString(url))
+                                onShowFeedback("Copied $url", QueueFeedbackTone.Info)
+                            }
+                        }
+                        onHostReadFile != null -> {
+                            chatScope.launch {
+                                val savedFile = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val bytes = onHostReadFile(target) ?: return@runCatching null
+                                        val dir = File(context.cacheDir, "made-assets")
+                                        dir.mkdirs()
+                                        val safeName = target.substringAfterLast('/').ifBlank { "asset" }.replace('/', '_')
+                                        File(dir, safeName).also { it.writeBytes(bytes) }
+                                    }.getOrNull()
+                                }
+                                if (savedFile == null) {
+                                    clipboard.setText(AnnotatedString(target))
+                                    onShowFeedback("Copied $target", QueueFeedbackTone.Info)
+                                    return@launch
+                                }
+                                val ext = savedFile.extension.lowercase()
+                                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+                                val opened = runCatching {
+                                    val uri = FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        savedFile,
+                                    )
+                                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(uri, mime)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, null))
+                                }.isSuccess
+                                if (!opened) {
+                                    clipboard.setText(AnnotatedString(target))
+                                    onShowFeedback("Copied $target", QueueFeedbackTone.Info)
+                                }
+                            }
+                        }
+                        else -> {
+                            clipboard.setText(AnnotatedString(target))
+                            onShowFeedback("Copied $target", QueueFeedbackTone.Success)
+                        }
+                    }
+                },
+            )
+        }
+    }
+    if (swarmSheetOpen && chatOpen && swarmCount > 0) {
+        KohiBottomSheet(onDismiss = { swarmSheetOpen = false }) {
+            SubagentSwarmSheetContent(
+                subagents = chat.subagents,
+                backgroundTasks = chat.backgroundTasks,
             )
         }
     }
@@ -830,7 +944,8 @@ fun QueueScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp, vertical = 3.dp)
-                            .heightIn(max = 120.dp),
+                            .heightIn(max = 120.dp)
+                            .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         paneQueued.forEachIndexed { idx, qText ->
@@ -1095,10 +1210,12 @@ fun QueueScreen(
                         val activePane = chat.pane
                         if (chat.isAcp && photos.isNotEmpty() && activePane != null && onSendAcpWithImages != null) {
                             warnedUnknownCmd = null
-                            if (text.isNotEmpty()) quickPhrases.record(text)
-                            onSendAcpWithImages(activePane, text, photos)
-                            selectedAcpPhotos = emptyList()
-                            prompt = ""
+                            val accepted = onSendAcpWithImages(activePane, text, photos)
+                            if (accepted) {
+                                if (text.isNotEmpty()) quickPhrases.record(text)
+                                selectedAcpPhotos = emptyList()
+                                prompt = ""
+                            }
                             return@QueueComposer
                         }
                         if (text.isEmpty()) return@QueueComposer
@@ -1152,6 +1269,10 @@ fun QueueScreen(
                         onElicitationAction = onElicitationAction,
                         diff = diffForHeader,
                         onOpenDiff = { diffOpen = true },
+                        madeCount = madeAssets.size,
+                        onOpenMade = { madeSheetOpen = true },
+                        swarmCount = swarmCount,
+                        onOpenSwarm = { swarmSheetOpen = true },
                         modelState = if (chatModelCapable) chatModels else null,
                         onOpenModels = { modelSheet = true; onLoadChatModels() },
                         composerFocus = composerFocus,
@@ -1375,6 +1496,10 @@ internal fun ChatThreadView(
     /** Diff thư mục của pane (6/11); null = không hiện pill (bubble không truyền). */
     diff: WorkspaceDiff? = null,
     onOpenDiff: () -> Unit = {},
+    madeCount: Int = 0,
+    onOpenMade: () -> Unit = {},
+    swarmCount: Int = 0,
+    onOpenSwarm: () -> Unit = {},
     /** Model hiện tại + catalog; null = agent không hỗ trợ đổi model (không hiện chip). */
     modelState: ModelsUiState? = null,
     onOpenModels: () -> Unit = {},
@@ -1385,7 +1510,17 @@ internal fun ChatThreadView(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier) {
-        ChatMetaRow(chat, diff, onOpenDiff, modelState, onOpenModels)
+        ChatMetaRow(
+            chat = chat,
+            diff = diff,
+            onOpenDiff = onOpenDiff,
+            madeCount = madeCount,
+            onOpenMade = onOpenMade,
+            swarmCount = swarmCount,
+            onOpenSwarm = onOpenSwarm,
+            modelState = modelState,
+            onOpenModels = onOpenModels,
+        )
         QueueChatView(
             chat = chat,
             onLoadOlder = onLoadOlder,
@@ -1433,32 +1568,28 @@ private fun ChatMetaRow(
     chat: ChatUiState,
     diff: WorkspaceDiff? = null,
     onOpenDiff: () -> Unit = {},
+    madeCount: Int = 0,
+    onOpenMade: () -> Unit = {},
+    swarmCount: Int = 0,
+    onOpenSwarm: () -> Unit = {},
     modelState: ModelsUiState? = null,
     onOpenModels: () -> Unit = {},
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    // 26/10 (user: "trong dải này có quá nhiều phần thừa… giữ đúng cái file
-    // location thôi"). Bỏ bốn thứ, mỗi thứ đều lặp điều người dùng đã biết:
-    //   • "DSH ·"       — loại agent đã hiện bằng màu tên phiên ở band trên
-    //   • "working"     — trạng thái đã có ở danh sách agent và ở nút gửi
-    //   • "0s ago"      — tuổi tin nhắn; trong hội thoại đang mở thì luôn là "vừa xong"
-    //   • chấm màu      — cùng thông tin với chữ "working", thêm một ký tự để đọc
-    // Còn lại đúng một thứ KHÔNG suy ra được từ chỗ khác: thư mục đang làm việc.
     val cwd = chat.cwd.trim()
-    if (cwd.isBlank() && modelState == null) return
+    val hasSessionChips = madeCount > 0 || swarmCount > 0
+    if (cwd.isBlank() && modelState == null && !hasSessionChips) return
     val home = chat.home.trimEnd('/')
     val shortCwd = if (home.isNotBlank() && (cwd == home || cwd.startsWith("$home/"))) {
         "~" + cwd.removePrefix(home)
     } else {
         cwd
     }
-    // Hàng meta gọn; màn hẹp có model chip thì chip xuống dòng riêng để tên model
-    // không bóp thư mục/ctx/diff (bản cũ 1 hàng bị chồng ở bubble hẹp).
     BoxWithConstraints(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
-        val narrowWithChip = maxWidth < 380.dp && modelState != null
+        val narrowWithChip = maxWidth < 380.dp && (modelState != null || hasSessionChips)
         val contextText: @Composable () -> Unit = {
             chat.context?.let { cx ->
                 val p = cx.percent
@@ -1472,6 +1603,36 @@ private fun ChatMetaRow(
                     },
                     maxLines = 1,
                     modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+        }
+        val sessionChips: @Composable () -> Unit = {
+            if (madeCount > 0) {
+                ChuText(
+                    "MADE $madeCount",
+                    style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.accent,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .padding(start = 6.dp)
+                        .background(colors.accent.copy(alpha = 0.12f), BoxShape)
+                        .border(1.dp, colors.accent.copy(alpha = 0.45f), BoxShape)
+                        .noRippleClickable(onClick = onOpenMade)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            if (swarmCount > 0) {
+                ChuText(
+                    "SWARM $swarmCount",
+                    style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.warning,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .padding(start = 6.dp)
+                        .background(colors.warning.copy(alpha = 0.12f), BoxShape)
+                        .border(1.dp, colors.warning.copy(alpha = 0.45f), BoxShape)
+                        .noRippleClickable(onClick = onOpenSwarm)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
         }
@@ -1498,10 +1659,14 @@ private fun ChatMetaRow(
                     contextText()
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(top = 2.dp),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    sessionChips()
                     DiffPill(diff, onClick = onOpenDiff, modifier = Modifier.padding(start = 8.dp))
                     chip()
                 }
@@ -1517,6 +1682,7 @@ private fun ChatMetaRow(
                     modifier = Modifier.weight(1f),
                 )
                 contextText()
+                sessionChips()
                 DiffPill(diff, onClick = onOpenDiff, modifier = Modifier.padding(start = 8.dp))
                 chip()
             }
@@ -2001,6 +2167,7 @@ private fun SelectedPhotoChip(
 private fun AttachSheetContent(
     isAcp: Boolean,
     cwd: String,
+    existingPhotoCount: Int = 0,
     onPickDeviceFiles: () -> Unit,
     onAddAcpPhotos: (List<Uri>) -> Unit,
     onInsertHostPath: (String) -> Unit,
@@ -2011,19 +2178,34 @@ private fun AttachSheetContent(
     val type = ChuTypography.current
     val context = LocalContext.current
     var tab by remember { mutableStateOf(if (isAcp) AttachTab.Photos else AttachTab.Device) }
-    val photoPerm = if (Build.VERSION.SDK_INT >= 33) {
-        Manifest.permission.READ_MEDIA_IMAGES
-    } else {
-        Manifest.permission.READ_EXTERNAL_STORAGE
-    }
-    var hasPhotoPerm by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, photoPerm) == PackageManager.PERMISSION_GRANTED,
+    val photoPerms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        arrayOf(
+            Manifest.permission.READ_MEDIA_IMAGES,
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
         )
+    } else if (Build.VERSION.SDK_INT >= 33) {
+        arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+    } else {
+        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
+    fun checkPhotoPerm(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+    } else {
+        ContextCompat.checkSelfPermission(context, photoPerms.first()) == PackageManager.PERMISSION_GRANTED
+    }
+    var hasPhotoPerm by remember { mutableStateOf(checkPhotoPerm()) }
     val permLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted -> hasPhotoPerm = granted }
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        hasPhotoPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            grants[Manifest.permission.READ_MEDIA_IMAGES] == true ||
+                grants[Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED] == true ||
+                checkPhotoPerm()
+        } else {
+            grants[photoPerms.first()] == true || checkPhotoPerm()
+        }
+    }
     var recentPhotos by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var loadingPhotos by remember { mutableStateOf(false) }
     var pickedPhotos by remember { mutableStateOf<List<Uri>>(emptyList()) }
@@ -2108,6 +2290,15 @@ private fun AttachSheetContent(
                 )
             }
             Spacer(Modifier.weight(1f))
+            if (tab == AttachTab.Photos && isAcp) {
+                val totalCount = (existingPhotoCount + pickedPhotos.size).coerceAtMost(QueueViewModel.MAX_ACP_IMAGES)
+                ChuText(
+                    "$totalCount/${QueueViewModel.MAX_ACP_IMAGES}",
+                    style = type.labelSmall,
+                    color = if (totalCount >= QueueViewModel.MAX_ACP_IMAGES) colors.warning else colors.textMuted,
+                    maxLines = 1,
+                )
+            }
             if (tab == AttachTab.Photos && pickedPhotos.isNotEmpty() && isAcp) {
                 KohiCompactAction(
                     label = "ADD (${pickedPhotos.size})",
@@ -2137,7 +2328,7 @@ private fun AttachSheetContent(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             KohiCompactAction(
                                 label = "ALLOW PHOTOS",
-                                onClick = { permLauncher.launch(photoPerm) },
+                                onClick = { permLauncher.launch(photoPerms) },
                             )
                             KohiCompactAction(label = "DEVICE PICKER", onClick = onPickDeviceFiles)
                         }
@@ -2164,10 +2355,11 @@ private fun AttachSheetContent(
                                 uri = uri,
                                 selected = selected,
                                 onClick = {
-                                    pickedPhotos = if (selected) {
-                                        pickedPhotos - uri
-                                    } else {
-                                        pickedPhotos + uri
+                                    val remaining = (QueueViewModel.MAX_ACP_IMAGES - existingPhotoCount).coerceAtLeast(0)
+                                    pickedPhotos = when {
+                                        selected -> pickedPhotos - uri
+                                        pickedPhotos.size < remaining -> pickedPhotos + uri
+                                        else -> pickedPhotos
                                     }
                                 },
                             )
@@ -2304,13 +2496,15 @@ private fun SmartPathFinderSheetContent(
     var searching by remember { mutableStateOf(false) }
     var candidates by remember { mutableStateOf<List<String>>(emptyList()) }
     var lookedUp by remember { mutableStateOf(false) }
+    var lookupJob by remember { mutableStateOf<Job?>(null) }
 
     fun runLookup() {
         val raw = input.trim()
         if (raw.isEmpty()) return
+        lookupJob?.cancel()
         searching = true
         lookedUp = true
-        scope.launch {
+        lookupJob = scope.launch {
             try {
                 candidates = onResolve(raw, cwd)
             } catch (e: CancellationException) {
@@ -2388,6 +2582,372 @@ private fun SmartPathFinderSheetContent(
                         )
                         KohiCompactAction(label = "INSERT", onClick = { onInsertPath(resolved) })
                         KohiCompactAction(label = "FILES", onClick = { onOpenInFiles(resolved) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+private enum class MadeFilter(val label: String, val kind: MadeKind?) {
+    All("ALL", null),
+    Apps("APPS", MadeKind.APP),
+    Pages("PAGES", MadeKind.PAGE),
+    Media("MEDIA", MadeKind.MEDIA),
+    Docs("DOCS", MadeKind.DOC),
+    Links("LINKS", MadeKind.LINK),
+}
+
+@Composable
+private fun MadeAssetsSheetContent(
+    assets: List<MadeAsset>,
+    onVerify: (suspend (List<MadeAsset>) -> Map<String, VerifyResult>)?,
+    onCopy: (String) -> Unit,
+    onOpen: (MadeAsset) -> Unit,
+) {
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    val scope = rememberCoroutineScope()
+    var filter by remember { mutableStateOf(MadeFilter.All) }
+    var verifyMap by remember(assets) { mutableStateOf<Map<String, VerifyResult>>(emptyMap()) }
+    var verifying by remember { mutableStateOf(false) }
+
+    fun runVerify() {
+        val fn = onVerify ?: return
+        if (assets.isEmpty() || verifying) return
+        verifying = true
+        scope.launch {
+            try {
+                verifyMap = fn(assets)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Keep prior results if verification fails transiently.
+            } finally {
+                verifying = false
+            }
+        }
+    }
+
+    LaunchedEffect(assets, onVerify) {
+        if (onVerify != null && assets.isNotEmpty()) {
+            verifying = true
+            try {
+                verifyMap = onVerify(assets)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                verifyMap = emptyMap()
+            } finally {
+                verifying = false
+            }
+        }
+    }
+
+    val filtered = remember(assets, filter) {
+        val target = filter.kind
+        if (target == null) assets else assets.filter { it.kind == target }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .heightIn(max = 460.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ChuText("▌", style = type.labelSmall, color = colors.accent)
+            ChuText(
+                "SESSION OUTPUTS (${assets.size})",
+                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = colors.textSecondary,
+                modifier = Modifier.weight(1f),
+            )
+            if (onVerify != null) {
+                KohiCompactAction(
+                    label = if (verifying) "…" else "VERIFY",
+                    onClick = ::runVerify,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            MadeFilter.entries.forEach { entry ->
+                val count = if (entry.kind == null) assets.size else assets.count { it.kind == entry.kind }
+                if (entry != MadeFilter.All && count == 0) return@forEach
+                val selected = filter == entry
+                ChuText(
+                    "${entry.label} $count",
+                    style = type.labelSmall.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal),
+                    color = if (selected) colors.accent else colors.textMuted,
+                    modifier = Modifier
+                        .background(
+                            if (selected) colors.accent.copy(alpha = 0.14f) else colors.surfaceVariant,
+                            BoxShape,
+                        )
+                        .border(
+                            1.dp,
+                            if (selected) colors.accent else colors.border.copy(alpha = CHU_HAIRLINE_ALPHA),
+                            BoxShape,
+                        )
+                        .noRippleClickable { filter = entry }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+        if (filtered.isEmpty()) {
+            ChuText("No matching items", style = type.labelSmall, color = colors.textMuted)
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(filtered, key = { it.id }) { asset ->
+                    val vr = verifyMap[asset.id]
+                    val statusTag: Pair<String, androidx.compose.ui.graphics.Color>? = when {
+                        vr?.listening == true -> "LIVE" to colors.success
+                        vr?.listening == false -> "STOPPED" to colors.warning
+                        vr?.exists == true -> "LIVE" to colors.success
+                        vr?.exists == false -> "MISSING" to colors.error
+                        else -> null
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surfaceVariant, BoxShape)
+                            .border(1.dp, colors.border.copy(alpha = CHU_HAIRLINE_ALPHA), BoxShape)
+                            .noRippleClickable { onOpen(asset) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                ChuText(
+                                    asset.title.ifBlank { asset.pathOrUrl.substringAfterLast('/') },
+                                    style = type.label.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                statusTag?.let { (tag, tagColor) ->
+                                    ChuText(
+                                        tag,
+                                        style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = tagColor,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            ChuText(
+                                asset.subtitle.ifBlank { asset.pathOrUrl },
+                                style = type.labelSmall,
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        KohiCompactAction(label = "OPEN", onClick = { onOpen(asset) })
+                        KohiCompactAction(label = "COPY", onClick = { onCopy(asset.pathOrUrl) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatSwarmItemPreview(item: AcpTranscriptItem): String = when (item) {
+    is AcpTranscriptItem.User -> "> ${item.text}"
+    is AcpTranscriptItem.Assistant -> item.text
+    is AcpTranscriptItem.Thought -> "… ${item.text}"
+    is AcpTranscriptItem.ToolCall -> "${item.kind.ifBlank { "tool" }}: ${item.title.ifBlank { item.commandPreview }}"
+    is AcpTranscriptItem.Plan -> "plan (${item.entries.size})"
+    is AcpTranscriptItem.StopNote -> "${item.stopReason} ${item.message}".trim()
+}
+
+private fun subagentGroupOf(status: String): Int = when (status.trim().lowercase()) {
+    "waiting", "paused", "blocked", "idle", "queued" -> 1
+    "done", "completed", "finished", "failed", "error", "cancelled", "canceled", "killed", "stopped" -> 2
+    else -> 0
+}
+
+@Composable
+private fun SubagentSwarmSheetContent(
+    subagents: List<AcpSubagent>,
+    backgroundTasks: List<AcpBackgroundTask>,
+) {
+    val colors = ChuColors.current
+    val type = ChuTypography.current
+    var expandedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val running = remember(subagents) { subagents.filter { subagentGroupOf(it.status) == 0 } }
+    val waiting = remember(subagents) { subagents.filter { subagentGroupOf(it.status) == 1 } }
+    val completed = remember(subagents) { subagents.filter { subagentGroupOf(it.status) == 2 } }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .heightIn(max = 480.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ChuText("▌", style = type.labelSmall, color = colors.warning)
+            ChuText(
+                "SWARM (${subagents.size + backgroundTasks.size})",
+                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = colors.textSecondary,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        val groups = listOf(
+            "RUNNING (${running.size})" to (running to colors.accent),
+            "WAITING (${waiting.size})" to (waiting to colors.warning),
+            "FINISHED (${completed.size})" to (completed to colors.textMuted),
+        )
+        groups.forEach { (header, pair) ->
+            val (list, accentColor) = pair
+            if (list.isEmpty()) return@forEach
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ChuText(
+                    header,
+                    style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = accentColor,
+                )
+                list.forEach { sa ->
+                    val expanded = sa.id in expandedIds
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surfaceVariant, BoxShape)
+                            .border(1.dp, accentColor.copy(alpha = 0.4f), BoxShape)
+                            .noRippleClickable {
+                                expandedIds = if (expanded) expandedIds - sa.id else expandedIds + sa.id
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ChuText(
+                                if (expanded) "▾" else "▸",
+                                style = type.labelSmall,
+                                color = accentColor,
+                            )
+                            ChuText(
+                                sa.label.ifBlank { sa.id },
+                                style = type.label.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (sa.toolName.isNotBlank()) {
+                                ChuText(
+                                    sa.toolName,
+                                    style = type.labelSmall,
+                                    color = colors.textMuted,
+                                    maxLines = 1,
+                                )
+                            }
+                            ChuText(
+                                sa.status.uppercase(),
+                                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = accentColor,
+                                maxLines = 1,
+                            )
+                        }
+                        if (expanded) {
+                            if (sa.prompt.isNotBlank()) {
+                                ChuText(
+                                    sa.prompt,
+                                    style = type.labelSmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            sa.items.takeLast(5).forEach { item ->
+                                ChuText(
+                                    formatSwarmItemPreview(item),
+                                    style = type.labelSmall,
+                                    color = colors.textMuted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (backgroundTasks.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ChuText(
+                    "BACKGROUND TASKS (${backgroundTasks.size})",
+                    style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textSecondary,
+                )
+                backgroundTasks.forEach { task ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surfaceVariant, BoxShape)
+                            .border(1.dp, colors.border.copy(alpha = CHU_HAIRLINE_ALPHA), BoxShape)
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ChuText(
+                                task.label.ifBlank { task.id },
+                                style = type.label,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            ChuText(
+                                task.status.uppercase(),
+                                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textMuted,
+                                maxLines = 1,
+                            )
+                        }
+                        if (task.detail.isNotBlank()) {
+                            ChuText(
+                                task.detail,
+                                style = type.labelSmall,
+                                color = colors.textMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }

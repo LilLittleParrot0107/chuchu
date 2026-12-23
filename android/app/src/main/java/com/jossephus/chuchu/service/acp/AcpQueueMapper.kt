@@ -267,6 +267,8 @@ fun toChatUiState(
         currentModeId = state.currentModeId,
         availableCommands = state.availableCommandSpecs,
         supportsFork = supportsFork,
+        subagents = state.subagents,
+        backgroundTasks = state.backgroundTasks,
     )
 }
 

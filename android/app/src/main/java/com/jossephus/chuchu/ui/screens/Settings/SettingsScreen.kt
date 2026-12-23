@@ -809,6 +809,18 @@ private fun AppUpdateSection() {
                 if (apkFile != null) {
                     ChuButton(
                         onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                !context.packageManager.canRequestPackageInstalls()
+                            ) {
+                                val permIntent = Intent(
+                                    AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:${context.packageName}"),
+                                )
+                                runCatching { context.startActivity(permIntent) }
+                                statusIsError = false
+                                statusText = "enable 'Install unknown apps', then tap INSTALL again"
+                                return@ChuButton
+                            }
                             runCatching {
                                 context.startActivity(updater.buildInstallIntent(apkFile))
                             }.onFailure { t ->

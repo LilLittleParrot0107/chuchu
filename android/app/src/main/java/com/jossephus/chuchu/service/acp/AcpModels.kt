@@ -282,6 +282,23 @@ data class AcpUsage(
     val costCurrency: String? = null,
 )
 
+data class AcpSubagent(
+    val id: String,
+    val label: String,
+    val prompt: String = "",
+    val status: String = "running",
+    val toolName: String = "",
+    val startedAtMs: Long = 0L,
+    val items: List<AcpTranscriptItem> = emptyList(),
+)
+
+data class AcpBackgroundTask(
+    val id: String,
+    val label: String,
+    val status: String = "running",
+    val detail: String = "",
+)
+
 sealed interface AcpTranscriptItem {
     val id: String
 
@@ -354,6 +371,8 @@ data class AcpSessionState(
     val lastActivityMs: Long = 0L,
     val stopReason: String? = null,
     val error: String? = null,
+    val subagents: List<AcpSubagent> = emptyList(),
+    val backgroundTasks: List<AcpBackgroundTask> = emptyList(),
 ) {
     val pendingPermission: AcpPermissionRequest?
         get() = pendingPermissions.firstOrNull()
@@ -363,6 +382,18 @@ data class AcpSessionState(
 
     fun applyUpdate(update: JSONObject, nowMs: Long = System.currentTimeMillis()): AcpSessionState {
         val kind = update.optCleanString("sessionUpdate").ifBlank { update.optCleanString("type") }
+        val parentToolUseId = extractParentToolUseId(update)
+        if (parentToolUseId != null && isSubagentChildUpdateKind(kind)) {
+            val nextSubagents = upsertSubagentChildUpdate(
+                subagents = subagents,
+                items = items,
+                parentToolUseId = parentToolUseId,
+                update = update,
+                kind = kind,
+                nowMs = nowMs,
+            ) ?: return this
+            return copy(subagents = nextSubagents, lastActivityMs = nowMs)
+        }
         return when (kind) {
             "user_message_chunk" -> applyUserChunk(update, nowMs)
             "agent_message_chunk" -> applyAssistantChunk(update, nowMs)
@@ -391,8 +422,57 @@ data class AcpSessionState(
             "usage_update" -> applyUsage(update, nowMs)
             "available_commands_update" -> applyAvailableCommands(update, nowMs)
             "state_update" -> applyStateUpdate(update, nowMs)
+            "background_tasks_changed" -> applyBackgroundTasksChanged(update, nowMs)
+            "task_notification" -> applyTaskNotification(update, nowMs)
             else -> this
         }
+    }
+
+    fun applyBackgroundTasksChanged(
+        params: JSONObject,
+        nowMs: Long = System.currentTimeMillis(),
+    ): AcpSessionState {
+        val parsed = parseBackgroundTasksChanged(params) ?: return this
+        return copy(backgroundTasks = parsed, lastActivityMs = nowMs)
+    }
+
+    fun applyTaskNotification(
+        params: JSONObject,
+        nowMs: Long = System.currentTimeMillis(),
+    ): AcpSessionState {
+        val result = reduceTaskNotification(backgroundTasks, subagents, params) ?: return this
+        return copy(
+            backgroundTasks = result.first,
+            subagents = result.second,
+            lastActivityMs = nowMs,
+        )
+    }
+
+    fun applySdkMessage(
+        params: JSONObject,
+        nowMs: Long = System.currentTimeMillis(),
+    ): AcpSessionState {
+        val msg = unwrapSdkMessage(params) ?: return this
+        val type = msg.optCleanString("type")
+        val subtype = msg.optCleanString("subtype")
+        if (subtype == "background_tasks_changed" || type == "background_tasks_changed") {
+            return applyBackgroundTasksChanged(msg, nowMs)
+        }
+        if (subtype == "task_notification" || type == "task_notification") {
+            return applyTaskNotification(msg, nowMs)
+        }
+        val parentToolUseId = extractParentToolUseId(msg) ?: extractParentToolUseId(params)
+        if (parentToolUseId != null) {
+            val nextSubagents = upsertSubagentSdkMessage(
+                subagents = subagents,
+                items = items,
+                parentToolUseId = parentToolUseId,
+                msg = msg,
+                nowMs = nowMs,
+            ) ?: return this
+            return copy(subagents = nextSubagents, lastActivityMs = nowMs)
+        }
+        return this
     }
 
     fun applyStateUpdate(params: JSONObject, nowMs: Long = System.currentTimeMillis()): AcpSessionState {
@@ -502,8 +582,16 @@ data class AcpSessionState(
                 item
             }
         }
+        val updatedSubagents = subagents.map { sa ->
+            if (sa.status.isInFlightToolStatus()) sa.copy(status = "cancelled") else sa
+        }
+        val updatedTasks = backgroundTasks.map { task ->
+            if (task.status.isInFlightToolStatus()) task.copy(status = "cancelled") else task
+        }
         return copy(
             items = updatedItems,
+            subagents = updatedSubagents,
+            backgroundTasks = updatedTasks,
             turnActive = false,
             pendingPermissions = emptyList(),
             pendingElicitations = emptyList(),
@@ -718,7 +806,8 @@ data class AcpSessionState(
         val existing = if (idx >= 0) items[idx] as AcpTranscriptItem.ToolCall else null
         val merged = mergeToolCallItem(existing, toolCallId, update, isPatch, nowMs)
         val nextItems = if (idx >= 0) items.replaceAt(idx, merged) else items + merged
-        return copy(items = nextItems, lastActivityMs = nowMs)
+        val nextSubagents = syncParentSubagentFromToolCall(subagents, merged)
+        return copy(items = nextItems, subagents = nextSubagents, lastActivityMs = nowMs)
     }
 
     private fun applyToolCallContentChunk(update: JSONObject, nowMs: Long): AcpSessionState {
@@ -794,6 +883,8 @@ internal class AcpTranscriptAccumulator(initial: AcpSessionState = AcpSessionSta
     var lastActivityMs: Long = initial.lastActivityMs
     var stopReason: String? = initial.stopReason
     var error: String? = initial.error
+    var subagents: List<AcpSubagent> = initial.subagents
+    var backgroundTasks: List<AcpBackgroundTask> = initial.backgroundTasks
 
     private val items = ArrayList<AcpTranscriptItem>(initial.items.size.coerceAtLeast(16))
     private val idIndex = HashMap<String, Int>()
@@ -842,10 +933,26 @@ internal class AcpTranscriptAccumulator(initial: AcpSessionState = AcpSessionSta
         lastActivityMs = lastActivityMs,
         stopReason = stopReason,
         error = error,
+        subagents = subagents,
+        backgroundTasks = backgroundTasks,
     )
 
     fun applyUpdate(update: JSONObject, nowMs: Long = System.currentTimeMillis()): Boolean {
         val kind = update.optCleanString("sessionUpdate").ifBlank { update.optCleanString("type") }
+        val parentToolUseId = extractParentToolUseId(update)
+        if (parentToolUseId != null && isSubagentChildUpdateKind(kind)) {
+            val nextSubagents = upsertSubagentChildUpdate(
+                subagents = subagents,
+                items = items,
+                parentToolUseId = parentToolUseId,
+                update = update,
+                kind = kind,
+                nowMs = nowMs,
+            ) ?: return false
+            subagents = nextSubagents
+            lastActivityMs = nowMs
+            return true
+        }
         return when (kind) {
             "user_message_chunk" -> applyUserChunk(update, nowMs)
             "agent_message_chunk" -> applyAssistantChunk(update, nowMs)
@@ -891,8 +998,60 @@ internal class AcpTranscriptAccumulator(initial: AcpSessionState = AcpSessionSta
                 applyStateUpdate(update, nowMs)
                 true
             }
+            "background_tasks_changed" -> applyBackgroundTasksChanged(update, nowMs)
+            "task_notification" -> applyTaskNotification(update, nowMs)
             else -> false
         }
+    }
+
+    fun applyBackgroundTasksChanged(
+        params: JSONObject,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val parsed = parseBackgroundTasksChanged(params) ?: return false
+        backgroundTasks = parsed
+        lastActivityMs = nowMs
+        return true
+    }
+
+    fun applyTaskNotification(
+        params: JSONObject,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val result = reduceTaskNotification(backgroundTasks, subagents, params) ?: return false
+        backgroundTasks = result.first
+        subagents = result.second
+        lastActivityMs = nowMs
+        return true
+    }
+
+    fun applySdkMessage(
+        params: JSONObject,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val msg = unwrapSdkMessage(params) ?: return false
+        val type = msg.optCleanString("type")
+        val subtype = msg.optCleanString("subtype")
+        if (subtype == "background_tasks_changed" || type == "background_tasks_changed") {
+            return applyBackgroundTasksChanged(msg, nowMs)
+        }
+        if (subtype == "task_notification" || type == "task_notification") {
+            return applyTaskNotification(msg, nowMs)
+        }
+        val parentToolUseId = extractParentToolUseId(msg) ?: extractParentToolUseId(params)
+        if (parentToolUseId != null) {
+            val nextSubagents = upsertSubagentSdkMessage(
+                subagents = subagents,
+                items = items,
+                parentToolUseId = parentToolUseId,
+                msg = msg,
+                nowMs = nowMs,
+            ) ?: return false
+            subagents = nextSubagents
+            lastActivityMs = nowMs
+            return true
+        }
+        return false
     }
 
     fun applyStateUpdate(params: JSONObject, nowMs: Long = System.currentTimeMillis()) {
@@ -1000,6 +1159,12 @@ internal class AcpTranscriptAccumulator(initial: AcpSessionState = AcpSessionSta
             if (item is AcpTranscriptItem.ToolCall && item.status.isInFlightToolStatus()) {
                 items[i] = item.copy(status = "cancelled", tsMs = nowMs)
             }
+        }
+        subagents = subagents.map { sa ->
+            if (sa.status.isInFlightToolStatus()) sa.copy(status = "cancelled") else sa
+        }
+        backgroundTasks = backgroundTasks.map { task ->
+            if (task.status.isInFlightToolStatus()) task.copy(status = "cancelled") else task
         }
         turnActive = false
         pendingPermissions.clear()
@@ -1285,6 +1450,7 @@ internal class AcpTranscriptAccumulator(initial: AcpSessionState = AcpSessionSta
         } else {
             appendItem(merged)
         }
+        subagents = syncParentSubagentFromToolCall(subagents, merged)
         lastActivityMs = nowMs
         return true
     }
@@ -1618,4 +1784,323 @@ private fun rawInputToString(raw: Any?): String = when (raw) {
     is String -> raw
     is JSONObject, is JSONArray -> raw.toString()
     else -> raw.toString()
+}
+
+private fun isSubagentChildUpdateKind(kind: String): Boolean = when (kind) {
+    "agent_message_chunk",
+    "agent_thought_chunk",
+    "agent_message",
+    "agent_thought",
+    "tool_call",
+    "tool_call_update",
+    "tool_call_content_chunk",
+    -> true
+    else -> false
+}
+
+internal fun extractParentToolUseId(obj: JSONObject): String? {
+    for (key in listOf("parentToolUseId", "parent_tool_use_id")) {
+        obj.optNullableString(key)?.takeIf { it.isNotBlank() }?.let { return it }
+    }
+    for (metaKey in listOf("_meta", "meta")) {
+        val meta = obj.optJSONObject(metaKey) ?: continue
+        for (key in listOf("parentToolUseId", "parent_tool_use_id")) {
+            meta.optNullableString(key)?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+    }
+    return null
+}
+
+private fun normalizeSubagentStatus(status: String): String = when (status.lowercase()) {
+    "pending", "in_progress", "running", "" -> "running"
+    "completed", "done", "succeeded", "success" -> "completed"
+    "failed", "error" -> "failed"
+    "cancelled", "canceled", "stopped", "killed" -> "cancelled"
+    else -> status
+}
+
+private fun syncParentSubagentFromToolCall(
+    subagents: List<AcpSubagent>,
+    toolCall: AcpTranscriptItem.ToolCall,
+): List<AcpSubagent> {
+    val idx = subagents.indexOfFirst { it.id == toolCall.toolCallId }
+    if (idx < 0) return subagents
+    val current = subagents[idx]
+    val next = current.copy(
+        label = toolCall.title.ifBlank { current.label },
+        prompt = toolCall.commandPreview.ifBlank { current.prompt },
+        toolName = toolCall.kind.ifBlank { current.toolName },
+        status = normalizeSubagentStatus(toolCall.status),
+        startedAtMs = if (current.startedAtMs > 0L) current.startedAtMs else toolCall.tsMs,
+    )
+    return if (next == current) subagents else subagents.replaceAt(idx, next)
+}
+
+private fun findOrCreateSubagent(
+    subagents: List<AcpSubagent>,
+    items: List<AcpTranscriptItem>,
+    parentToolUseId: String,
+    nowMs: Long,
+): Pair<Int, AcpSubagent> {
+    val existingIdx = subagents.indexOfFirst { it.id == parentToolUseId }
+    if (existingIdx >= 0) return existingIdx to subagents[existingIdx]
+    val parentTool = items.firstOrNull {
+        it is AcpTranscriptItem.ToolCall && it.toolCallId == parentToolUseId
+    } as? AcpTranscriptItem.ToolCall
+    val created = AcpSubagent(
+        id = parentToolUseId,
+        label = parentTool?.title?.takeIf { it.isNotBlank() }
+            ?: parentTool?.commandPreview?.takeIf { it.isNotBlank() }
+            ?: parentToolUseId,
+        prompt = parentTool?.commandPreview.orEmpty(),
+        status = parentTool?.let { normalizeSubagentStatus(it.status) } ?: "running",
+        toolName = parentTool?.let { it.kind.ifBlank { it.title } }.orEmpty(),
+        startedAtMs = parentTool?.tsMs?.takeIf { it > 0L } ?: nowMs,
+        items = emptyList(),
+    )
+    return -1 to created
+}
+
+private fun upsertSubagentChildUpdate(
+    subagents: List<AcpSubagent>,
+    items: List<AcpTranscriptItem>,
+    parentToolUseId: String,
+    update: JSONObject,
+    kind: String,
+    nowMs: Long,
+): List<AcpSubagent>? {
+    val (idx, current) = findOrCreateSubagent(subagents, items, parentToolUseId, nowMs)
+    val childState = AcpSessionState(items = current.items)
+        .applyUpdate(withoutParentToolUseId(update), nowMs = nowMs)
+    if (idx >= 0 && childState.items == current.items) return null
+    val updated = current.copy(items = childState.items)
+    return if (idx >= 0) subagents.replaceAt(idx, updated) else subagents + updated
+}
+
+private fun withoutParentToolUseId(update: JSONObject): JSONObject {
+    val copy = JSONObject(update.toString())
+    copy.remove("parentToolUseId")
+    copy.remove("parent_tool_use_id")
+    for (metaKey in listOf("_meta", "meta")) {
+        val meta = copy.optJSONObject(metaKey) ?: continue
+        meta.remove("parentToolUseId")
+        meta.remove("parent_tool_use_id")
+    }
+    return copy
+}
+
+private fun unwrapSdkMessage(params: JSONObject): JSONObject? {
+    val nested = params.optJSONObject("message") ?: params.optJSONObject("sdkMessage")
+    return nested ?: params.takeIf { it.length() > 0 }
+}
+
+private fun upsertSubagentSdkMessage(
+    subagents: List<AcpSubagent>,
+    items: List<AcpTranscriptItem>,
+    parentToolUseId: String,
+    msg: JSONObject,
+    nowMs: Long,
+): List<AcpSubagent>? {
+    val type = msg.optCleanString("type")
+    val (idx, current) = findOrCreateSubagent(subagents, items, parentToolUseId, nowMs)
+    val nextItems = ArrayList(current.items)
+    var changed = idx < 0
+
+    val contentBlocks = msg.optJSONObject("message")?.optJSONArray("content")
+        ?: msg.optJSONArray("content")
+    if (contentBlocks != null) {
+        for (i in 0 until contentBlocks.length()) {
+            val block = contentBlocks.optJSONObject(i) ?: continue
+            when (block.optCleanString("type")) {
+                "text" -> {
+                    val text = block.optCleanString("text")
+                    if (text.isNotEmpty()) {
+                        nextItems.add(
+                            AcpTranscriptItem.Assistant(
+                                id = "sa:$parentToolUseId:a:${nextItems.size}:$nowMs",
+                                text = text,
+                                tsMs = nowMs,
+                            ),
+                        )
+                        changed = true
+                    }
+                }
+                "thinking" -> {
+                    val text = block.optCleanString("thinking").ifBlank { block.optCleanString("text") }
+                    if (text.isNotEmpty()) {
+                        nextItems.add(
+                            AcpTranscriptItem.Thought(
+                                id = "sa:$parentToolUseId:t:${nextItems.size}:$nowMs",
+                                text = text,
+                                tsMs = nowMs,
+                            ),
+                        )
+                        changed = true
+                    }
+                }
+                "tool_use" -> {
+                    val tid = block.optCleanString("id").ifBlank { "tu:$i" }
+                    val name = block.optCleanString("name")
+                    val input = block.opt("input")
+                    val existingIdx = nextItems.indexOfFirst {
+                        it is AcpTranscriptItem.ToolCall && it.toolCallId == tid
+                    }
+                    val tc = AcpTranscriptItem.ToolCall(
+                        id = "tc:$tid",
+                        toolCallId = tid,
+                        title = name,
+                        kind = name,
+                        status = "in_progress",
+                        commandPreview = extractCommandPreview(input),
+                        rawInput = rawInputToString(input),
+                        tsMs = nowMs,
+                    )
+                    if (existingIdx >= 0) nextItems[existingIdx] = tc else nextItems.add(tc)
+                    changed = true
+                }
+                "tool_result" -> {
+                    val tid = block.optCleanString("tool_use_id").ifBlank { block.optCleanString("toolUseId") }
+                    val isErr = block.optBoolean("is_error", block.optBoolean("isError", false))
+                    val out = extractContentText(block.opt("content"))
+                    val existingIdx = nextItems.indexOfFirst {
+                        it is AcpTranscriptItem.ToolCall && it.toolCallId == tid
+                    }
+                    if (existingIdx >= 0) {
+                        val prev = nextItems[existingIdx] as AcpTranscriptItem.ToolCall
+                        nextItems[existingIdx] = prev.copy(
+                            status = if (isErr) "failed" else "completed",
+                            contentText = out.ifBlank { prev.contentText },
+                            isError = isErr,
+                            tsMs = nowMs,
+                        )
+                        changed = true
+                    }
+                }
+            }
+        }
+    } else if (type == "assistant" || type == "text") {
+        val text = extractContentText(msg.opt("content"))
+            .ifBlank { msg.optCleanString("text") }
+        if (text.isNotEmpty()) {
+            nextItems.add(
+                AcpTranscriptItem.Assistant(
+                    id = "sa:$parentToolUseId:a:${nextItems.size}:$nowMs",
+                    text = text,
+                    tsMs = nowMs,
+                ),
+            )
+            changed = true
+        }
+    }
+
+    if (!changed) return null
+    val updated = current.copy(items = nextItems)
+    return if (idx >= 0) subagents.replaceAt(idx, updated) else subagents + updated
+}
+
+private fun parseBackgroundTasksChanged(params: JSONObject): List<AcpBackgroundTask>? {
+    val msg = params.optJSONObject("message") ?: params.optJSONObject("sdkMessage") ?: params
+    val arr = when {
+        msg.has("tasks") -> msg.optJSONArray("tasks")
+        msg.has("backgroundTasks") -> msg.optJSONArray("backgroundTasks")
+        msg.has("background_tasks") -> msg.optJSONArray("background_tasks")
+        else -> null
+    } ?: return null
+
+    val out = ArrayList<AcpBackgroundTask>(arr.length())
+    for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i) ?: continue
+        val id = obj.optCleanString("id")
+            .ifBlank { obj.optCleanString("task_id") }
+            .ifBlank { obj.optCleanString("taskId") }
+            .ifBlank { "task:$i" }
+        val label = obj.optCleanString("label")
+            .ifBlank { obj.optCleanString("description") }
+            .ifBlank { obj.optCleanString("summary") }
+            .ifBlank { obj.optCleanString("title") }
+            .ifBlank { obj.optCleanString("command") }
+            .ifBlank { obj.optCleanString("name") }
+            .ifBlank { id }
+        val status = obj.optCleanString("status")
+            .ifBlank { obj.optCleanString("state") }
+            .ifBlank { "running" }
+        val detail = obj.optCleanString("detail")
+            .ifBlank { obj.optCleanString("output") }
+            .ifBlank { obj.optCleanString("error") }
+            .ifBlank { obj.optCleanString("output_file") }
+            .ifBlank { obj.optCleanString("outputFile") }
+            .ifBlank {
+                obj.optCleanString("summary").takeIf { it != label }.orEmpty()
+            }
+        out.add(AcpBackgroundTask(id = id, label = label, status = status, detail = detail))
+    }
+    return out
+}
+
+private fun reduceTaskNotification(
+    tasks: List<AcpBackgroundTask>,
+    subagents: List<AcpSubagent>,
+    params: JSONObject,
+): Pair<List<AcpBackgroundTask>, List<AcpSubagent>>? {
+    val msg = params.optJSONObject("message") ?: params.optJSONObject("sdkMessage") ?: params
+    val taskId = msg.optCleanString("task_id")
+        .ifBlank { msg.optCleanString("taskId") }
+        .ifBlank { msg.optCleanString("id") }
+    val toolUseId = msg.optCleanString("tool_use_id")
+        .ifBlank { msg.optCleanString("toolUseId") }
+    val effectiveId = taskId.ifBlank { toolUseId }
+    if (effectiveId.isBlank()) return null
+
+    val status = msg.optCleanString("status")
+        .ifBlank { msg.optCleanString("state") }
+        .ifBlank { "completed" }
+    val label = msg.optCleanString("label")
+        .ifBlank { msg.optCleanString("summary") }
+        .ifBlank { msg.optCleanString("description") }
+        .ifBlank { msg.optCleanString("title") }
+    val detail = msg.optCleanString("detail")
+        .ifBlank { msg.optCleanString("output") }
+        .ifBlank { msg.optCleanString("error") }
+        .ifBlank { msg.optCleanString("output_file") }
+        .ifBlank { msg.optCleanString("outputFile") }
+
+    val taskIdx = tasks.indexOfFirst { it.id == effectiveId || (taskId.isNotBlank() && it.id == taskId) }
+    val nextTasks = if (taskIdx >= 0) {
+        val prev = tasks[taskIdx]
+        tasks.replaceAt(
+            taskIdx,
+            prev.copy(
+                label = label.ifBlank { prev.label },
+                status = status,
+                detail = detail.ifBlank { prev.detail },
+            ),
+        )
+    } else {
+        tasks + AcpBackgroundTask(
+            id = effectiveId,
+            label = label.ifBlank { effectiveId },
+            status = status,
+            detail = detail,
+        )
+    }
+
+    val saIdx = subagents.indexOfFirst {
+        it.id == effectiveId ||
+            (toolUseId.isNotBlank() && it.id == toolUseId) ||
+            (taskId.isNotBlank() && it.id == taskId)
+    }
+    val nextSubagents = if (saIdx >= 0) {
+        val prev = subagents[saIdx]
+        subagents.replaceAt(
+            saIdx,
+            prev.copy(
+                status = normalizeSubagentStatus(status),
+                label = if (prev.label.isBlank() || prev.label == prev.id) label.ifBlank { prev.label } else prev.label,
+            ),
+        )
+    } else {
+        subagents
+    }
+
+    return nextTasks to nextSubagents
 }
