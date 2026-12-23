@@ -414,7 +414,7 @@ fun QueueScreen(
                 onLaunch(req)
             },
             acpRoutes = acpRoutes,
-            hostLinkConnected = hostLinkState is HostLinkState.Connected,
+            hostLinkConnected = (hostLinkState is HostLinkState.Connected) || currentUrl.isNotBlank(),
             onStartAcp = onStartAcpSession,
             onLoadAcpHistory = onLoadAcpHistory,
             onResumeAcp = onResumeAcpSession,
@@ -859,7 +859,7 @@ fun QueueScreen(
                         chatScope.launch { if (bottomIdx >= 0) chatListState.scrollToBottom(bottomIdx) }
                     })
                 }
-                if (!chatOpen && hostLinkState is HostLinkState.Connected) {
+                if (!chatOpen && ((hostLinkState is HostLinkState.Connected) || currentUrl.isNotBlank())) {
                     KohiCompactAction(label = "PORTS", onClick = { portsOpen = true })
                 }
                 if (!chatOpen) KohiCompactAction(label = "SYNC", onClick = onRefresh)

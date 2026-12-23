@@ -28,6 +28,7 @@ import com.jossephus.chuchu.service.acp.AcpPlanEntry
 import com.jossephus.chuchu.service.acp.AcpRepository
 import com.jossephus.chuchu.service.acp.AcpSessionState
 import com.jossephus.chuchu.service.acp.AcpSubagent
+import com.jossephus.chuchu.service.acp.HttpAcpApi
 import com.jossephus.chuchu.service.acp.KeeperSummary
 import com.jossephus.chuchu.service.acp.MadeAsset
 import com.jossephus.chuchu.service.acp.MadeKind
@@ -389,17 +390,19 @@ class QueueViewModel(
                     val prev = wasEnabled
                     wasEnabled = enabled
                     if (!enabled) {
-                        acpPollJob?.cancel(); acpPollJob = null
-                        acpChatJob?.cancel(); acpChatJob = null
                         herdrRefreshJob?.cancel(); herdrRefreshJob = null
-                        portsWatchJob?.cancel(); portsWatchJob = null
                         closeHerdrService()
                         _herdrAgents.value = emptyList()
-                        _hostPorts.value = emptyList()
-                        _portProbeResults.value = emptyMap()
-                        _activeElicitation.value = null
-                        acpRepo?.detachAll()
                         hostLinkManager?.disconnect()
+                        if (httpConfig() == null) {
+                            acpPollJob?.cancel(); acpPollJob = null
+                            acpChatJob?.cancel(); acpChatJob = null
+                            portsWatchJob?.cancel(); portsWatchJob = null
+                            _hostPorts.value = emptyList()
+                            _portProbeResults.value = emptyMap()
+                            _activeElicitation.value = null
+                            acpRepo?.detachAll()
+                        }
                         rebuildMergedAgents()
                     } else if (prev == false) {
                         syncAcpPolling()
@@ -442,6 +445,14 @@ class QueueViewModel(
             }
         }
     }
+
+    private fun httpConfig(): Pair<String, String>? {
+        val url = settings.queueUrl.value.trim()
+        return if (url.isNotBlank()) url to settings.queueToken.value.trim() else null
+    }
+
+    private fun acpAvailable(): Boolean =
+        settings.queueUrl.value.isNotBlank() || settings.hostLinkEnabled.value
 
     private fun hasHostLinkOrSshHost(): Boolean {
         if (application == null || !settings.hostLinkEnabled.value) return false
@@ -546,6 +557,28 @@ class QueueViewModel(
         portsWatchJob?.cancel()
         portsWatchJob = null
         if (!open) return
+        val http = httpConfig()
+        if (http != null) {
+            _portsLoading.value = _hostPorts.value.isEmpty()
+            portsWatchJob = viewModelScope.launch {
+                while (isActive) {
+                    try {
+                        val list = withContext(Dispatchers.IO) { HttpAcpApi.listPorts(http.first, http.second) }
+                        _hostPorts.value = list.sortedBy { it.port }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        if (_hostPorts.value.isEmpty()) {
+                            postFeedback(t.message.orEmpty(), "Ports fetch failed", QueueFeedbackTone.Error)
+                        }
+                    } finally {
+                        _portsLoading.value = false
+                    }
+                    delay(HTTP_PORTS_POLL_MS)
+                }
+            }
+            return
+        }
         if (!settings.hostLinkEnabled.value) {
             _hostPorts.value = emptyList()
             return
@@ -574,6 +607,22 @@ class QueueViewModel(
     }
 
     fun probeHostPort(port: Int) {
+        val http = httpConfig()
+        if (http != null) {
+            viewModelScope.launch {
+                try {
+                    val open = withContext(Dispatchers.IO) {
+                        HttpAcpApi.probePort(http.first, http.second, port)
+                    }
+                    _portProbeResults.update { it + (port to open) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    postFeedback(t.message.orEmpty(), "Port probe failed", QueueFeedbackTone.Error)
+                }
+            }
+            return
+        }
         if (!settings.hostLinkEnabled.value) return
         val mgr = hostLinkManager ?: return
         viewModelScope.launch {
@@ -591,6 +640,26 @@ class QueueViewModel(
     }
 
     fun refreshHostPorts() {
+        val http = httpConfig()
+        if (http != null) {
+            if (_portsLoading.value) return
+            _portsLoading.value = true
+            viewModelScope.launch {
+                try {
+                    val list = withContext(Dispatchers.IO) {
+                        HttpAcpApi.listPorts(http.first, http.second)
+                    }
+                    _hostPorts.value = list.sortedBy { it.port }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    postFeedback(t.message.orEmpty(), "Ports fetch failed", QueueFeedbackTone.Error)
+                } finally {
+                    _portsLoading.value = false
+                }
+            }
+            return
+        }
         if (!settings.hostLinkEnabled.value) {
             _hostPorts.value = emptyList()
             return
@@ -643,7 +712,8 @@ class QueueViewModel(
         keepers: List<KeeperSummary> = acpRepo?.keepers?.value.orEmpty(),
         sessions: Map<String, AcpSessionState> = acpRepo?.activeSessions?.value.orEmpty(),
     ) {
-        val acpAgents = if (settings.hostLinkEnabled.value) {
+        val acpEnabled = acpAvailable()
+        val acpAgents = if (acpEnabled) {
             keepers.map { keeper -> toQueueAgent(keeper, sessions[keeper.id]) }
         } else {
             emptyList()
@@ -663,7 +733,7 @@ class QueueViewModel(
             pendingOpenPane = null
             openChat(pending)
         }
-        if (settings.hostLinkEnabled.value) {
+        if (acpEnabled) {
             sessions.forEach { (keeperId, session) ->
                 val pane = acpPaneId(keeperId)
                 if (pane != _chat.value.pane) {
@@ -674,26 +744,29 @@ class QueueViewModel(
     }
 
     fun setHostLinkHost(hostId: Long) {
-        acpChatJob?.cancel()
-        acpChatJob = null
+        val httpActive = httpConfig() != null
         herdrRefreshJob?.cancel()
         herdrRefreshJob = null
-        portsWatchJob?.cancel()
-        portsWatchJob = null
         closeHerdrService()
         hostThumbCache.evictAll()
-        prevAcpTurnActive.clear()
-        queuedDispatchJobs.values.forEach { it.cancel() }
-        queuedDispatchJobs.clear()
-        _queuedMessages.value = emptyMap()
         _herdrAgents.value = emptyList()
-        _hostPorts.value = emptyList()
-        _portProbeResults.value = emptyMap()
-        _activeElicitation.value = null
-        if (keeperIdFromPane(_chat.value.pane) != null) {
-            closeChat()
+        if (!httpActive) {
+            acpChatJob?.cancel()
+            acpChatJob = null
+            portsWatchJob?.cancel()
+            portsWatchJob = null
+            prevAcpTurnActive.clear()
+            queuedDispatchJobs.values.forEach { it.cancel() }
+            queuedDispatchJobs.clear()
+            _queuedMessages.value = emptyMap()
+            _hostPorts.value = emptyList()
+            _portProbeResults.value = emptyMap()
+            _activeElicitation.value = null
+            if (keeperIdFromPane(_chat.value.pane) != null) {
+                closeChat()
+            }
+            acpRepo?.resetForHostSwitch()
         }
-        acpRepo?.resetForHostSwitch()
         settings.setHostLinkHostId(hostId)
         val mgr = hostLinkManager ?: return
         mgr.setPreferredHostId(hostId)
@@ -701,8 +774,10 @@ class QueueViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 mgr.reconnect()
-                runCatching { acpRepo?.probeRoutes() }
-                runCatching { acpRepo?.refreshKeepers() }
+                if (!httpActive) {
+                    runCatching { acpRepo?.probeRoutes() }
+                    runCatching { acpRepo?.refreshKeepers() }
+                }
             }
         }
     }
@@ -738,6 +813,19 @@ class QueueViewModel(
     }
 
     suspend fun fetchHostThumb(path: String, maxPx: Int = 256): ByteArray? {
+        val http = httpConfig()
+        if (http != null) {
+            return withContext(Dispatchers.IO) {
+                try {
+                    HttpAcpApi.fetchThumb(http.first, http.second, path, maxPx)
+                        ?.takeIf { it.isNotEmpty() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        }
         if (!settings.hostLinkEnabled.value) return null
         val mgr = hostLinkManager ?: return null
         // WebPortalCache owns decoded ImageBitmap caching keyed by (mtimeMs, size);
@@ -761,8 +849,8 @@ class QueueViewModel(
     }.flowOn(Dispatchers.IO)
 
     suspend fun verifyMadeAssets(assets: List<MadeAsset>): Map<String, VerifyResult> {
-        if (assets.isEmpty() || !settings.hostLinkEnabled.value) return emptyMap()
-        val mgr = hostLinkManager ?: return emptyMap()
+        val http = httpConfig()
+        if (assets.isEmpty() || (http == null && !settings.hostLinkEnabled.value)) return emptyMap()
         val targets = assets.mapNotNull { asset ->
             when {
                 asset.port != null && asset.port > 0 -> VerifyTarget.Port(asset.id, asset.port)
@@ -774,6 +862,18 @@ class QueueViewModel(
             }
         }
         if (targets.isEmpty()) return emptyMap()
+        if (http != null) {
+            return withContext(Dispatchers.IO) {
+                try {
+                    HttpAcpApi.verify(http.first, http.second, targets)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyMap()
+                }
+            }
+        }
+        val mgr = hostLinkManager ?: return emptyMap()
         return withContext(Dispatchers.IO) {
             try {
                 mgr.withLink { link -> HostVerifyService(link).verify(targets) }
@@ -893,8 +993,8 @@ class QueueViewModel(
 
     suspend fun startAcpSession(agentId: String, cwd: String): String? {
         val repo = acpRepo ?: return null
-        if (!settings.hostLinkEnabled.value) {
-            postFeedback("", "HostLink is disabled in Settings", QueueFeedbackTone.Warning)
+        if (!acpAvailable()) {
+            postFeedback("", "Configure qsrv URL or enable HostLink in Settings", QueueFeedbackTone.Warning)
             return null
         }
         return try {
@@ -916,8 +1016,8 @@ class QueueViewModel(
 
     suspend fun loadAcpHistory(agentId: String, cwd: String? = null): List<AcpPastSession> {
         val repo = acpRepo ?: throw IllegalStateException("HostLink is unavailable")
-        if (!settings.hostLinkEnabled.value) {
-            throw IllegalStateException("HostLink is disabled in Settings")
+        if (!acpAvailable()) {
+            throw IllegalStateException("Configure qsrv URL or enable HostLink in Settings")
         }
         return withContext(Dispatchers.IO) {
             repo.listHistory(agentId, cwd)
@@ -926,28 +1026,35 @@ class QueueViewModel(
 
     suspend fun resumeAcpSession(agentId: String, cwd: String, sessionId: String): String? {
         val repo = acpRepo ?: return null
-        if (!settings.hostLinkEnabled.value) {
-            postFeedback("", "HostLink is disabled in Settings", QueueFeedbackTone.Warning)
+        if (!acpAvailable()) {
+            postFeedback("", "Configure qsrv URL or enable HostLink in Settings", QueueFeedbackTone.Warning)
             return null
         }
+        val viaHttp = httpConfig() != null
         return try {
             val keeper = withContext(Dispatchers.IO) {
-                val started = repo.startSession(agentId, cwd)
-                try {
-                    repo.attachKeeper(started.id, sessionIdOverride = sessionId)
-                } catch (e: CancellationException) {
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        runCatching { repo.killKeeper(started.id) }
+                if (viaHttp) {
+                    val started = repo.startSession(agentId, cwd, sessionId = sessionId)
+                    runCatching { repo.refreshKeepers() }
+                    started
+                } else {
+                    val started = repo.startSession(agentId, cwd)
+                    try {
+                        repo.attachKeeper(started.id, sessionIdOverride = sessionId)
+                    } catch (e: CancellationException) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            runCatching { repo.killKeeper(started.id) }
+                        }
+                        throw e
+                    } catch (t: Throwable) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            runCatching { repo.killKeeper(started.id) }
+                        }
+                        throw t
                     }
-                    throw e
-                } catch (t: Throwable) {
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        runCatching { repo.killKeeper(started.id) }
-                    }
-                    throw t
+                    runCatching { repo.refreshKeepers() }
+                    started
                 }
-                runCatching { repo.refreshKeepers() }
-                started
             }
             val pane = acpPaneId(keeper.id)
             openChat(pane)
@@ -1023,10 +1130,11 @@ class QueueViewModel(
         val pane = _chat.value.pane ?: return
         val keeperId = keeperIdFromPane(pane) ?: return
         val repo = acpRepo ?: return
-        if (!settings.hostLinkEnabled.value) {
-            postFeedback("", "HostLink is disabled in Settings", QueueFeedbackTone.Warning)
+        if (!acpAvailable()) {
+            postFeedback("", "Configure qsrv URL or enable HostLink in Settings", QueueFeedbackTone.Warning)
             return
         }
+        val viaHttp = httpConfig() != null
         val client = repo.clientFor(keeperId) ?: run {
             postFeedback("", "ACP session is not attached", QueueFeedbackTone.Error)
             return
@@ -1042,22 +1150,28 @@ class QueueViewModel(
             try {
                 val newKeeper = withContext(Dispatchers.IO) {
                     val newSid = client.forkSession(cwd)
-                    val started = repo.startSession(agentId, cwd)
-                    try {
-                        repo.attachKeeper(started.id, sessionIdOverride = newSid)
-                    } catch (e: CancellationException) {
-                        withContext(NonCancellable + Dispatchers.IO) {
-                            runCatching { repo.killKeeper(started.id) }
+                    if (viaHttp) {
+                        val started = repo.startSession(agentId, cwd, sessionId = newSid)
+                        runCatching { repo.refreshKeepers() }
+                        started
+                    } else {
+                        val started = repo.startSession(agentId, cwd)
+                        try {
+                            repo.attachKeeper(started.id, sessionIdOverride = newSid)
+                        } catch (e: CancellationException) {
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                runCatching { repo.killKeeper(started.id) }
+                            }
+                            throw e
+                        } catch (t: Throwable) {
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                runCatching { repo.killKeeper(started.id) }
+                            }
+                            throw t
                         }
-                        throw e
-                    } catch (t: Throwable) {
-                        withContext(NonCancellable + Dispatchers.IO) {
-                            runCatching { repo.killKeeper(started.id) }
-                        }
-                        throw t
+                        runCatching { repo.refreshKeepers() }
+                        started
                     }
-                    runCatching { repo.refreshKeepers() }
-                    started
                 }
                 openChat(acpPaneId(newKeeper.id))
                 postFeedback("", "Session forked", QueueFeedbackTone.Success)
@@ -1071,7 +1185,8 @@ class QueueViewModel(
 
     private suspend fun refreshAcpKeepersSuspended(): Boolean {
         val repo = acpRepo ?: return false
-        if (!settings.hostLinkEnabled.value || !hasHostLinkOrSshHost()) return false
+        val canRefresh = httpConfig() != null || (settings.hostLinkEnabled.value && hasHostLinkOrSshHost())
+        if (!canRefresh) return false
         return withContext(Dispatchers.IO) {
             runCatching {
                 repo.refreshKeepers()
@@ -1085,7 +1200,8 @@ class QueueViewModel(
 
     private fun refreshAcpKeepersAsync() {
         val repo = acpRepo ?: return
-        if (!settings.hostLinkEnabled.value || !hasHostLinkOrSshHost()) return
+        val canRefresh = httpConfig() != null || (settings.hostLinkEnabled.value && hasHostLinkOrSshHost())
+        if (!canRefresh) return
         if (acpRefreshJob?.isActive == true) return
         acpRefreshJob = viewModelScope.launch {
             refreshAcpKeepersSuspended()
@@ -1093,9 +1209,11 @@ class QueueViewModel(
     }
 
     private fun recoverHostLinkAndAcp() {
-        if (application == null || !settings.hostLinkEnabled.value || !hasHostLinkOrSshHost()) return
+        if (application == null || !acpAvailable()) return
+        val viaHttp = httpConfig() != null
+        if (!viaHttp && !hasHostLinkOrSshHost()) return
         val mgr = hostLinkManager
-        if (mgr != null) {
+        if (mgr != null && settings.hostLinkEnabled.value && hasHostLinkOrSshHost()) {
             val st = mgr.state.value
             if (st is HostLinkState.Disconnected || st is HostLinkState.Error) {
                 viewModelScope.launch(Dispatchers.IO) {
@@ -1722,12 +1840,12 @@ class QueueViewModel(
             acpMessageWindow = ACP_MESSAGE_WINDOW_STEP
 
             val repo = acpRepo
-            if (repo == null || !settings.hostLinkEnabled.value) {
+            if (repo == null || !acpAvailable()) {
                 _chat.value = ChatUiState(
                     pane = pane,
                     name = pane,
                     loading = false,
-                    error = "HostLink is disabled",
+                    error = "Configure qsrv URL or enable HostLink",
                     isAcp = true,
                 )
                 return
@@ -2778,7 +2896,7 @@ class QueueViewModel(
     private fun syncAcpPolling() {
         acpPollJob?.cancel()
         acpPollJob = null
-        if (application == null || !settings.hostLinkEnabled.value) return
+        if (application == null || !acpAvailable()) return
         val intervalMs = when (pollingMode) {
             QueuePollingMode.Stopped -> return
             QueuePollingMode.Foreground -> ACP_FOREGROUND_POLL_MS
@@ -2786,7 +2904,7 @@ class QueueViewModel(
         }
         acpPollJob = viewModelScope.launch {
             while (isActive) {
-                if (_isOnline.value && settings.hostLinkEnabled.value) {
+                if (_isOnline.value && acpAvailable()) {
                     refreshAcpKeepersAsync()
                 }
                 delay(intervalMs)
@@ -2797,7 +2915,7 @@ class QueueViewModel(
     private fun syncPollingMode() {
         val targetMode = resolveQueuePollingMode(isAppActive, isQueueVisible)
         if (targetMode == pollingMode && pollJob?.isActive == true) {
-            if (acpPollJob?.isActive != true && settings.hostLinkEnabled.value && targetMode != QueuePollingMode.Stopped) {
+            if (acpPollJob?.isActive != true && acpAvailable() && targetMode != QueuePollingMode.Stopped) {
                 syncAcpPolling()
             }
             return
@@ -2839,6 +2957,7 @@ class QueueViewModel(
             runCatching { connection.disconnect() }
         }
         persistAuthRecovery(c)
+        refreshAcpKeepersAsync()
         val startedAt = System.currentTimeMillis()
         var receivedState = false
         try {
@@ -2884,7 +3003,7 @@ class QueueViewModel(
     private fun applyStateLocked(state: QueueState) {
         _qsrvAgents.value = state.agents
         _herdrAgents.value = emptyList()
-        val acpAgents = if (settings.hostLinkEnabled.value) {
+        val acpAgents = if (acpAvailable()) {
             val repo = acpRepo
             if (repo != null) {
                 val sessions = repo.activeSessions.value
@@ -3086,10 +3205,16 @@ class QueueViewModel(
     val queueToken: StateFlow<String> = settings.queueToken
 
     fun saveConfig(url: String, token: String) {
+        val urlChanged = settings.queueUrl.value.trim() != url.trim()
         configGen.incrementAndGet()
         settings.setQueueUrl(url)
         settings.setQueueToken(token)
         synchronized(this) { cachedClient = null }
+        if (urlChanged) {
+            acpRepo?.detachAll()
+            _hostPorts.value = emptyList()
+            _portProbeResults.value = emptyMap()
+        }
         // Server mới: thử lại SSE từ đầu (server cũ 404 thì đã lùi long-poll) + cắt stream
         // đang mở của server cũ và khởi lại pollJob ngay.
         sseUnsupported = false
@@ -3172,6 +3297,7 @@ class QueueViewModel(
         private const val AMBIENT_IDLE_POLL_MS = 15_000L
         private const val ACP_FOREGROUND_POLL_MS = 10_000L
         private const val ACP_AMBIENT_POLL_MS = 30_000L
+        private const val HTTP_PORTS_POLL_MS = 3_000L
         private const val HOSTLINK_FOREGROUND_GAP_MS = 5_000L
         private const val ACP_MESSAGE_WINDOW_STEP = 80
         private const val MAX_ACP_RECONNECT_ATTEMPTS = 5

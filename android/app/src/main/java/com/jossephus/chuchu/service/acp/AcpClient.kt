@@ -39,12 +39,44 @@ class AcpRpcException(
     val data: Any? = null,
 ) : IOException("ACP RPC error $code: $message")
 
+interface AcpSessionHandle : Closeable {
+    val keeperId: String
+    val state: StateFlow<AcpSessionState>
+    val closedCause: StateFlow<Throwable?>
+    val isClosed: Boolean
+    val supportsFork: Boolean
+
+    suspend fun prompt(
+        text: String,
+        images: List<AcpImageAttachment> = emptyList(),
+    ): String
+
+    suspend fun cancel()
+
+    suspend fun setConfigOption(configId: String, value: Any)
+
+    suspend fun setMode(modeId: String)
+
+    suspend fun forkSession(cwd: String? = null): String
+
+    suspend fun respondPermission(optionId: String)
+
+    suspend fun cancelPermission()
+
+    suspend fun respondElicitation(action: String, content: JSONObject? = null)
+}
+
+internal fun JSONObject?.hasTruthyCapability(key: String): Boolean {
+    if (this == null || !has(key) || isNull(key)) return false
+    return opt(key) != false
+}
+
 class AcpClient(
     private val stream: HostStream,
-    val keeperId: String,
+    override val keeperId: String,
     initialState: AcpSessionState = AcpSessionState(),
     private val onClosed: ((Throwable) -> Unit)? = null,
-) : Closeable {
+) : AcpSessionHandle {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeMutex = Mutex()
     private val nextRpcId = AtomicLong(1L)
@@ -62,26 +94,21 @@ class AcpClient(
     private var cancelling = false
 
     private val _state = MutableStateFlow(initialState)
-    val state: StateFlow<AcpSessionState> = _state.asStateFlow()
+    override val state: StateFlow<AcpSessionState> = _state.asStateFlow()
 
     private val _closedCause = MutableStateFlow<Throwable?>(null)
-    val closedCause: StateFlow<Throwable?> = _closedCause.asStateFlow()
+    override val closedCause: StateFlow<Throwable?> = _closedCause.asStateFlow()
 
     @Volatile
     var capabilities: JSONObject = JSONObject()
         private set
 
-    val isClosed: Boolean
+    override val isClosed: Boolean
         get() = closed.get()
 
-    val supportsFork: Boolean
+    override val supportsFork: Boolean
         get() = capabilities.optJSONObject("sessionCapabilities").hasTruthyCapability("fork") ||
             capabilities.optJSONObject("session_capabilities").hasTruthyCapability("fork")
-
-    private fun JSONObject?.hasTruthyCapability(key: String): Boolean {
-        if (this == null || !has(key) || isNull(key)) return false
-        return opt(key) != false
-    }
 
     private val readerJob: Job = scope.launch { runReadLoop() }
 
@@ -525,7 +552,7 @@ class AcpClient(
         applySessionResponse(sessionId, cwd, result)
     }
 
-    suspend fun forkSession(cwd: String? = null): String {
+    override suspend fun forkSession(cwd: String?): String {
         val current = _state.value
         val sid = current.sessionId
         if (sid.isBlank()) {
@@ -550,9 +577,9 @@ class AcpClient(
         }
     }
 
-    suspend fun prompt(
+    override suspend fun prompt(
         text: String,
-        images: List<AcpImageAttachment> = emptyList(),
+        images: List<AcpImageAttachment>,
     ): String {
         require(text.isNotBlank() || images.isNotEmpty()) {
             "ACP prompt requires text or at least one image attachment"
@@ -638,7 +665,7 @@ class AcpClient(
         }
     }
 
-    suspend fun cancel() {
+    override suspend fun cancel() {
         cancelling = true
         val sid: String
         val pendingPerms: List<AcpPermissionRequest>
@@ -668,7 +695,7 @@ class AcpClient(
         }
     }
 
-    suspend fun setConfigOption(configId: String, value: Any) {
+    override suspend fun setConfigOption(configId: String, value: Any) {
         val sid = synchronized(stateLock) { liveAccumulator.sessionId }
         val params = JSONObject()
             .put("sessionId", sid)
@@ -688,7 +715,7 @@ class AcpClient(
         }
     }
 
-    suspend fun setMode(modeId: String) {
+    override suspend fun setMode(modeId: String) {
         val sid = synchronized(stateLock) { liveAccumulator.sessionId }
         val params = JSONObject()
             .put("sessionId", sid)
@@ -700,7 +727,7 @@ class AcpClient(
         }
     }
 
-    suspend fun respondPermission(optionId: String) {
+    override suspend fun respondPermission(optionId: String) {
         val req = synchronized(stateLock) { liveAccumulator.pendingPermission() } ?: return
         sendResult(
             req.rpcId,
@@ -718,7 +745,7 @@ class AcpClient(
         }
     }
 
-    suspend fun cancelPermission() {
+    override suspend fun cancelPermission() {
         val req = synchronized(stateLock) { liveAccumulator.pendingPermission() } ?: return
         sendResult(
             req.rpcId,
@@ -731,7 +758,7 @@ class AcpClient(
         }
     }
 
-    suspend fun respondElicitation(action: String, content: JSONObject? = null) {
+    override suspend fun respondElicitation(action: String, content: JSONObject?) {
         val req = synchronized(stateLock) { liveAccumulator.pendingElicitation() } ?: return
         val result = JSONObject().put("action", action)
         if (content != null) result.put("content", content)
