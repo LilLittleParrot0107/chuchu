@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -36,7 +35,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.jossephus.chuchu.ui.theme.ChuColors
-import com.jossephus.chuchu.ui.theme.LocalChuColors
 
 // 300ms vao / 220ms ra, giam toc — user 27/8: "nhanh qua bi giat minh",
 // can nhip du cham de mat kip doan truoc chuyen dong.
@@ -60,8 +58,7 @@ fun KohiBottomSheet(
     containerColor: Color? = null,
     content: @Composable () -> Unit,
 ) {
-    val baseColors = ChuColors.current
-    val colors = baseColors
+    val colors = ChuColors.current
     val navBottom = rememberRootNavBottomDp()
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val currentDismissible by rememberUpdatedState(dismissible)
@@ -106,11 +103,10 @@ fun KohiBottomSheet(
             animationSpec = tween(SHEET_IN_MS),
             label = "sheet-scrim",
         )
-        CompositionLocalProvider(LocalChuColors provides colors) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = scrimAlpha))
+                .background(Color.Black.copy(alpha = scrimAlpha)) // ui_slop:allow-color
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -146,7 +142,6 @@ fun KohiBottomSheet(
                     content()
                 }
             }
-        }
         }
     }
 }

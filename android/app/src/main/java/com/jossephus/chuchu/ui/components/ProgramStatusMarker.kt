@@ -25,7 +25,7 @@ fun ProgramStatusMarker(status: ProgramStatus?, showIcon: Boolean = true) {
     val (marker, color) =
         when (status.state) {
             ProgramState.Working -> (status.progress?.let { "$it%" } ?: "●") to colors.accent
-            ProgramState.Blocked -> "!" to colors.warning
+            ProgramState.Blocked -> "!" to colors.error
             ProgramState.Error -> "✗" to colors.error
             ProgramState.Done -> "✓" to colors.success
             ProgramState.Idle -> return

@@ -1,10 +1,12 @@
 package com.jossephus.chuchu.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
@@ -34,6 +36,7 @@ fun <T> ChuSegmentedControl(
                 variant = ChuButtonVariant.Outlined,
                 borderColor = if (isSelected) colors.accent else colors.border,
                 backgroundColor = if (isSelected) colors.accent.copy(alpha = 0.12f) else null,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                 modifier = Modifier.weight(1f),
             ) {
                 ChuText(
@@ -44,6 +47,8 @@ fun <T> ChuSegmentedControl(
                         isSelected -> colors.accent
                         else -> colors.textSecondary
                     },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

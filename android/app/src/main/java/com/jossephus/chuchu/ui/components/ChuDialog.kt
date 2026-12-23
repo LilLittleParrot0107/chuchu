@@ -11,14 +11,12 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.dp
 import com.jossephus.chuchu.ui.theme.ChuColors
-import com.jossephus.chuchu.ui.theme.LocalChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
 
 @Composable
@@ -37,8 +35,7 @@ fun ChuDialog(
     properties: DialogProperties = DialogProperties(),
     content: @Composable () -> Unit,
 ) {
-    val baseColors = ChuColors.current
-    val colors = baseColors
+    val colors = ChuColors.current
     val typography = ChuTypography.current
     val shape = RectangleShape
 
@@ -46,7 +43,6 @@ fun ChuDialog(
         onDismissRequest = onDismiss,
         properties = properties,
     ) {
-        CompositionLocalProvider(LocalChuColors provides colors) {
         Column(
             modifier = modifier
                 .fillMaxWidth()
@@ -82,10 +78,13 @@ fun ChuDialog(
                     enabled = confirmEnabled,
                     bracketed = true,
                 ) {
-                    ChuText(confirmLabel, style = typography.label, color = colors.onAccent)
+                    ChuText(
+                        confirmLabel,
+                        style = typography.label,
+                        color = if (confirmEnabled) colors.onAccent else colors.disabledText,
+                    )
                 }
             }
-        }
         }
     }
 }

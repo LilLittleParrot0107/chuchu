@@ -81,13 +81,14 @@ fun GhosttyTheme.toChuColorPalette(): ChuColorPalette {
     // of low-contrast outlines on bright backgrounds.
     val border = background.mix(contrast, if (isDark) 0.22f else 0.28f)
 
-    val textPrimary = foreground
     // secondary mix IT hon muted nen luon gan foreground hon (truoc day
     // 0.28/0.22 bi nguoc bac). ensureContrast keo ca hai ve muc san khi
     // theme von it tuong phan; san 5.5 vs 4.5 giu khoang cach giua hai bac
     // ngay ca khi phai keo.
     val textSecondary = ensureContrast(foreground.mix(background, 0.22f), surface, 5.5f)
     val textMuted = ensureContrast(foreground.mix(background, 0.40f), surface, 4.5f)
+    // Bao dam chu chinh luon doc ro va khong bi thap hon secondary tren theme it tuong phan.
+    val textPrimary = ensureContrast(foreground, surface, 7.0f)
 
     // Brand accent: prefer the theme's own cursor-color — it is the one
     // slot where theme authors put their identity color (Adventure Time's
@@ -121,11 +122,13 @@ fun GhosttyTheme.toChuColorPalette(): ChuColorPalette {
     // theme background dat san 4.5 va giu nguyen; vai theme mid-tone (Blue
     // Dolphin, Grass, Hot Dog Stand…) can day nhe ve phia toi/sang.
     val onAccent = ensureContrast(background, buttonFill, 4.5f)
+    // Chu/thumb ve truc tiep tren `accent` (cursor-color) thay vi `buttonFill`.
+    val onAccentFill = ensureContrast(background, accent, 4.5f)
 
     val disabledSurface = surface.mix(background, 0.5f)
-    // Phai TOI hon textMuted mot bac — bang nhau thi control disabled
-    // khong phan biet duoc voi metadata thuong.
-    val disabledText = foreground.mix(background, 0.55f)
+    // Phai TOI hon textMuted mot bac nhung van dat san >= 3:1 tren disabledSurface
+    // de nhan nut disabled khong bien mat trong dialog.
+    val disabledText = ensureContrast(foreground.mix(background, 0.55f), disabledSurface, 3.0f)
 
     return ChuColorPalette(
         name = this.name,
@@ -146,6 +149,7 @@ fun GhosttyTheme.toChuColorPalette(): ChuColorPalette {
         success = ensureContrast(palette[2], surface, 4.5f),
         warning = ensureContrast(palette[3], surface, 4.5f),
         onAccent = onAccent,
+        onAccentFill = onAccentFill,
         disabledSurface = disabledSurface,
         disabledText = disabledText,
     )

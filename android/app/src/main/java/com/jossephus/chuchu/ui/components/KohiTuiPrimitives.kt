@@ -6,7 +6,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -31,6 +29,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.jossephus.chuchu.ui.theme.CHU_HAIRLINE_ALPHA
 import com.jossephus.chuchu.ui.theme.ChuColors
+import com.jossephus.chuchu.ui.theme.ChuShapes
 import com.jossephus.chuchu.ui.theme.ChuTypography
 
 /**
@@ -189,7 +188,7 @@ fun KohiNoticeBand(
     }
 }
 
-private val FeedbackShape = RoundedCornerShape(4.dp)
+private val FeedbackShape = ChuShapes.Tag
 
 /**
  * clickable KHÔNG ripple — ngôn ngữ TUI của Queue/Dashboard (chốt 18/9). Một chỗ định nghĩa
@@ -319,51 +318,8 @@ fun KohiSectionBand(
 }
 
 /**
- * Dải sub-tab trong một tab dashboard (mock chốt 27/9, proto-build.html): nhãn + "· n",
- * tab đang chọn tô accent (27/9 user: bỏ gạch chân 2dp, trông nặng). Đổi tab bằng CHẠM —
- * không vuốt ngang vì pane nằm trong HorizontalPager của màn, vuốt sẽ bị pager nuốt mất.
+ * Hàng có rail trái khi chọn (dùng chung Dashboard/Model sheet).
  */
-@Composable
-fun KohiSubTabs(
-    tabs: List<Pair<String, Int>>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = ChuColors.current
-    val type = ChuTypography.current
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .border(BorderStroke(1.dp, colors.border.copy(alpha = CHU_HAIRLINE_ALPHA))),
-    ) {
-        tabs.forEachIndexed { index, (label, count) ->
-            val active = index == selectedIndex
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { onSelect(index) },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Row(
-                    modifier = Modifier.padding(vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    ChuText(
-                        label.uppercase(),
-                        style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = if (active) colors.accent else colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    ChuText("· $count", style = type.labelSmall, color = colors.textMuted, maxLines = 1)
-                }
-            }
-        }
-    }
-}
-
 @Composable
 fun KohiSelectableRow(
     selected: Boolean,

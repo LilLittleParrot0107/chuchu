@@ -3,13 +3,13 @@ package com.jossephus.chuchu.ui.components
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 import com.jossephus.chuchu.ui.theme.ChuColorPalette
 import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.LocalChuColors
 import com.jossephus.chuchu.ui.theme.ensureContrast
+import com.jossephus.chuchu.ui.theme.isLightColor
 import com.jossephus.chuchu.ui.theme.mix
 
 /**
@@ -31,30 +31,18 @@ fun DashboardTheme(content: @Composable () -> Unit) {
     )
 }
 
-/**
- * Nhuộm palette kiểu Dashboard cho **detail sheet/dialog/screen** — nơi trước đây
- * dùng palette gốc nên card/sheet ra xám xi măng. Không bật LocalInDashboard
- * (giữ viền card của detail); nếu đang ở Dashboard rồi thì không nhuộm lần hai.
- */
-@Composable
-fun DetailTheme(content: @Composable () -> Unit) {
-    val base = ChuColors.current
-    val tinted = if (LocalInDashboard.current) base else base.tintedForDashboard()
-    CompositionLocalProvider(LocalChuColors provides tinted, content = content)
-}
-
 fun ChuColorPalette.tintedForDashboard(): ChuColorPalette {
-    // Theme sáng: card pha trắng không bị "xi măng" như theme tối, và làm sáng chữ
-    // ở đây là sai chiều — giữ nguyên palette.
-    if (background.luminance() > 0.5f) return this
+    // Theme sáng: giữ nguyên palette để không làm sáng chữ sai chiều (cùng ngưỡng isLightColor với Theme/GhosttyTheme).
+    if (background.isLightColor()) return this
     val hsl = FloatArray(3)
     ColorUtils.colorToHSL(background.toArgb(), hsl)
-    val sat = maxOf(hsl[1], 0.22f)
-    val surface = Color(ColorUtils.HSLToColor(floatArrayOf(hsl[0], sat, hsl[2] + 0.08f)))
+    // Giữ nguyên sắc trung tính cho theme đen OLED / xám thuần (hsl[1] ~ 0 có hue = 0 đỏ -> ám nâu đỏ).
+    val sat = if (hsl[1] < 0.03f) 0f else maxOf(hsl[1], 0.22f)
+    val surface = Color(ColorUtils.HSLToColor(floatArrayOf(hsl[0], sat, (hsl[2] + 0.08f).coerceAtMost(1f))))
     val primary = textPrimary.mix(Color.White, 0.5f)
     return copy(
         surface = surface,
-        surfaceVariant = Color(ColorUtils.HSLToColor(floatArrayOf(hsl[0], sat, hsl[2] + 0.04f))),
+        surfaceVariant = Color(ColorUtils.HSLToColor(floatArrayOf(hsl[0], sat, (hsl[2] + 0.04f).coerceAtMost(1f)))),
         border = surface.mix(Color.White, 0.08f),
         textPrimary = primary,
         textSecondary = ensureContrast(primary.mix(background, 0.22f), surface, 7f),

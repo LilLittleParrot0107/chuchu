@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -64,8 +65,8 @@ fun ChuButtonSurface(
         // thật 27/10). Ghost chỉ mờ chữ, đúng ý chỗ gọi.
         !enabled && variant == ChuButtonVariant.Ghost -> Color.Transparent
         !enabled -> colors.disabledSurface
-        variant == ChuButtonVariant.Filled -> colors.buttonFill
         backgroundColor != null -> backgroundColor
+        variant == ChuButtonVariant.Filled -> colors.buttonFill
         else -> Color.Transparent
     }
 
@@ -132,6 +133,7 @@ fun ChuButton(
             .then(semanticsModifier)
             .clickable(
                 enabled = enabled,
+                role = Role.Button,
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,

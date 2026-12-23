@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -84,7 +83,12 @@ fun ChuTextField(
             ChuText(
                 text = "> $label",
                 style = typography.labelSmall,
-                color = if (focused) colors.accent else colors.textSecondary,
+                color = when {
+                    !enabled -> colors.disabledText
+                    isError -> colors.error
+                    focused -> colors.accent
+                    else -> colors.textSecondary
+                },
                 modifier = Modifier.padding(bottom = 4.dp),
             )
         }
@@ -97,13 +101,21 @@ fun ChuTextField(
                 // placeholder vẫn có ngữ nghĩa khi duyệt.
                 .semantics { contentDescription = label }
                 .focusRequester(focusRequester)
-                .background(if (focused) colors.surface else Color.Transparent, shape)
-                // Ưu tiên: lỗi → error, caller override, focus → accent, còn lại viền tĩnh.
+                .background(
+                    when {
+                        !enabled -> colors.disabledSurface.copy(alpha = 0.45f)
+                        focused -> colors.surface
+                        else -> Color.Transparent
+                    },
+                    shape,
+                )
+                // Ưu tiên: lỗi → error, disabled → border mờ, caller override, focus → accent.
                 .border(
                     BorderStroke(
                         1.dp,
                         when {
                             isError -> colors.error
+                            !enabled -> colors.border.copy(alpha = 0.5f)
                             borderColor != null -> borderColor
                             focused -> colors.accent
                             else -> colors.border
@@ -114,18 +126,23 @@ fun ChuTextField(
                 .padding(horizontal = 10.dp, vertical = verticalPadding),
             enabled = enabled,
             singleLine = singleLine,
-            textStyle = typography.body.copy(color = colors.textPrimary, textAlign = textAlign),
+            textStyle = typography.body.copy(
+                color = if (enabled) colors.textPrimary else colors.disabledText,
+                textAlign = textAlign,
+            ),
             keyboardOptions = keyboardOptions,
             keyboardActions = keyboardActions,
             visualTransformation = visualTransformation,
             interactionSource = interactionSource,
             cursorBrush = SolidColor(colors.accent),
             decorationBox = { innerTextField ->
-                Box {
+                Box(modifier = Modifier.fillMaxWidth()) {
                     if (value.isEmpty() && placeholder.isNotBlank()) {
-                        BasicText(
+                        ChuText(
                             text = placeholder,
-                            style = typography.body.copy(color = colors.textMuted),
+                            style = typography.body.copy(textAlign = textAlign),
+                            color = if (enabled) colors.textMuted else colors.disabledText,
+                            modifier = Modifier.fillMaxWidth(),
                             // Ô một dòng thì gợi ý cũng MỘT dòng: ô filter hẹp của tab Files
                             // từng bẻ "filter..." thành hai dòng → ô cao gấp đôi hai nút bên cạnh (15/9).
                             maxLines = if (singleLine) 1 else Int.MAX_VALUE,

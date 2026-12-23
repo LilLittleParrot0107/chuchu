@@ -40,13 +40,17 @@ enum class AgentKind {
  */
 @Composable
 @ReadOnlyComposable
-fun AgentKind.rosterColor(): Color = when (this) {
-    AgentKind.CLAUDE -> ChuColors.current.warning
-    AgentKind.OPENCODE -> ChuColors.current.accentSecondary
-    AgentKind.AGY -> ChuColors.current.success
-    AgentKind.CODEX -> codexColor()
-    AgentKind.DSH -> dshColor()
-    AgentKind.OTHER -> ChuColors.current.textPrimary
+fun AgentKind.rosterColor(): Color {
+    val colors = ChuColors.current
+    val base = when (this) {
+        AgentKind.CLAUDE -> colors.warning
+        AgentKind.OPENCODE -> colors.accentSecondary
+        AgentKind.AGY -> colors.success
+        AgentKind.CODEX -> codexColor()
+        AgentKind.DSH -> dshColor()
+        AgentKind.OTHER -> colors.textPrimary
+    }
+    return if (colors.background.isLightColor()) ensureContrast(base, colors.background, 4.5f) else base
 }
 
 /**
@@ -65,8 +69,10 @@ fun dshColor(): Color = Color(0xFF4D6DFF)
 fun codexColor(): Color {
     val c = ChuColors.current
     val acc = rgbToHsl(c.accent.red, c.accent.green, c.accent.blue)
-    val rgb = hslToRgb(distinctHue(familyHues(c)), maxOf(acc[1], 0.45f), acc[2].coerceIn(0.45f, 0.75f))
-    return Color(rgb[0], rgb[1], rgb[2])
+    val targetL = if (c.background.isLightColor()) acc[2].coerceIn(0.28f, 0.50f) else acc[2].coerceIn(0.45f, 0.75f)
+    val rgb = hslToRgb(distinctHue(familyHues(c)), maxOf(acc[1], 0.45f), targetL)
+    val raw = Color(rgb[0], rgb[1], rgb[2])
+    return if (c.background.isLightColor()) ensureContrast(raw, c.background, 4.5f) else raw
 }
 
 /** Tông (0–360) của ba họ màu có sẵn trong theme: Claude, opencode, agy. */
@@ -188,7 +194,11 @@ fun sessionShade(base: Color, name: String): Color {
 /** Màu của MỘT phiên: họ màu theo loại ([rosterColor]) lệch theo tên phiên. Dùng thay rosterColor ở mọi chỗ có tên. */
 @Composable
 @ReadOnlyComposable
-fun AgentKind.sessionColor(name: String): Color = sessionShade(rosterColor(), name)
+fun AgentKind.sessionColor(name: String): Color {
+    val colors = ChuColors.current
+    val shaded = sessionShade(rosterColor(), name)
+    return if (colors.background.isLightColor()) ensureContrast(shaded, colors.background, 4.5f) else shaded
+}
 
 /**
  * Màu phần nội dung tin của agent — phương án 2B user chốt 16/9: đúng màu TỪNG
@@ -255,4 +265,24 @@ fun AgentKind.chatTone(): ChatTone = when (this) {
     )
 
     AgentKind.OTHER -> ChatTone()
+}
+
+/**
+ * Theme-aware [chatTone]: dark themes keep exact measured terminal colors from
+ * [chatTone], while light themes drop cream/dark-bg overrides and lift every
+ * foreground span to AA contrast against [palette.background].
+ */
+fun AgentKind.chatTone(palette: ChuColorPalette): ChatTone {
+    val raw = chatTone()
+    if (!palette.background.isLightColor()) return raw
+    val bg = palette.background
+    return ChatTone(
+        body = null,
+        bold = raw.bold?.let { ensureContrast(it, bg, 4.5f) },
+        code = raw.code?.let { ensureContrast(it, bg, 4.5f) },
+        codeBg = null,
+        link = raw.link?.let { ensureContrast(it, bg, 4.5f) },
+        meta = raw.meta?.let { ensureContrast(it, bg, 4.5f) },
+        toolName = raw.toolName?.let { ensureContrast(it, bg, 4.5f) },
+    )
 }

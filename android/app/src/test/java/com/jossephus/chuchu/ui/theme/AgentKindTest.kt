@@ -3,6 +3,7 @@ package com.jossephus.chuchu.ui.theme
 import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -49,5 +50,35 @@ class AgentKindTest {
         assertNull(other.link)
         assertNull(other.meta)
         assertNull(other.toolName)
+    }
+
+    @Test
+    fun `chatTone tren theme sang dat tuong phan AA cho moi agent`() {
+        val latte = ChuDarkColors.copy(
+            name = "catppuccin-latte",
+            background = Color(0xFFEFF1F5),
+            surface = Color(0xFFE6E9EF),
+            surfaceVariant = Color(0xFFDCE0E8),
+            textPrimary = Color(0xFF4C4F69),
+            textSecondary = Color(0xFF5C5F77),
+            textMuted = Color(0xFF6C6F85),
+        )
+        for (kind in listOf(AgentKind.CLAUDE, AgentKind.OPENCODE, AgentKind.AGY, AgentKind.CODEX, AgentKind.DSH)) {
+            val tone = kind.chatTone(latte)
+            assertNull("${kind}: body nen dung textPrimary tren theme sang", tone.body)
+            assertNull("${kind}: codeBg nen dung mac dinh theme sang", tone.codeBg)
+            listOf(
+                "bold" to tone.bold,
+                "code" to tone.code,
+                "link" to tone.link,
+                "meta" to tone.meta,
+                "toolName" to tone.toolName,
+            ).forEach { (slot, c) ->
+                if (c != null) {
+                    val ratio = contrastRatio(c, latte.background)
+                    assertTrue("${kind}.$slot chi dat $ratio:1 tren nen sang", ratio >= 4.4f)
+                }
+            }
+        }
     }
 }

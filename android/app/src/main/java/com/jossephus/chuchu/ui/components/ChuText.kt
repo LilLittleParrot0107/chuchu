@@ -15,6 +15,7 @@ import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import com.jossephus.chuchu.ui.theme.LocalChuFont
 import com.jossephus.chuchu.ui.theme.glyphFallbackText
+import com.jossephus.chuchu.ui.theme.rememberGlyphFallback
 
 @Composable
 fun ChuText(
@@ -40,6 +41,36 @@ fun ChuText(
     val styled = remember(text, fontOption) { glyphFallbackText(context, fontOption, text) }
     BasicText(
         text = styled ?: AnnotatedString(text),
+        modifier = if (contentDescription != null) {
+            modifier.semantics { this.contentDescription = contentDescription }
+        } else {
+            modifier
+        },
+        style = style.copy(color = color),
+        maxLines = maxLines,
+        minLines = minLines,
+        overflow = overflow,
+        softWrap = softWrap,
+        onTextLayout = onTextLayout,
+    )
+}
+
+@Composable
+fun ChuText(
+    text: AnnotatedString,
+    modifier: Modifier = Modifier,
+    style: TextStyle = ChuTypography.current.body,
+    color: Color = ChuColors.current.textPrimary,
+    maxLines: Int = Int.MAX_VALUE,
+    minLines: Int = 1,
+    overflow: TextOverflow = TextOverflow.Clip,
+    softWrap: Boolean = true,
+    contentDescription: String? = null,
+    onTextLayout: ((androidx.compose.ui.text.TextLayoutResult) -> Unit)? = null,
+) {
+    val styled = rememberGlyphFallback(text)
+    BasicText(
+        text = styled,
         modifier = if (contentDescription != null) {
             modifier.semantics { this.contentDescription = contentDescription }
         } else {

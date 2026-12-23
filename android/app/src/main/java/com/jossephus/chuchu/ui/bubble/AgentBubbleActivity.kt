@@ -1,6 +1,7 @@
 package com.jossephus.chuchu.ui.bubble
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
@@ -41,6 +43,7 @@ import com.jossephus.chuchu.service.agents.AgentNotifier
 import com.jossephus.chuchu.service.agents.BubbleDiag
 import com.jossephus.chuchu.service.agents.BubblePresence
 import com.jossephus.chuchu.ui.components.ChuButton
+import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.screens.Queue.QueueViewModel
 import com.jossephus.chuchu.ui.security.VerificationResult
@@ -49,7 +52,10 @@ import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTheme
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import com.jossephus.chuchu.ui.theme.GhosttyThemeRegistry
+import com.jossephus.chuchu.ui.theme.ThemeMode
+import com.jossephus.chuchu.ui.theme.isLightColor
 import com.jossephus.chuchu.ui.theme.resolveActiveThemeName
+import com.jossephus.chuchu.ui.theme.toChuColorPalette
 import kotlinx.coroutines.launch
 
 /** Vì sao cửa sổ bubble đang nằm ở màn khoá. */
@@ -105,9 +111,21 @@ class AgentBubbleActivity : FragmentActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
+        val initialSettings = SettingsRepository.getInstance(this)
+        GhosttyThemeRegistry.init(this)
+        val isSystemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val initialTheme = when (initialSettings.themeMode.value) {
+            ThemeMode.Dark -> initialSettings.themeName.value
+            ThemeMode.Light -> initialSettings.lightThemeName.value
+            ThemeMode.System -> if (isSystemDark) initialSettings.themeName.value else initialSettings.lightThemeName.value
+        }
+        val isLight = GhosttyThemeRegistry.getTheme(this, initialTheme)
+            ?.toChuColorPalette()?.background?.isLightColor() == true
+        val barStyle = if (isLight) SystemBarStyle.light(0x00000000, 0x00000000) else SystemBarStyle.dark(0x00000000)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(0x00000000),
-            navigationBarStyle = SystemBarStyle.dark(0x00000000),
+            statusBarStyle = barStyle,
+            navigationBarStyle = barStyle,
         )
         // Cùng privacy flag với MainActivity: bubble từng là lỗ hổng screenshot
         // khi user bật "hide screen contents".
@@ -402,7 +420,7 @@ private fun BubbleTestScreen(onClose: () -> Unit) {
             Spacer(Modifier.height(10.dp))
             ChuText(
                 "The bubble window works. Close it below, or drag the bubble away.",
-                style = ChuTypography.current.labelSmall,
+                style = ChuTypography.current.labelSmall.copy(textAlign = TextAlign.Center),
                 color = colors.textSecondary,
             )
             Spacer(Modifier.height(16.dp))
@@ -443,7 +461,7 @@ private fun BubbleLocked(
                     Spacer(Modifier.height(8.dp))
                     ChuText(
                         "No screen lock is set up on this device, so it can't verify you",
-                        style = type.labelSmall,
+                        style = type.labelSmall.copy(textAlign = TextAlign.Center),
                         color = colors.textMuted,
                     )
                     Spacer(Modifier.height(12.dp))
@@ -451,18 +469,20 @@ private fun BubbleLocked(
                         ChuText("Try again", color = colors.onAccent)
                     }
                     Spacer(Modifier.height(8.dp))
-                    ChuButton(onClick = onOpenApp) {
-                        ChuText("Open app", color = colors.onAccent)
+                    ChuButton(
+                        onClick = onOpenApp,
+                        variant = ChuButtonVariant.Outlined,
+                        bracketed = true,
+                    ) {
+                        ChuText("Open app", color = colors.accent)
                     }
                 }
-                UnlockProblem.Failed -> {
+                UnlockProblem.Failed, null -> {
                     Spacer(Modifier.height(12.dp))
                     ChuButton(onClick = onRetry, bracketed = true) {
-                        ChuText("Unlock", color = colors.onAccent)
+                        ChuText(if (problem == null) "Try again" else "Unlock", color = colors.onAccent)
                     }
                 }
-                // null = prompt đang mở; chỉ một dòng chữ, không nút nào để bấm nhầm.
-                null -> Unit
             }
         }
     }

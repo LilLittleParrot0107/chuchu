@@ -26,6 +26,9 @@ data class ChuColorPalette(
     val success: Color,
     val warning: Color,
     val onAccent: Color,
+    // Chu/icon dat TRUC TIEP tren `accent` (vd ChuSwitch, pill dang chon) —
+    // khac `onAccent` von duoc neo theo `buttonFill` de giu ThemeContrastTest.
+    val onAccentFill: Color = onAccent,
     val disabledSurface: Color,
     val disabledText: Color,
 )
@@ -52,8 +55,10 @@ val ChuDarkColors: ChuColorPalette = ChuColorPalette(
     success = Color(0xFFA6E3A1),
     warning = Color(0xFFFAB387),
     onAccent = Color(0xFF1E1E2E),
-    disabledSurface = Color(0xFF585B70),
-    disabledText = Color(0xFF585D80),
+    onAccentFill = Color(0xFF1E1E2E),
+    disabledSurface = Color(0xFF2B2D3E),
+    // 9399B2 tren #2B2D3E dat ~4.8:1 (truoc day #585D80 tren #585B70 chi 1.03:1).
+    disabledText = Color(0xFF9399B2),
 )
 
 /**

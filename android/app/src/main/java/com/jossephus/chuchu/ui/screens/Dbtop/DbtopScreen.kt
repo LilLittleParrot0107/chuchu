@@ -44,7 +44,6 @@ import com.jossephus.chuchu.ui.components.chart.CashflowEngine
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.components.DashboardTheme
 import com.jossephus.chuchu.ui.components.KohiNoticeBand
-import com.jossephus.chuchu.ui.components.KohiSubTabs
 import com.jossephus.chuchu.ui.components.rememberTallSafeInsets
 import com.jossephus.chuchu.ui.theme.ChuColors
 

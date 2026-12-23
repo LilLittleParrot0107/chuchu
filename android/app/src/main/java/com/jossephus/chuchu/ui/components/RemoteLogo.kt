@@ -5,11 +5,9 @@ import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -17,12 +15,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.jossephus.chuchu.ui.theme.ChuShapes
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.util.Collections
 import com.jossephus.chuchu.service.tailnet.TailnetHttp
 import java.net.HttpURLConnection
 import java.net.URL
@@ -34,6 +35,7 @@ import java.net.URL
  * hỏng thì rơi về glyph như bản trước, hàng không bị nhảy layout.
  */
 private val logoCache = LruCache<String, ImageBitmap>(48)
+private val failedLogoUrls: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
 @Composable
 fun RemoteLogo(
@@ -56,14 +58,26 @@ fun RemoteLogo(
             value = it
             return@produceState
         }
+        if (url in failedLogoUrls) {
+            value = null
+            return@produceState
+        }
         value = withContext(Dispatchers.IO) {
-            // RAM → disk (sống qua restart) → mạng. Disk quan trọng vì unavatar
-            // giới hạn quota theo IP (29/9: IP datacenter hết quota 19h): tải lại
-            // mỗi lần mở app là tự bắn vào chân.
+            // RAM → disk (sống qua restart) → mạng. Decode hợp lệ TRƯỚC khi ghi đĩa
+            // để một lần CDN trả HTML/SVG lỗi không làm hỏng icon vĩnh viễn.
             loadDiskLogo(context, url)?.also { logoCache.put(url, it) }
                 ?: fetchLogoBytes(url)?.let { bytes ->
-                    saveDiskLogo(context, url, bytes)
-                    decodeLogo(bytes)?.also { logoCache.put(url, it) }
+                    val decoded = decodeLogo(bytes)
+                    if (decoded != null) {
+                        saveDiskLogoAtomic(context, url, bytes)
+                        logoCache.put(url, decoded)
+                    } else {
+                        failedLogoUrls.add(url)
+                    }
+                    decoded
+                } ?: run {
+                    failedLogoUrls.add(url)
+                    null
                 }
         }
     }
@@ -75,7 +89,7 @@ fun RemoteLogo(
             contentScale = ContentScale.Crop,
             modifier = modifier
                 .size(size)
-                .clip(RoundedCornerShape(3.dp)),
+                .clip(ChuShapes.Tag),
         )
     } else {
         Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
@@ -103,14 +117,20 @@ private fun logoFile(context: android.content.Context, url: String): java.io.Fil
 private fun loadDiskLogo(context: android.content.Context, url: String): ImageBitmap? = runCatching {
     val f = logoFile(context, url)
     if (!f.isFile) return@runCatching null
-    decodeLogo(f.readBytes())
+    val decoded = decodeLogo(f.readBytes())
+    if (decoded == null) runCatching { f.delete() }
+    decoded
 }.getOrNull()
 
-private fun saveDiskLogo(context: android.content.Context, url: String, bytes: ByteArray) = runCatching {
+private fun saveDiskLogoAtomic(context: android.content.Context, url: String, bytes: ByteArray) = runCatching {
     val f = logoFile(context, url)
     f.parentFile?.mkdirs()
-    // Ảnh logo vài KB, vài trăm handle — không cap số lượng (đủ nhẹ để kệ).
-    f.writeBytes(bytes)
+    val tmp = java.io.File(f.parentFile, "${f.name}.tmp")
+    tmp.writeBytes(bytes)
+    if (!tmp.renameTo(f)) {
+        f.writeBytes(bytes)
+        tmp.delete()
+    }
 }
 
 private fun fetchLogoBytes(url: String): ByteArray? = runCatching {

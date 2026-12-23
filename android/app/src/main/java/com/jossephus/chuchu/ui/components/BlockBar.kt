@@ -12,7 +12,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,7 +30,6 @@ import com.jossephus.chuchu.ui.theme.ChuTypography
  */
 @Composable
 private fun barStyle(fontSize: Int): TextStyle = ChuTypography.current.labelSmall.copy(
-    fontFamily = FontFamily.Monospace,
     fontSize = fontSize.sp,
     letterSpacing = (-0.2).sp,
 )
@@ -92,7 +90,6 @@ fun BlockBar(
     val type = ChuTypography.current
     val bs = barStyle(fontSize)
     val textStyle = type.labelSmall.copy(
-        fontFamily = FontFamily.Monospace,
         fontFeatureSettings = "tnum",
         fontSize = textSize.sp,
         lineHeight = (textSize * 1.45f).sp,
@@ -102,8 +99,14 @@ fun BlockBar(
         modifier = modifier.fillMaxWidth().padding(vertical = 1.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ChuText(label, style = textStyle, color = (labelColor ?: colors.textSecondary).copy(alpha = alpha),
-            maxLines = 1, modifier = Modifier.width(labelWidth.dp))
+        ChuText(
+            label,
+            style = textStyle,
+            color = (labelColor ?: colors.textSecondary).copy(alpha = alpha),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.width(labelWidth.dp),
+        )
         BoxWithConstraints(Modifier.weight(1f)) {
             ChuText(
                 blocks(fraction, cellsFor(maxWidth, bs)),
@@ -173,13 +176,47 @@ fun BlockSegmentBar(
     if (total <= 0.0) return
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val cells = cellsFor(maxWidth - gap * (visible.size - 1).coerceAtLeast(0), bs)
-        val counts = visible.map { (it.second / total * cells).toInt().coerceAtLeast(1) }
+        val counts = normalizeSegmentCounts(visible.map { it.second }, total, cells)
         Row(verticalAlignment = Alignment.CenterVertically) {
             visible.forEachIndexed { i, (color, _) ->
                 if (i > 0 && gap > 0.dp) androidx.compose.foundation.layout.Spacer(Modifier.width(gap))
-                ChuText("█".repeat(counts[i]), style = bs, color = color,
-                    maxLines = 1, softWrap = false)
+                if (counts[i] > 0) {
+                    ChuText("█".repeat(counts[i]), style = bs, color = color,
+                        maxLines = 1, softWrap = false)
+                }
             }
         }
     }
+}
+
+internal fun normalizeSegmentCounts(values: List<Double>, total: Double, cells: Int): IntArray {
+    if (values.isEmpty() || total <= 0.0 || cells <= 0) return IntArray(values.size)
+    val raw = values.map { (it / total * cells).coerceAtLeast(0.0) }
+    val counts = IntArray(values.size) { raw[it].toInt().coerceAtLeast(1) }
+    var sum = counts.sum()
+    if (sum > cells) {
+        // Trim largest segments first while keeping non-zero items >= 1 whenever cells permit.
+        val order = counts.indices.sortedByDescending { counts[it] }
+        var idx = 0
+        while (sum > cells) {
+            val k = order[idx % order.size]
+            val floor = if (cells >= values.size) 1 else 0
+            if (counts[k] > floor) {
+                counts[k]--
+                sum--
+            }
+            idx++
+            if (idx > counts.size * (sum + 1)) break
+        }
+    } else if (sum < cells) {
+        // Distribute remaining cells to largest fractional remainders.
+        val order = raw.indices.sortedByDescending { raw[it] - raw[it].toInt() }
+        var idx = 0
+        while (sum < cells) {
+            counts[order[idx % order.size]]++
+            sum++
+            idx++
+        }
+    }
+    return counts
 }
