@@ -38,7 +38,7 @@ fun ChuDialog(
     content: @Composable () -> Unit,
 ) {
     val baseColors = ChuColors.current
-    val colors = if (LocalInDashboard.current) baseColors else baseColors.tintedForDashboard()
+    val colors = baseColors
     val typography = ChuTypography.current
     val shape = RectangleShape
 

@@ -60,9 +60,7 @@ fun KohiBottomSheet(
     content: @Composable () -> Unit,
 ) {
     val baseColors = ChuColors.current
-    // Detail sheet là cửa sổ Dialog riêng: không dựa vào CompositionLocal của màn
-    // gọi (mở từ Queue/Settings vẫn phải cùng sắc Dashboard, không xám xi măng).
-    val colors = if (LocalInDashboard.current) baseColors else baseColors.tintedForDashboard()
+    val colors = baseColors
     val navBottom = rememberRootNavBottomDp()
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val currentDismissible by rememberUpdatedState(dismissible)

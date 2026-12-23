@@ -4,11 +4,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -40,6 +42,7 @@ import com.jossephus.chuchu.ui.components.KohiCompactAction
 import com.jossephus.chuchu.ui.components.KohiSectionBand
 import com.jossephus.chuchu.ui.components.noRippleClickable
 import com.jossephus.chuchu.ui.theme.AgentKind
+import com.jossephus.chuchu.ui.theme.CHU_HAIRLINE_ALPHA
 import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import com.jossephus.chuchu.ui.theme.rosterColor
@@ -213,9 +216,9 @@ internal fun QueueLaunchSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight(0.86f)
-                    .background(colors.surface)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .background(colors.background)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     ChuText("RESUME", style = type.title.copy(fontWeight = FontWeight.Bold), color = colors.accent)
@@ -248,11 +251,17 @@ internal fun QueueLaunchSheet(
                                     .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, BoxShape)
                                     .border(1.dp, if (on) colors.accent else colors.border, BoxShape)
                                     .noRippleClickable(enabled = !acpBusy) { selectAcpAgent(route.id) }
-                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                ChuText("● ", style = type.labelSmall.copy(fontSize = 9.sp), color = tone)
-                                ChuText(route.label, style = type.label, color = if (on) colors.textPrimary else colors.textSecondary)
+                                ChuText("● ", style = type.labelSmall.copy(fontSize = 9.sp), color = tone, maxLines = 1, softWrap = false)
+                                ChuText(
+                                    route.label,
+                                    style = type.label,
+                                    color = if (on) colors.textPrimary else colors.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
                     }
@@ -275,10 +284,20 @@ internal fun QueueLaunchSheet(
                             ChuText("no saved sessions yet", style = type.bodySmall, color = colors.textMuted)
                         else -> LazyColumn(
                             modifier = Modifier.fillMaxWidth().weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             items(acpHistory, key = { "${acpAgent}:${it.sessionId}" }) { past ->
-                                Row(
+                                val rel = shortSessionCwd(past.cwd)
+                                val whenText = if (past.updatedAt > 0L) {
+                                    runCatching { chatWhen(Instant.ofEpochMilli(past.updatedAt).toString()) }.getOrDefault("")
+                                } else ""
+                                val meta = buildString {
+                                    if (rel.isNotBlank()) append(rel)
+                                    if (whenText.isNotBlank()) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append(whenText)
+                                    }
+                                }
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .noRippleClickable(enabled = !acpBusy) {
@@ -292,23 +311,37 @@ internal fun QueueLaunchSheet(
                                                 }
                                                 if (pane != null) onDismiss()
                                             }
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                        },
                                 ) {
-                                    ChuText(
-                                        past.title.ifBlank { past.sessionId.take(12) },
-                                        style = type.label.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colors.textPrimary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    val rel = shortSessionCwd(past.cwd)
-                                    if (rel.isNotBlank()) {
-                                        Spacer(Modifier.width(8.dp))
-                                        ChuText(rel, style = type.labelSmall, color = colors.textMuted, maxLines = 1)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 9.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        ChuText(
+                                            past.title.ifBlank { past.sessionId.take(12) },
+                                            style = type.label.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.textPrimary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (meta.isNotBlank()) {
+                                            ChuText(
+                                                meta,
+                                                style = type.labelSmall,
+                                                color = colors.textMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(1.dp)
+                                            .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
+                                    )
                                 }
                             }
                         }
@@ -349,8 +382,8 @@ internal fun QueueLaunchSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 560.dp)
-                .background(colors.surface)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .background(colors.background)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -677,7 +710,12 @@ private fun shortSessionCwd(cwd: String): String {
     val raw = cwd.trim().trimEnd('/')
     if (raw.isEmpty()) return ""
     val parts = raw.split('/').filter { it.isNotEmpty() }
-    return if (parts.size <= 2) raw else "…/" + parts.takeLast(2).joinToString("/")
+    return when {
+        parts.size == 2 && parts[0] == "home" -> "~"
+        parts.size >= 3 && parts[0] == "home" -> parts.last()
+        parts.size <= 2 -> raw
+        else -> "…/" + parts.takeLast(2).joinToString("/")
+    }
 }
 
 @Composable
