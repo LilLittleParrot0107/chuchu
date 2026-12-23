@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -40,7 +41,7 @@ private fun stateBits(agent: QueueAgent): Triple<String, Color, String> {
     return when (agent.state) {
         AgentState.Blocked -> Triple("●", c.error, "needs you")
         AgentState.Working -> Triple("●", c.accent, "working")
-        AgentState.Done -> Triple("●", c.success, "done")
+        AgentState.Done -> Triple("○", c.success, "done")
         AgentState.Idle -> Triple("○", c.textMuted, "idle")
         else -> Triple("?", c.warning, agent.word.ifBlank { "?" })
     }
@@ -60,11 +61,11 @@ internal fun RailCard(
     val c = ChuColors.current
     val t = ChuTypography.current
     val k = AgentKind.of(agent.agent).sessionColor(agent.name)
-    val (dot, dotColor, word) = stateBits(agent)
     val stripeColor = if (active) k else k.copy(alpha = 0.35f)
     Row(
         modifier
-            .background(if (active) c.surfaceVariant else c.surface.copy(alpha = 0.55f), BoxShape)
+            .clip(BoxShape)
+            .background(if (active) c.surface else c.surfaceVariant.copy(alpha = 0.55f), BoxShape)
             .drawBehind { drawRect(color = stripeColor, size = Size(3.dp.toPx(), size.height)) }
             .padding(start = 3.dp)
             .noRippleClickable(onClick = onClick),
@@ -89,6 +90,7 @@ internal fun RailCard(
             }
             return@Row
         }
+        val (dot, dotColor, word) = stateBits(agent)
         Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp)) {
             ChuText(
                 cleanSessionName(agent.name),
@@ -100,9 +102,9 @@ internal fun RailCard(
             )
             Spacer(Modifier.height(3.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                ChuText("$dot $word", style = t.labelSmall, color = dotColor, maxLines = 1)
+                ChuText("$dot $word", style = t.labelSmall, color = dotColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val age = chatWhen(agent.previewTs)
-                if (age.isNotBlank()) ChuText(" · $age", style = t.labelSmall, color = c.textMuted, maxLines = 1)
+                if (age.isNotBlank()) ChuText(" · $age", style = t.labelSmall, color = c.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -136,7 +138,7 @@ internal fun RailWorkspace(diff: WorkspaceDiff?, onOpenDiff: () -> Unit) {
                     val b = diff.behind ?: 0
                     ChuText("↑$a", style = t.labelSmall, color = if (a > 0) c.warning else c.textMuted)
                     ChuText(" ↓$b", style = t.labelSmall, color = if (b > 0) c.warning else c.textMuted)
-                    ChuText(" " + diff.upstream.substringBefore('/'), style = t.labelSmall, color = c.textMuted, maxLines = 1)
+                    ChuText(" " + diff.upstream.substringBefore('/'), style = t.labelSmall, color = c.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } else {
                 ChuText("no upstream", style = t.labelSmall, color = c.textMuted, modifier = Modifier.padding(top = 2.dp))
@@ -154,18 +156,17 @@ internal fun RailWorkspace(diff: WorkspaceDiff?, onOpenDiff: () -> Unit) {
                     ChuText("clean", style = t.labelSmall, color = c.success)
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        ChuText("+${diff.add}", style = t.label, color = c.success)
-                        ChuText(" −${diff.del}", style = t.label, color = c.error)
+                        CountText(diff.add, diff.del)
                         Spacer(Modifier.weight(1f))
                         ChuText("›", style = t.label, color = c.textMuted)
                     }
                     val untracked = diff.files.count { it.status == "?" }
                     val parts = buildList {
-                        add("${diff.count} files")
+                        add(if (diff.count == 1) "1 file" else "${diff.count} files")
                         if (diff.staged > 0) add("${diff.staged} staged")
                         if (untracked > 0) add("$untracked new")
                     }
-                    ChuText(parts.joinToString(" · "), style = t.labelSmall, color = c.textMuted, maxLines = 1)
+                    ChuText(parts.joinToString(" · "), style = t.labelSmall, color = c.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (diff.lastHash.isNotBlank()) {

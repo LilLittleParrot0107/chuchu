@@ -1,6 +1,5 @@
 package com.jossephus.chuchu.ui.screens.Queue
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,6 +7,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,6 +30,7 @@ import com.jossephus.chuchu.ui.components.ChuTextField
 import com.jossephus.chuchu.ui.components.KohiCompactAction
 import com.jossephus.chuchu.ui.components.KohiSectionBand
 import com.jossephus.chuchu.ui.components.KohiSelectableRow
+import com.jossephus.chuchu.ui.components.noRippleClickable
 import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
 
@@ -60,7 +62,7 @@ internal fun AgentModelChip(
         ChuText(
             label,
             style = ChuTypography.current.labelSmall,
-            color = colors.textMuted,
+            color = if (cur != null) colors.textSecondary else colors.textMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -79,15 +81,25 @@ internal fun AgentModelSheet(
     onReload: () -> Unit,
     onPick: (providerID: String, id: String, variant: String?) -> Unit,
 ) {
+    val loading = state?.loading == true
     Column(
-        modifier = Modifier.fillMaxWidth().fillMaxHeight(0.88f).padding(horizontal = 10.dp, vertical = 6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.88f)
+            .imePadding()
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         KohiSectionBand(
             label = "MODEL",
             meta = title,
             trailing = {
-                KohiCompactAction(label = "SYNC", onClick = onReload)
+                KohiCompactAction(
+                    label = if (loading) "SYNCING…" else "SYNC",
+                    enabled = !loading,
+                    minHeight = 32.dp,
+                    onClick = onReload,
+                )
             },
         )
         AgentModelList(
@@ -138,16 +150,25 @@ internal fun AgentModelList(
                     ChuText(err, style = type.bodySmall, color = colors.error, maxLines = 2)
                 }
                 if (all.size > 12) {
-                    ChuTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        label = "SEARCH",
-                        placeholder = "filter model / provider…",
-                        singleLine = true,
-                        showLabel = false,
-                        autoFocus = false,
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ChuTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            label = "SEARCH",
+                            placeholder = "filter model / provider…",
+                            singleLine = true,
+                            showLabel = false,
+                            autoFocus = false,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (query.isNotEmpty()) {
+                            KohiCompactAction(label = "×", minHeight = 36.dp, contentDescription = "Clear filter", onClick = { query = "" })
+                        }
+                    }
                 }
                 if (models.isEmpty()) {
                     ChuText("no matching models", style = type.bodySmall, color = colors.textMuted)
@@ -194,12 +215,21 @@ internal fun AgentModelList(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (query.isNotBlank() && m.id != m.name) {
+                                        ChuText(
+                                            m.id,
+                                            style = type.labelSmall,
+                                            color = colors.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     if (m.variants.isNotEmpty()) {
                                         Row(
                                             modifier = Modifier
                                                 .padding(top = 2.dp)
                                                 .horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             m.variants.forEach { v ->
                                                 val vCur = isCur && current?.variant == v
@@ -210,8 +240,8 @@ internal fun AgentModelList(
                                                     ),
                                                     color = if (vCur) colors.accent else colors.textSecondary,
                                                     modifier = Modifier
-                                                        .clickable { onPick(m.providerID, m.id, v) }
-                                                        .padding(vertical = 6.dp, horizontal = 2.dp),
+                                                        .noRippleClickable { onPick(m.providerID, m.id, v) }
+                                                        .padding(horizontal = 6.dp, vertical = 8.dp),
                                                 )
                                             }
                                         }

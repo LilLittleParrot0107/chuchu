@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
@@ -22,10 +23,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jossephus.chuchu.ui.components.ChuDialog
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.ChuTextField
+import com.jossephus.chuchu.ui.components.KohiCompactAction
 import com.jossephus.chuchu.ui.components.noRippleClickable
 import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
@@ -39,6 +42,8 @@ internal fun QueueConfigDialog(
     /** Ô trên dải machine (28/9): toggle áp dụng NGAY, không chờ SAVE (như mọi toggle setting). */
     stripCells: List<String> = StripCells.DEFAULT,
     onToggleStripCell: (String) -> Unit = {},
+    quickPhraseCount: Int = 0,
+    onClearQuickPhrases: (() -> Unit)? = null,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
@@ -100,7 +105,7 @@ internal fun QueueConfigDialog(
                 }),
             )
             ChuText(
-                "STRIP — CELLS ON THE MACHINE STRIP",
+                "MACHINE STRIP",
                 style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
                 color = colors.accent,
             )
@@ -109,8 +114,9 @@ internal fun QueueConfigDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .defaultMinSize(minHeight = 36.dp)
                         .noRippleClickable { onToggleStripCell(id) }
-                        .padding(vertical = 3.dp),
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     ChuText(
@@ -125,7 +131,32 @@ internal fun QueueConfigDialog(
                         color = if (on) colors.textPrimary else colors.textMuted,
                         modifier = Modifier.weight(1f),
                     )
-                    ChuText(StripCells.hint(id), style = type.labelSmall, color = colors.textMuted)
+                    ChuText(
+                        StripCells.hint(id),
+                        style = type.labelSmall,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (onClearQuickPhrases != null && quickPhraseCount > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChuText(
+                        "QUICK PHRASES ($quickPhraseCount)",
+                        style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = colors.textSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    KohiCompactAction(
+                        label = "CLEAR",
+                        danger = true,
+                        minHeight = 32.dp,
+                        onClick = onClearQuickPhrases,
+                    )
                 }
             }
         }

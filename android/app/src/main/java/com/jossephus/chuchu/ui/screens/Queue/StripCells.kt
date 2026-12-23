@@ -33,11 +33,11 @@ internal object StripCells {
 
     /** Chú thích nguồn trong setting. */
     fun hint(id: String): String = when (id) {
-        RAM -> "% đã dùng"
-        CPU -> "% toàn máy"
-        CL5H, CLWK -> "claude còn lại"
-        AGY5H, AGYWK -> "acc đang dùng còn lại"
-        OC5H, OCWK -> "opencode-go còn lại"
+        RAM -> "% used"
+        CPU -> "% total"
+        CL5H, CLWK -> "claude left"
+        AGY5H, AGYWK -> "active acc left"
+        OC5H, OCWK -> "opencode-go left"
         else -> ""
     }
 

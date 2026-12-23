@@ -6,6 +6,8 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,22 +16,27 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -39,8 +46,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.jossephus.chuchu.ui.theme.ChatTone
 import com.jossephus.chuchu.ui.theme.ChuColors
-import com.jossephus.chuchu.ui.theme.rememberGlyphFallback
+import com.jossephus.chuchu.ui.theme.ChuShapes
 import com.jossephus.chuchu.ui.theme.ChuTypography
+import com.jossephus.chuchu.ui.theme.rememberGlyphFallback
+import kotlinx.coroutines.delay
 
 /**
  * MiniMarkdownText — render tap bi doi markdown bang AnnotatedString, KHONG
@@ -72,6 +81,7 @@ internal class MdStyles(
     val h1: SpanStyle,
     val h2: SpanStyle,
     val h3: SpanStyle,
+    val strike: SpanStyle = SpanStyle(textDecoration = TextDecoration.LineThrough),
 )
 
 // ─────────────────────────── block parser ───────────────────────────
@@ -146,7 +156,7 @@ private fun rememberMdStyles(tone: ChatTone?): MdStyles {
     return remember(colors, type, tone) {
         MdStyles(
             code = SpanStyle(
-                fontFamily = FontFamily.Monospace,
+                fontFamily = type.body.fontFamily,
                 background = tone?.codeBg ?: colors.border.copy(alpha = 0.3f),
                 color = tone?.code ?: Color.Unspecified,
             ),
@@ -163,6 +173,10 @@ private fun rememberMdStyles(tone: ChatTone?): MdStyles {
             h1 = SpanStyle(fontWeight = FontWeight.Bold, fontSize = type.body.fontSize * 1.25f),
             h2 = SpanStyle(fontWeight = FontWeight.Bold, fontSize = type.body.fontSize * 1.12f),
             h3 = SpanStyle(fontWeight = FontWeight.Bold),
+            strike = SpanStyle(
+                textDecoration = TextDecoration.LineThrough,
+                color = colors.textMuted,
+            ),
         )
     }
 }
@@ -194,7 +208,11 @@ fun MiniMarkdownText(
         val blocks = remember(markdown) { splitBlocks(markdown) }
         blocks.forEach { block ->
             when (block) {
-                is MdBlock.Table -> MarkdownTable(block = block, styles = styles)
+                is MdBlock.Table -> MarkdownTable(
+                    block = block,
+                    styles = styles,
+                    fontSize = resolvedFontSize,
+                )
                 is MdBlock.Text -> MdTextBlock(
                     lines = block.lines,
                     styles = styles,
@@ -226,6 +244,7 @@ internal sealed class MdUnit {
     object Rule : MdUnit()
 }
 
+private val HEADING_RE = Regex("^(#{1,6})\\s+(.*)$")
 private val CHECKBOX_RE = Regex("^([-*])\\s+\\[([ xX])\\]\\s*(.*)$")
 private val BULLET_RE = Regex("^([-*])\\s+(.*)$")
 private val NUMBERED_RE = Regex("^(\\d+[.)])\\s+(.*)$")
@@ -237,11 +256,22 @@ private const val MD_MAX_DEPTH = 3
  * Tach dong thanh don vi. Fence giu NGUYEN van tung dong (thut le code la
  * nghia) va khong cho dong ben trong bi hieu nham la list/bang. Fence khong
  * dong van hien — agent doi khi cat cut giua chung.
+ * Cac dong doan lien tiep duoc noi thanh 1 Para va quote lien tiep thanh 1 Quote
+ * de khong tach khe 8dp / dut vach quote o giua cung mot doan.
  */
 internal fun parseMdUnits(lines: List<String>): List<MdUnit> {
     val units = mutableListOf<MdUnit>()
     var fenceLines: MutableList<String>? = null
     var fenceLang = ""
+    var paraBuf: MutableList<String>? = null
+    var quoteBuf: MutableList<String>? = null
+
+    fun flushText() {
+        paraBuf?.takeIf { it.isNotEmpty() }?.let { units += MdUnit.Para(it.joinToString("\n")) }
+        quoteBuf?.takeIf { it.isNotEmpty() }?.let { units += MdUnit.Quote(it.joinToString("\n")) }
+        paraBuf = null
+        quoteBuf = null
+    }
 
     for (raw in lines) {
         val line = raw.trimEnd()
@@ -256,40 +286,72 @@ internal fun parseMdUnits(lines: List<String>): List<MdUnit> {
             continue
         }
         if (t.startsWith("```")) {
+            flushText()
             fenceLines = mutableListOf()
             fenceLang = t.removePrefix("```").trim()
             continue
         }
-        if (t.isEmpty()) continue
+        if (t.isEmpty()) {
+            flushText()
+            continue
+        }
         val depth = ((line.length - line.trimStart().length) / 2).coerceIn(0, MD_MAX_DEPTH)
+        val heading = HEADING_RE.find(t)
         when {
-            t.startsWith("#") && !t.dropWhile { it == '#' }.isBlank() -> units += MdUnit.Heading(
-                level = t.takeWhile { it == '#' }.length.coerceAtMost(3),
-                text = t.dropWhile { it == '#' || it == ' ' },
-            )
-            t.startsWith(">") -> units += MdUnit.Quote(t.removePrefix(">").trim())
-            t.matches(HR_RE) -> units += MdUnit.Rule
+            heading != null -> {
+                flushText()
+                units += MdUnit.Heading(
+                    level = heading.groupValues[1].length.coerceAtMost(3),
+                    text = heading.groupValues[2],
+                )
+            }
+            t.startsWith(">") -> {
+                paraBuf?.takeIf { it.isNotEmpty() }?.let { units += MdUnit.Para(it.joinToString("\n")) }
+                paraBuf = null
+                val qLine = t.removePrefix(">").trim()
+                if (quoteBuf == null) quoteBuf = mutableListOf()
+                quoteBuf!!.add(qLine)
+            }
+            t.matches(HR_RE) -> {
+                flushText()
+                units += MdUnit.Rule
+            }
             else -> {
                 val checkbox = CHECKBOX_RE.find(t)
                 val bullet = BULLET_RE.find(t)
                 val numbered = NUMBERED_RE.find(t)
                 when {
-                    checkbox != null -> units += MdUnit.Bullet(
-                        text = checkbox.groupValues[3],
-                        depth = depth,
-                        checked = checkbox.groupValues[2].equals("x", ignoreCase = true),
-                    )
-                    bullet != null -> units += MdUnit.Bullet(text = bullet.groupValues[2], depth = depth)
-                    numbered != null -> units += MdUnit.Numbered(
-                        marker = numbered.groupValues[1],
-                        text = numbered.groupValues[2],
-                        depth = depth,
-                    )
-                    else -> units += MdUnit.Para(t)
+                    checkbox != null -> {
+                        flushText()
+                        units += MdUnit.Bullet(
+                            text = checkbox.groupValues[3],
+                            depth = depth,
+                            checked = checkbox.groupValues[2].equals("x", ignoreCase = true),
+                        )
+                    }
+                    bullet != null -> {
+                        flushText()
+                        units += MdUnit.Bullet(text = bullet.groupValues[2], depth = depth)
+                    }
+                    numbered != null -> {
+                        flushText()
+                        units += MdUnit.Numbered(
+                            marker = numbered.groupValues[1],
+                            text = numbered.groupValues[2],
+                            depth = depth,
+                        )
+                    }
+                    else -> {
+                        quoteBuf?.takeIf { it.isNotEmpty() }?.let { units += MdUnit.Quote(it.joinToString("\n")) }
+                        quoteBuf = null
+                        if (paraBuf == null) paraBuf = mutableListOf()
+                        paraBuf!!.add(t)
+                    }
                 }
             }
         }
     }
+    flushText()
     if (fenceLines != null) units += MdUnit.Fence(fenceLang, fenceLines!!.toList())
     return units
 }
@@ -395,10 +457,11 @@ private fun MdTextBlock(
                             }
                             .padding(start = 10.dp),
                     ) {
+                        val quoteAnnotated = remember(unit.text, styles) {
+                            buildAnnotatedString { withStyle(styles.quote) { appendInline(unit.text, styles) } }
+                        }
                         BasicText(
-                            text = remember(unit.text, styles) {
-                                buildAnnotatedString { withStyle(styles.quote) { appendInline(unit.text, styles) } }
-                            },
+                            text = rememberGlyphFallback(quoteAnnotated),
                             style = textStyle,
                         )
                     }
@@ -433,19 +496,22 @@ private fun MdListItem(
     textStyle: TextStyle,
     chDp: Dp,
 ) {
+    val itemAnnotated = remember(text, styles) { inlineAnnotated(text, styles) }
+    val markerCols = maxOf(2.6f, marker.length + 0.8f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = chDp * (2 * depth), bottom = 4.dp),
     ) {
-        BasicText(
+        ChuText(
             text = marker,
-            style = textStyle.copy(color = markerColor),
+            style = textStyle,
+            color = markerColor,
             maxLines = 1,
-            modifier = Modifier.width(chDp * 2.6f),
+            modifier = Modifier.width(chDp * markerCols),
         )
         BasicText(
-            text = remember(text, styles) { inlineAnnotated(text, styles) },
+            text = rememberGlyphFallback(itemAnnotated),
             style = textStyle.copy(color = contentColor),
             modifier = Modifier.weight(1f),
         )
@@ -453,43 +519,76 @@ private fun MdListItem(
 }
 
 /**
- * Khoi ``` thanh mot panel co nen + vien + nhan ngon ngu — truoc day chi la
- * tung dong chu to mau nen, lan vao chu thuong khong phan biet duoc.
+ * Khoi ``` thanh mot panel co nen + vien + nhan ngon ngu + nut COPY + cuon ngang
+ * giu nguyen thut le code.
  */
 @Composable
 private fun MdFence(fence: MdUnit.Fence, styles: MdStyles, textStyle: TextStyle) {
     val colors = ChuColors.current
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(fence.lines) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500L)
+            copied = false
+        }
+    }
     val bg = styles.code.background
-    val codeOnly = SpanStyle(fontFamily = styles.code.fontFamily, color = styles.code.color ?: textStyle.color)
-    Box(
+    val codeOnly = SpanStyle(fontFamily = textStyle.fontFamily, color = styles.code.color ?: textStyle.color)
+    val rawCode = remember(fence.lines) { fence.lines.joinToString("\n") }
+    val codeAnnotated = remember(fence.lines, styles) {
+        buildAnnotatedString {
+            fence.lines.forEachIndexed { i, line ->
+                if (i > 0) append('\n')
+                withStyle(codeOnly) { appendPlainLinkified(line, styles) }
+            }
+        }
+    }
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(ChuShapes.Tag)
             .background(bg)
-            .border(1.dp, colors.border.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .border(1.dp, colors.border.copy(alpha = 0.5f), ChuShapes.Tag)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
-        Column {
-            if (fence.lang.isNotBlank()) {
-                BasicText(
-                    text = fence.lang,
-                    style = textStyle.copy(color = colors.textMuted, fontSize = textStyle.fontSize * 0.85f),
-                    maxLines = 1,
-                    modifier = Modifier.align(Alignment.End),
-                )
-            }
-            // Link trong khoi code van bam duoc (16/9) — khong duoc ha xuong.
-            BasicText(
-                text = remember(fence.lines, styles) {
-                    buildAnnotatedString {
-                        fence.lines.forEachIndexed { i, line ->
-                            if (i > 0) append('\n')
-                            withStyle(codeOnly) { appendPlainLinkified(line, styles) }
-                        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            ChuText(
+                text = fence.lang,
+                style = textStyle.copy(fontSize = textStyle.fontSize * 0.82f),
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            ChuText(
+                text = if (copied) "✓" else "COPY",
+                style = ChuTypography.current.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = if (copied) colors.success else colors.textMuted,
+                maxLines = 1,
+                modifier = Modifier
+                    .noRippleClickable {
+                        clipboard.setText(AnnotatedString(rawCode))
+                        copied = true
                     }
-                },
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+        // Link trong khoi code van bam duoc (16/9), cuon ngang de khong vo indent.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            BasicText(
+                text = rememberGlyphFallback(codeAnnotated),
                 style = textStyle,
+                softWrap = false,
             )
         }
     }
@@ -498,135 +597,104 @@ private fun MdFence(fence: MdUnit.Fence, styles: MdStyles, textStyle: TextStyle)
 // ─────────────────────────── table renderer ───────────────────────────
 
 @Composable
-private fun MarkdownTable(block: MdBlock.Table, styles: MdStyles) {
+private fun MarkdownTable(
+    block: MdBlock.Table,
+    styles: MdStyles,
+    fontSize: TextUnit,
+) {
     val colors = ChuColors.current
     val type = ChuTypography.current
+    val colCount = block.header.size.coerceAtLeast(1)
+    val cellFont = if (fontSize != TextUnit.Unspecified) fontSize * 0.9f else type.labelSmall.fontSize
+    val cellStyle = type.labelSmall.copy(fontSize = cellFont, lineHeight = TextUnit.Unspecified)
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(4.dp))
-            .border(1.dp, colors.border, RoundedCornerShape(4.dp)),
+            .padding(vertical = 4.dp)
+            .clip(ChuShapes.Tag)
+            .border(1.dp, colors.border, ChuShapes.Tag)
+            .horizontalScroll(rememberScrollState()),
     ) {
-        // Header — nen surfaceVariant, chu dam
-        Row(modifier = Modifier.fillMaxWidth().background(colors.surfaceVariant)) {
-            block.header.forEach { h ->
-                BasicText(
-                    text = remember(h, styles) { inlineAnnotated(h, styles) },
-                    style = TextStyle(
-                        color = colors.textPrimary,
-                        fontSize = type.labelSmall.fontSize,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-
-        block.rows.forEachIndexed { index, row ->
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(colors.border.copy(alpha = 0.4f)),
-            )
-            // Zebra nhe de doc hang dai
-            Row(
-                modifier = Modifier.fillMaxWidth().background(
-                    if (index % 2 == 1) colors.surfaceVariant.copy(alpha = 0.4f) else Color.Transparent,
-                ),
-            ) {
-                row.forEach { cell ->
+        Column {
+            // Header — nen surfaceVariant, chu dam
+            Row(modifier = Modifier.background(colors.surfaceVariant)) {
+                block.header.forEach { h ->
+                    val hAnnotated = remember(h, styles) { inlineAnnotated(h, styles) }
                     BasicText(
-                        text = remember(cell, styles) { inlineAnnotated(cell, styles) },
-                        style = TextStyle(
-                            color = colors.textSecondary,
-                            fontSize = type.labelSmall.fontSize,
-                            fontFamily = FontFamily.Monospace,
-                        ),
+                        text = rememberGlyphFallback(hAnnotated),
+                        style = cellStyle.copy(color = colors.textPrimary, fontWeight = FontWeight.Bold),
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .widthIn(min = 72.dp, max = 220.dp)
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                // Pad nhung hang it cot hon header de khong xep lung tung
-                repeat((block.header.size - row.size).coerceAtLeast(0)) {
-                    Spacer(Modifier.weight(1f))
+            }
+
+            block.rows.forEachIndexed { index, row ->
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(colors.border.copy(alpha = 0.4f)),
+                )
+                Row(
+                    modifier = Modifier.background(
+                        if (index % 2 == 1) colors.surfaceVariant.copy(alpha = 0.4f) else Color.Transparent,
+                    ),
+                ) {
+                    val cells = clampTableRow(row, colCount)
+                    cells.forEach { cell ->
+                        val cAnnotated = remember(cell, styles) { inlineAnnotated(cell, styles) }
+                        BasicText(
+                            text = rememberGlyphFallback(cAnnotated),
+                            style = cellStyle.copy(color = colors.textSecondary),
+                            modifier = Modifier
+                                .widthIn(min = 72.dp, max = 220.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+internal fun clampTableRow(row: List<String>, colCount: Int): List<String> {
+    if (colCount <= 0) return emptyList()
+    return when {
+        row.size == colCount -> row
+        row.size > colCount -> row.take(colCount)
+        else -> row + List(colCount - row.size) { "" }
     }
 }
 
 // ─────────────────────────── inline builder ───────────────────────────
 
 /** Cell/table can AnnotatedString dung inline style — goi helper nay. */
-private fun inlineAnnotated(text: String, s: MdStyles): AnnotatedString = buildAnnotatedString {
+internal fun inlineAnnotated(text: String, s: MdStyles): AnnotatedString = buildAnnotatedString {
     appendInline(text, s)
 }
 
-private val HR_RE = Regex("(-{3,}|\\*{3,}|_{3,})")
-private val LIST_RE = Regex("^([-*]|\\d+[.)])\\s")
-
-private val INLINE_MD = Regex(
-    "`[^`\\n]+`"                       // `code`
-    + "|\\*\\*\\*[^*\\n]+\\*\\*\\*"      // ***bold-italic*** — phai truoc bold
-    + "|\\*\\*[^*\\n]+\\*\\*"          // **bold**
-    + "|\\*[^*\\n]+\\*"                // *italic*
-    + "|\\[[^\\]\\n]+\\]\\([^)\\n]+\\)" // [label](url)
-)
-
-internal fun buildMiniMarkdown(md: String, s: MdStyles): AnnotatedString = buildAnnotatedString {
-    var inFence = false
-    for (raw in md.lines()) {
-        val line = raw.trimEnd()
-        if (line.trimStart().startsWith("```")) {
-            inFence = !inFence
-            continue
-        }
-        if (inFence) {
-            // Link trong khối code cũng phải bấm được (16/9): các bản trả lời hay đặt URL
-            // trong ``` — trước đây khối này chỉ append chữ thường nên không có link.
-            withStyle(s.code) { appendPlainLinkified(line, s); append('\n') }
-            continue
-        }
-        val t = line.trim()
-        when {
-            t.isEmpty() -> append('\n')
-            // Dau "#" troong thi bo qua chu tao khoang trong vo hinh.
-            t.startsWith("#") && !t.dropWhile { it == '#' }.isBlank() -> {
-                val level = t.takeWhile { it == '#' }.length.coerceAtMost(3)
-                val style = when (level) { 1 -> s.h1; 2 -> s.h2; else -> s.h3 }
-                withStyle(style) { appendInline(t.dropWhile { it == '#' || it == ' ' }, s) }
-                append('\n')
-            }
-            t.startsWith(">") -> {
-                append("▏ ")
-                withStyle(s.quote) { appendInline(t.removePrefix(">").trim(), s) }
-                append('\n')
-            }
-            t.matches(HR_RE) -> {
-                withStyle(s.muted) { append("────────────────────────────────") }
-                append('\n')
-            }
-            LIST_RE.containsMatchIn(t.take(4)) -> {
-                val markerEnd = t.indexOfFirst { it == ' ' }.coerceAtLeast(1)
-                withStyle(s.bold) { append(t.take(markerEnd)); append(' ') }
-                appendInline(t.substring(markerEnd + 1), s)
-                append('\n')
-            }
-            else -> {
-                appendInline(t, s)
-                append('\n')
-            }
-        }
+internal fun fenceAnnotated(lines: List<String>, s: MdStyles): AnnotatedString = buildAnnotatedString {
+    lines.forEachIndexed { i, line ->
+        if (i > 0) append('\n')
+        withStyle(s.code) { appendPlainLinkified(line, s) }
     }
 }
+
+private val HR_RE = Regex("(-{3,}|\\*{3,}|_{3,})")
+
+private val INLINE_MD = Regex(
+    "`[^`\\n]+`"                         // `code`
+    + "|\\*\\*\\*[^*\\n]+\\*\\*\\*"      // ***bold-italic*** — phai truoc bold
+    + "|\\*\\*[^*\\n]+\\*\\*"            // **bold**
+    + "|~~[^~\\n]+~~"                    // ~~strikethrough~~
+    + "|\\*[^*\\n]+\\*"                  // *italic*
+    + "|\\[[^\\]\\n]+\\]\\([^)\\n]+\\)"  // [label](url)
+)
 
 /**
  * Link BẤM ĐƯỢC (16/9, user: "link bên Queue phải bấm vào được"): `[nhãn](url)` và URL trần
@@ -676,7 +744,7 @@ fun LinkifiedText(text: String, style: TextStyle, color: Color, modifier: Modifi
     BasicText(text = rememberGlyphFallback(built), style = style.copy(color = color), modifier = modifier)
 }
 
-/** Xu ly inline trong MOT dong: code > bold-italic > bold > italic > link. */
+/** Xu ly inline trong MOT dong: code > bold-italic > bold > strike > italic > link. */
 private fun AnnotatedString.Builder.appendInline(text: String, s: MdStyles) {
     var i = 0
     for (m in INLINE_MD.findAll(text)) {
@@ -684,19 +752,40 @@ private fun AnnotatedString.Builder.appendInline(text: String, s: MdStyles) {
         val tok = m.value
         when {
             tok.startsWith("`") -> withStyle(s.code) { appendPlainLinkified(tok.trim('`'), s) }
-            // Nội dung trong **đậm**/*nghiêng* vẫn phải linkify: URL hay được agent bọc đậm
-            // (16/9 user: link trong chat opencode không bấm được — URL nằm trong **...**).
+            // Nội dung trong **đậm**/*nghiêng* vẫn phải linkify + nhận [label](url).
             tok.startsWith("***") -> withStyle(s.bold.copy(fontStyle = FontStyle.Italic)) {
-                appendPlainLinkified(tok.removeSurrounding("***"), s)
+                appendInlineLinks(tok.removeSurrounding("***"), s)
             }
-            tok.startsWith("**") -> withStyle(s.bold) { appendPlainLinkified(tok.removeSurrounding("**"), s) }
-            tok.startsWith("*") -> withStyle(s.italic) { appendPlainLinkified(tok.removeSurrounding("*"), s) }
+            tok.startsWith("**") -> withStyle(s.bold) {
+                appendInlineLinks(tok.removeSurrounding("**"), s)
+            }
+            tok.startsWith("~~") -> withStyle(s.strike) {
+                appendInlineLinks(tok.removeSurrounding("~~"), s)
+            }
+            tok.startsWith("*") -> withStyle(s.italic) {
+                appendInlineLinks(tok.removeSurrounding("*"), s)
+            }
             tok.startsWith("[") -> {
                 val label = tok.substringAfter('[').substringBefore(']')
                 val url = tok.substringAfter("](", "").substringBeforeLast(')').trim()
                 if (url.isNotBlank()) appendLinked(label, url, s) else withStyle(s.link) { append(label) }
             }
         }
+        i = m.range.last + 1
+    }
+    if (i < text.length) appendPlainLinkified(text.substring(i), s)
+}
+
+private val INLINE_LINK_RE = Regex("\\[[^\\]\\n]+\\]\\([^)\\n]+\\)")
+
+private fun AnnotatedString.Builder.appendInlineLinks(text: String, s: MdStyles) {
+    var i = 0
+    for (m in INLINE_LINK_RE.findAll(text)) {
+        if (m.range.first > i) appendPlainLinkified(text.substring(i, m.range.first), s)
+        val tok = m.value
+        val label = tok.substringAfter('[').substringBefore(']')
+        val url = tok.substringAfter("](", "").substringBeforeLast(')').trim()
+        if (url.isNotBlank()) appendLinked(label, url, s) else withStyle(s.link) { append(label) }
         i = m.range.last + 1
     }
     if (i < text.length) appendPlainLinkified(text.substring(i), s)

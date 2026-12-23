@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -53,9 +54,11 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import android.widget.Toast
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -70,8 +73,10 @@ import com.jossephus.chuchu.ui.components.LinkifiedText
 import com.jossephus.chuchu.ui.theme.AgentKind
 import com.jossephus.chuchu.ui.theme.ChatTone
 import com.jossephus.chuchu.ui.theme.ChuColors
+import com.jossephus.chuchu.ui.theme.ChuShapes
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import com.jossephus.chuchu.ui.theme.chatTone
+import com.jossephus.chuchu.ui.theme.rememberGlyphFallback
 import com.jossephus.chuchu.ui.theme.sessionColor
 import com.jossephus.chuchu.ui.theme.userColor
 import java.time.Instant
@@ -130,17 +135,6 @@ internal fun chatBottomIndex(
 internal fun hasSimpleElicitationForm(req: AcpElicitationRequest?): Boolean =
     parseSimpleElicitationFields(req).isNotEmpty()
 
-internal fun chatMessageMatchesQuery(m: ChatMessage, query: String): Boolean {
-    val q = query.trim()
-    if (q.isEmpty()) return false
-    if (m.text.contains(q, ignoreCase = true)) return true
-    if (m.paras.any { it.contains(q, ignoreCase = true) }) return true
-    if (m.desc.contains(q, ignoreCase = true)) return true
-    if (m.toolName.contains(q, ignoreCase = true)) return true
-    if (m.res?.contains(q, ignoreCase = true) == true) return true
-    return false
-}
-
 @Composable
 internal fun StickyPlanCard(
     plan: List<AcpPlanEntry>,
@@ -166,6 +160,7 @@ internal fun StickyPlanCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .defaultMinSize(minHeight = 32.dp)
                 .noRippleClickable { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -262,13 +257,11 @@ internal fun QueueChatView(
     activeElicitation: AcpElicitationRequest? = null,
     onSubmitElicitation: (Map<String, Any>) -> Unit = {},
     onElicitationAction: (String) -> Unit = {},
-    searchQuery: String = "",
-    activeSearchIndex: Int? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    val tone = remember(kind) { kind.chatTone() }
+    val tone = remember(kind, colors) { kind.chatTone(colors) }
     val sessionColor = kind.sessionColor(chat.name)
     val blocked = chat.blocked
     val armedSignatures = remember(chat.pane) { mutableStateMapOf<String, Boolean>() }
@@ -317,11 +310,10 @@ internal fun QueueChatView(
     val imeInsets = WindowInsets.ime
     val lastIndexNow by rememberUpdatedState(lastIndex)
     val pinnedNow by rememberUpdatedState(pinnedToBottom)
-    val searchActiveNow by rememberUpdatedState(activeSearchIndex != null)
     LaunchedEffect(listState, density) {
         var prevIme = 0
         snapshotFlow { imeInsets.getBottom(density) }.collect { imePx ->
-            if (imePx > prevIme && pinnedNow && !searchActiveNow && lastIndexNow > 0) {
+            if (imePx > prevIme && pinnedNow && lastIndexNow > 0) {
                 listState.scrollToBottom(lastIndexNow)
             }
             prevIme = imePx
@@ -361,7 +353,7 @@ internal fun QueueChatView(
             }
             return@LaunchedEffect
         }
-        if (pinnedNow && !searchActiveNow) listState.scrollToBottom(lastIndexNow)
+        if (pinnedNow) listState.scrollToBottom(lastIndexNow)
     }
     // Throttle auto-scroll during rapid streaming (~80ms) while keeping instant snap on
     // new messages, user sends, and tail cards above.
@@ -371,14 +363,14 @@ internal fun QueueChatView(
         var lastScrollAtMs = 0L
         snapshotFlow { streamLenNow }.conflate().collect { len ->
             if (len == lastScrolledLen) return@collect
-            if (!pinnedNow || searchActiveNow || lastIndexNow <= 0 || anchoredPane != chat.pane) {
+            if (!pinnedNow || lastIndexNow <= 0 || anchoredPane != chat.pane) {
                 lastScrolledLen = len
                 return@collect
             }
             val now = System.nanoTime() / 1_000_000L
             val waitMs = 80L - (now - lastScrollAtMs)
             if (waitMs > 0L) delay(waitMs)
-            if (pinnedNow && !searchActiveNow && lastIndexNow > 0 && anchoredPane == chat.pane) {
+            if (pinnedNow && lastIndexNow > 0 && anchoredPane == chat.pane) {
                 lastScrolledLen = streamLenNow
                 listState.scrollToBottom(lastIndexNow)
                 lastScrollAtMs = System.nanoTime() / 1_000_000L
@@ -459,31 +451,14 @@ internal fun QueueChatView(
                         }
                     }
                 }
-                itemsIndexed(messages, key = { _, m -> m.key }) { idx, m ->
-                    val isSearchMatch = remember(m, searchQuery) {
-                        searchQuery.isNotBlank() && chatMessageMatchesQuery(m, searchQuery)
-                    }
-                    val isCurrentMatch = activeSearchIndex == idx && isSearchMatch
-                    val rowMod = when {
-                        isCurrentMatch -> Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, colors.accent, BoxShape)
-                            .padding(2.dp)
-                        isSearchMatch -> Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, colors.accent.copy(alpha = 0.35f), BoxShape)
-                            .padding(2.dp)
-                        else -> Modifier.fillMaxWidth()
-                    }
-                    Box(modifier = rowMod) {
-                        when (m.role) {
-                            "user" -> UserRow(m, bodyStyle)
-                            "assistant" -> AssistantRow(m, textSize, tone = tone, bubbleColor = sessionColor)
-                            "tool" -> ToolRow(m, tone = tone)
-                            "summary" -> TurnSummaryRow(m, tone = tone)
-                            // think/tin rỗng đã bị collapseAssistantTurns bỏ ở tầng đọc.
-                            else -> Unit
-                        }
+                itemsIndexed(messages, key = { _, m -> m.key }) { _, m ->
+                    when (m.role) {
+                        "user" -> UserRow(m, bodyStyle)
+                        "assistant" -> AssistantRow(m, textSize, tone = tone, bubbleColor = sessionColor)
+                        "tool" -> ToolRow(m, tone = tone)
+                        "summary" -> TurnSummaryRow(m, tone = tone)
+                        // think/tin rỗng đã bị collapseAssistantTurns bỏ ở tầng đọc.
+                        else -> Unit
                     }
                 }
                 items(pending, key = { "pending:${it.id}" }) { p ->
@@ -517,9 +492,8 @@ internal fun QueueChatView(
                             horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            // Nút STOP đã có duy nhất ở header (L2 — không vẽ lặp 2 nút STOP).
                             ChuText("● running", style = type.labelSmall, color = colors.accent)
-                            Spacer(Modifier.width(8.dp))
-                            KohiCompactAction(label = "STOP", onClick = onCancelAcpTurn!!)
                         }
                     }
                 }
@@ -585,6 +559,12 @@ private fun ElicitationFormCard(
             fields.filter { it.isBoolean }.forEach { put(it.key, it.defaultBoolean) }
         }
     }
+    var armed by remember(elicitation.rpcId) { mutableStateOf(false) }
+    LaunchedEffect(elicitation.rpcId) {
+        armed = false
+        delay(400L)
+        armed = true
+    }
     Column(
         Modifier
             .fillMaxWidth(0.96f)
@@ -603,51 +583,61 @@ private fun ElicitationFormCard(
                 color = colors.textPrimary,
             )
         }
-        fields.forEach { field ->
-            if (field.isBoolean) {
-                val checked = boolValues[field.key] == true
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.surfaceVariant, BoxShape)
-                        .border(1.dp, if (checked) colors.accent else colors.border, BoxShape)
-                        .noRippleClickable { boolValues[field.key] = !checked }
-                        .padding(horizontal = 8.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ChuText(
-                        if (checked) "[✔]" else "[ ]",
-                        style = type.label.copy(fontWeight = FontWeight.Bold),
-                        color = if (checked) colors.success else colors.textMuted,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Column(Modifier.weight(1f)) {
-                        ChuText(field.label, style = type.label, color = colors.textPrimary)
-                        if (field.description.isNotBlank()) {
-                            ChuText(field.description, style = type.labelSmall, color = colors.textMuted)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 260.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            fields.forEach { field ->
+                if (field.isBoolean) {
+                    val checked = boolValues[field.key] == true
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surfaceVariant, BoxShape)
+                            .border(1.dp, if (checked) colors.accent else colors.border, BoxShape)
+                            .noRippleClickable { boolValues[field.key] = !checked }
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ChuText(
+                            if (checked) "[✔]" else "[ ]",
+                            style = type.label.copy(fontWeight = FontWeight.Bold),
+                            color = if (checked) colors.success else colors.textMuted,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            ChuText(field.label, style = type.label, color = colors.textPrimary)
+                            if (field.description.isNotBlank()) {
+                                ChuText(field.description, style = type.labelSmall, color = colors.textMuted)
+                            }
                         }
                     }
+                } else {
+                    ChuTextField(
+                        value = stringValues[field.key].orEmpty(),
+                        onValueChange = { stringValues[field.key] = it },
+                        label = field.label.uppercase(),
+                        placeholder = field.description.ifBlank { field.key },
+                        singleLine = true,
+                        autoFocus = false,
+                    )
                 }
-            } else {
-                ChuTextField(
-                    value = stringValues[field.key].orEmpty(),
-                    onValueChange = { stringValues[field.key] = it },
-                    label = field.label.uppercase(),
-                    placeholder = field.description.ifBlank { field.key },
-                    singleLine = true,
-                    autoFocus = false,
-                )
             }
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().alpha(if (armed) 1f else 0.55f),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            KohiCompactAction(label = "CANCEL", onClick = onCancel)
-            KohiCompactAction(label = "DECLINE", onClick = onDecline)
+            KohiCompactAction(label = "CANCEL", enabled = armed, minHeight = 32.dp, onClick = onCancel)
+            KohiCompactAction(label = "DECLINE", enabled = armed, minHeight = 32.dp, onClick = onDecline)
             KohiCompactAction(
                 label = "SUBMIT",
+                enabled = armed,
+                minHeight = 32.dp,
                 onClick = {
                     val values = LinkedHashMap<String, Any>()
                     fields.forEach { f ->
@@ -718,13 +708,14 @@ private fun BlockedCard(
             ChuText(prompt.kind, style = type.labelSmall, color = colors.textMuted)
         }
         if (prompt.detail.isNotEmpty()) {
-            BasicText(
+            ChuText(
                 text = prompt.detail.joinToString("\n"),
-                style = type.labelSmall.copy(color = colors.textSecondary),
+                style = type.labelSmall,
+                color = colors.textSecondary,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 6.dp)
-                    .background(colors.surfaceVariant, RoundedCornerShape(3.dp))
+                    .background(colors.surfaceVariant, BoxShape)
                     .heightIn(max = 180.dp)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -860,18 +851,19 @@ private fun BlockedOptionRow(
             },
             modifier = Modifier.width(18.dp),
         )
+        val optionAnnotated = buildAnnotatedString {
+            if (tick != null) {
+                withStyle(SpanStyle(color = if (tick) colors.success else colors.textMuted, fontWeight = FontWeight.Bold)) {
+                    append(if (tick) "[✔] " else "[ ] ")
+                }
+            }
+            append(opt.label)
+            if (desc.isNotBlank()) {
+                withStyle(SpanStyle(color = colors.textMuted, fontSize = type.labelSmall.fontSize)) { append("  — $desc") }
+            }
+        }
         BasicText(
-            text = buildAnnotatedString {
-                if (tick != null) {
-                    withStyle(SpanStyle(color = if (tick) colors.success else colors.textMuted, fontWeight = FontWeight.Bold)) {
-                        append(if (tick) "[✔] " else "[ ] ")
-                    }
-                }
-                append(opt.label)
-                if (desc.isNotBlank()) {
-                    withStyle(SpanStyle(color = colors.textMuted, fontSize = type.labelSmall.fontSize)) { append("  — $desc") }
-                }
-            },
+            text = rememberGlyphFallback(optionAnnotated),
             style = type.body.copy(color = colors.textPrimary),
             modifier = Modifier.weight(1f),
         )
@@ -984,18 +976,35 @@ private fun UserRow(m: ChatMessage, bodyStyle: androidx.compose.ui.text.TextStyl
 private fun AssistantRow(m: ChatMessage, textSize: TextUnit, tone: ChatTone?, bubbleColor: androidx.compose.ui.graphics.Color) {
     val colors = ChuColors.current
     val type = ChuTypography.current
-    // Tem "● giờ" nằm TRÊN khối; thân = 10% màu agent, bo 4dp — cùng công thức với tin
-    // của anh, khác màu/bên. 27/10: bỏ chữ "ASSISTANT" (bên trái + màu agent đã nói
-    // tin này của ai) và bỏ fillMaxWidth(0.94f) — vùng đọc đã giới hạn 76 ký tự, cắt
-    // thêm 6% chỉ làm lề phải rộng hơn lề trái.
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(m.key) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500L)
+            copied = false
+        }
+    }
     Column(Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(bottom = 3.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 3.dp),
         ) {
             ChuText("●", style = type.labelSmall, color = bubbleColor)
             Spacer(Modifier.width(5.dp))
             TimeStamp(m.ts, color = tone?.meta ?: colors.textMuted)
+            Spacer(Modifier.weight(1f))
+            ChuText(
+                if (copied) "✓" else "COPY",
+                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = if (copied) colors.success else (tone?.meta ?: colors.textMuted),
+                modifier = Modifier
+                    .noRippleClickable {
+                        val full = (m.paras + m.text).filter { it.isNotBlank() }.joinToString("\n\n")
+                        clipboard.setText(AnnotatedString(full))
+                        copied = true
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
         }
         TintBox(fillColor = bubbleColor.copy(alpha = 0.10f)) {
             ParasFold(m.key, m.paras, textSize, tone)
@@ -1043,8 +1052,8 @@ internal fun TintBox(
 internal fun stripStepMarker(text: String): String =
     text.trimStart().removePrefix("\u23F5").trimStart()
 
-/** Bo góc khối tint — nhỉnh hơn ô nhập (2dp) một chút, vẫn cùng họ app. */
-internal val BoxShape = RoundedCornerShape(4.dp)
+/** Bo góc khối tint — thống nhất theo ChuShapes.Tag (4dp). */
+internal val BoxShape = ChuShapes.Tag
 
 /**
  * "· N earlier" — các đoạn dẫn trước của cùng lượt (mục 5, duyệt 17/9). Mặc định
@@ -1072,7 +1081,9 @@ internal fun ParasFold(key: String, paras: List<String>, textSize: TextUnit, ton
         text = if (open) "▴ ${paras.size} earlier" else "· ${paras.size} earlier ▾",
         style = type.labelSmall,
         color = if (autoOpen) colors.textSecondary else colors.textMuted,
-        modifier = Modifier.noRippleClickable { userToggled = true; open = !open }.padding(vertical = 2.dp),
+        modifier = Modifier
+            .noRippleClickable { userToggled = true; open = !open }
+            .padding(vertical = 8.dp, horizontal = 2.dp),
     )
     if (open) {
         SelectionContainer {
@@ -1107,7 +1118,8 @@ private fun ToolRow(m: ChatMessage, tone: ChatTone?) {
             .fillMaxWidth()
             .padding(start = 26.dp)
             .then(if (open) Modifier.border(1.dp, colors.border).background(colors.surfaceVariant).padding(6.dp) else Modifier)
-            .noRippleClickable(enabled = canOpen) { open = !open },
+            .noRippleClickable(enabled = canOpen) { open = !open }
+            .defaultMinSize(minHeight = if (canOpen) 32.dp else 0.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             ChuText(if (m.err) "└ ⚙ ✕ " else "└ ⚙ ✓ ", style = type.labelSmall, color = if (m.err) colors.error else (tone?.meta ?: colors.textMuted))
@@ -1130,9 +1142,10 @@ private fun ToolRow(m: ChatMessage, tone: ChatTone?) {
         }
         if (open && canOpen) {
             SelectionContainer {
-                BasicText(
+                ChuText(
                     text = m.res.orEmpty(),
-                    style = type.labelSmall.copy(color = colors.textSecondary),
+                    style = type.labelSmall,
+                    color = colors.textSecondary,
                     maxLines = 40,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 4.dp),
@@ -1157,8 +1170,9 @@ private fun TurnSummaryRow(m: ChatMessage, tone: ChatTone?) {
     Column(Modifier.fillMaxWidth().padding(start = 26.dp)) {
         Row(
             modifier = Modifier
+                .defaultMinSize(minHeight = 32.dp)
                 .noRippleClickable(enabled = m.children.isNotEmpty()) { open = !open }
-                .padding(vertical = 2.dp),
+                .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ChuText(if (open) "▾ " else "▸ ", style = type.labelSmall, color = tone?.meta ?: colors.textMuted)

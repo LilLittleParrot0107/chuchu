@@ -77,6 +77,32 @@ class QuickPhrasesStore private constructor(context: Context) {
         return synchronized(lock) { computeTopLocked(limit) }
     }
 
+    fun totalCount(): Int = synchronized(lock) { entries.count { it.value.count >= MIN_REPEAT_COUNT } }
+
+    fun remove(phrase: String) {
+        val removed = synchronized(lock) {
+            val hit = entries.remove(phrase) != null
+            if (hit) publishLocked()
+            hit
+        }
+        if (removed) {
+            ioScope.launch {
+                val snapshot = synchronized(lock) { LinkedHashMap(entries) }
+                writeEntries(snapshot)
+            }
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            entries.clear()
+            publishLocked()
+        }
+        ioScope.launch {
+            prefs.edit().remove(KEY_ENTRIES).apply()
+        }
+    }
+
     private fun trimLocked() {
         if (entries.size <= MAX_STORED_PHRASES) return
         val kept = entries.entries

@@ -6,6 +6,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jossephus.chuchu.service.acp.AcpPastSession
 import com.jossephus.chuchu.service.acp.acpAgentRoutes
+import com.jossephus.chuchu.ui.components.ChuButton
+import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.ChuTextField
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
@@ -45,6 +47,7 @@ import com.jossephus.chuchu.ui.components.noRippleClickable
 import com.jossephus.chuchu.ui.theme.AgentKind
 import com.jossephus.chuchu.ui.theme.CHU_HAIRLINE_ALPHA
 import com.jossephus.chuchu.ui.theme.ChuColors
+import com.jossephus.chuchu.ui.theme.ChuShapes
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import com.jossephus.chuchu.ui.theme.rosterColor
 import java.time.Instant
@@ -175,27 +178,36 @@ internal fun QueueLaunchSheet(
         }
     }
 
-    if (pickerOpen && modelCapable) {
-        // Scrim/back Ở ĐÂY chỉ quay lại tấm NEW SESSION (không đóng cả tấm);
-        // đóng hẳn bằng CLOSE hoặc scrim ở tấm chính.
-        KohiBottomSheet(
-            onDismiss = { pickerOpen = false },
-            containerColor = colors.background,
-        ) {
+    val chipShape = ChuShapes.Input
+    val hairlineBorder = colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)
+    val sheetHeight = if (pickerOpen && modelCapable) 0.86f else if (mode == "resume") 0.86f else 0.76f
+    KohiBottomSheet(
+        onDismiss = {
+            if (pickerOpen && modelCapable) {
+                pickerOpen = false
+            } else if (!acpBusy) {
+                onDismiss()
+            }
+        },
+        dismissible = !acpBusy,
+        containerColor = colors.background,
+    ) {
+        if (pickerOpen && modelCapable) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.86f)
+                    .fillMaxHeight(sheetHeight)
                     .background(colors.background)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 KohiSectionBand(
                     label = "MODEL",
                     meta = agent.uppercase(),
+                    containerColor = colors.background,
                     trailing = {
-                        KohiCompactAction("BACK", onClick = { pickerOpen = false })
-                        KohiCompactAction("SYNC", onClick = { onLoadModels(agent, cwd) })
+                        KohiCompactAction("BACK", minHeight = 32.dp, onClick = { pickerOpen = false })
+                        KohiCompactAction("SYNC", minHeight = 32.dp, onClick = { onLoadModels(agent, cwd) })
                     },
                 )
                 AgentModelList(
@@ -213,39 +225,34 @@ internal fun QueueLaunchSheet(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                 )
             }
+            return@KohiBottomSheet
         }
-        return
-    }
 
-    val chipShape = RoundedCornerShape(6.dp)
-    val hairlineBorder = colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)
-    if (mode == "resume") {
-        KohiBottomSheet(
-            onDismiss = { if (!acpBusy) onDismiss() },
-            dismissible = !acpBusy,
-            containerColor = colors.background,
-        ) {
+        if (mode == "resume") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.86f)
+                    .fillMaxHeight(sheetHeight)
                     .background(colors.background)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     ChuText("RESUME", style = type.title.copy(fontWeight = FontWeight.Bold), color = colors.accent)
-                    Spacer(Modifier.width(8.dp))
                     val shownCount = if (resumeAcp) acpHistory.size else sessions.sessions.size
                     if (shownCount > 0) {
                         ChuText("· $shownCount", style = type.labelSmall, color = colors.textMuted)
                     }
                     Spacer(Modifier.weight(1f))
-                    KohiCompactAction("SYNC", enabled = !acpBusy, onClick = {
+                    KohiCompactAction("SYNC", enabled = !acpBusy, minHeight = 32.dp, onClick = {
                         if (resumeAcp) acpHistoryReloadSeq++ else onLoadSessions()
                     })
-                    KohiCompactAction("+ NEW", enabled = !acpBusy, onClick = { mode = "new" })
-                    KohiCompactAction("CLOSE", enabled = !acpBusy, onClick = { if (!acpBusy) onDismiss() })
+                    KohiCompactAction("+ NEW", enabled = !acpBusy, minHeight = 32.dp, onClick = { mode = "new" })
+                    KohiCompactAction("CLOSE", enabled = !acpBusy, minHeight = 32.dp, onClick = { if (!acpBusy) onDismiss() })
                 }
                 if (resumeAcp) {
                     Row(
@@ -264,7 +271,7 @@ internal fun QueueLaunchSheet(
                                     .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, chipShape)
                                     .border(1.dp, if (on) colors.accent else hairlineBorder, chipShape)
                                     .noRippleClickable(enabled = !acpBusy) { selectAcpAgent(route.id) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 ChuText("● ", style = type.labelSmall.copy(fontSize = 9.sp), color = tone, maxLines = 1, softWrap = false)
@@ -280,7 +287,7 @@ internal fun QueueLaunchSheet(
                     }
                     if (!hostLinkConnected) {
                         ChuText(
-                            "HostLink offline — will connect on start",
+                            "Host bridge offline — will connect on start",
                             style = type.labelSmall,
                             color = colors.warning,
                         )
@@ -291,7 +298,7 @@ internal fun QueueLaunchSheet(
                         acpHistoryError != null && acpHistory.isEmpty() ->
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 ChuText(acpHistoryError!!, style = type.bodySmall, color = colors.error)
-                                KohiCompactAction("RETRY", enabled = !acpBusy, onClick = { acpHistoryReloadSeq++ })
+                                KohiCompactAction("RETRY", enabled = !acpBusy, minHeight = 32.dp, onClick = { acpHistoryReloadSeq++ })
                             }
                         acpHistory.isEmpty() ->
                             ChuText("no saved sessions yet", style = type.bodySmall, color = colors.textMuted)
@@ -353,7 +360,7 @@ internal fun QueueLaunchSheet(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(1.dp)
-                                            .background(colors.border.copy(alpha = CHU_HAIRLINE_ALPHA)),
+                                            .background(hairlineBorder),
                                     )
                                 }
                             }
@@ -366,56 +373,60 @@ internal fun QueueLaunchSheet(
                         sessions.error != null && sessions.sessions.isEmpty() ->
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 ChuText(sessions.error, style = type.bodySmall, color = colors.error)
-                                KohiCompactAction("RETRY", onClick = onLoadSessions)
+                                KohiCompactAction("RETRY", minHeight = 32.dp, onClick = onLoadSessions)
                             }
                         sessions.sessions.isEmpty() ->
                             ChuText("no saved sessions yet", style = type.bodySmall, color = colors.textMuted)
                         else -> LazyColumn(
                             modifier = Modifier.fillMaxWidth().weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             items(sessions.sessions, key = { it.agent + ":" + it.id }) { s ->
                                 SessionHistoryRow(s) {
                                     onStart(LaunchRequest(agent = s.agent, cwd = s.cwd, sessionId = s.id))
                                 }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(1.dp)
+                                        .background(hairlineBorder),
+                                )
                             }
                         }
                     }
                 }
             }
+            return@KohiBottomSheet
         }
-        return
-    }
 
-    KohiBottomSheet(
-        onDismiss = { if (!acpBusy) onDismiss() },
-        dismissible = !acpBusy,
-        containerColor = colors.background,
-    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.76f)
+                .fillMaxHeight(sheetHeight)
                 .background(colors.background)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 ChuText("NEW SESSION", style = type.title.copy(fontWeight = FontWeight.Bold), color = colors.accent)
                 Spacer(Modifier.weight(1f))
                 if (onStartAcp != null) {
                     KohiCompactAction(
                         label = if (useAcp) "ACP" else "PANE",
                         enabled = !acpBusy,
+                        minHeight = 32.dp,
                         onClick = { useAcp = !useAcp },
                     )
                 }
-                KohiCompactAction("↺ RESUME", enabled = !acpBusy, onClick = {
+                KohiCompactAction("↺ RESUME", enabled = !acpBusy, minHeight = 32.dp, onClick = {
                     mode = "resume"
                     pickerOpen = false
                     if (!useAcp) onLoadSessions()
                 })
-                KohiCompactAction("CLOSE", enabled = !acpBusy, onClick = { if (!acpBusy) onDismiss() })
+                KohiCompactAction("CLOSE", enabled = !acpBusy, minHeight = 32.dp, onClick = { if (!acpBusy) onDismiss() })
             }
 
             Column(
@@ -427,7 +438,7 @@ internal fun QueueLaunchSheet(
             ) {
                 if (useAcp && !hostLinkConnected) {
                     ChuText(
-                        "HostLink offline — will connect on start",
+                        "Host bridge offline — will connect on start",
                         style = type.labelSmall,
                         color = colors.warning,
                     )
@@ -599,9 +610,11 @@ internal fun QueueLaunchSheet(
                 if (useAcp && onStartAcp != null) {
                     val effectiveCwd = cwd.ifBlank { "~" }
                     val label = acpOptions.firstOrNull { it.id == acpAgent }?.label ?: acpAgent
-                    KohiCompactAction(
-                        label = if (acpBusy) "STARTING…" else "▸ START $label",
+                    ChuButton(
                         enabled = !acpBusy,
+                        variant = ChuButtonVariant.Filled,
+                        minHeight = 40.dp,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         onClick = {
                             acpBusy = true
                             scope.launch {
@@ -613,11 +626,20 @@ internal fun QueueLaunchSheet(
                                 if (pane != null) onDismiss()
                             }
                         },
-                    )
+                    ) {
+                        ChuText(
+                            if (acpBusy) "STARTING…" else "▸ START $label",
+                            style = type.label.copy(fontWeight = FontWeight.Bold),
+                            color = if (!acpBusy) colors.onAccent else colors.disabledText,
+                        )
+                    }
                 } else {
-                    KohiCompactAction(
-                        label = "▸ START $agent",
-                        enabled = cwd.isNotBlank(),
+                    val canStart = cwd.isNotBlank()
+                    ChuButton(
+                        enabled = canStart,
+                        variant = ChuButtonVariant.Filled,
+                        minHeight = 40.dp,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         onClick = {
                             onStart(
                                 LaunchRequest(
@@ -628,7 +650,13 @@ internal fun QueueLaunchSheet(
                                 ),
                             )
                         },
-                    )
+                    ) {
+                        ChuText(
+                            "▸ START $agent",
+                            style = type.label.copy(fontWeight = FontWeight.Bold),
+                            color = if (canStart) colors.onAccent else colors.disabledText,
+                        )
+                    }
                 }
             }
         }

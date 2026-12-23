@@ -1,13 +1,6 @@
 package com.jossephus.chuchu.ui.screens.Queue
 
 import android.app.Application
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.media.ExifInterface
-import android.net.Uri
-import android.provider.OpenableColumns
-import android.util.Base64
 import android.util.LruCache
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -22,7 +15,6 @@ import com.jossephus.chuchu.service.acp.AcpBackgroundTask
 import com.jossephus.chuchu.service.acp.AcpCommand
 import com.jossephus.chuchu.service.acp.AcpConfigOption
 import com.jossephus.chuchu.service.acp.AcpElicitationRequest
-import com.jossephus.chuchu.service.acp.AcpImageAttachment
 import com.jossephus.chuchu.service.acp.AcpPastSession
 import com.jossephus.chuchu.service.acp.AcpPlanEntry
 import com.jossephus.chuchu.service.acp.AcpRepository
@@ -39,12 +31,10 @@ import com.jossephus.chuchu.service.acp.toChatUiState
 import com.jossephus.chuchu.service.acp.toModelsUiState
 import com.jossephus.chuchu.service.acp.toQueueAgent
 import com.jossephus.chuchu.service.hostwire.FileWatchEvent
-import com.jossephus.chuchu.service.hostwire.FollowRecord
 import com.jossephus.chuchu.service.hostwire.HerdrPane
 import com.jossephus.chuchu.service.hostwire.HostFileEntry
 import com.jossephus.chuchu.service.hostwire.HostFilesService
 import com.jossephus.chuchu.service.hostwire.HostHerdrService
-import com.jossephus.chuchu.service.hostwire.HostKeeperFollowService
 import com.jossephus.chuchu.service.hostwire.HostLink
 import com.jossephus.chuchu.service.hostwire.HostLinkManager
 import com.jossephus.chuchu.service.hostwire.HostLinkState
@@ -81,7 +71,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -197,7 +186,6 @@ class QueueViewModel(
     private var acpChatJob: Job? = null
     private var acpRefreshJob: Job? = null
     private var acpPollJob: Job? = null
-    private var forkJob: Job? = null
     private var acpMessageWindow = ACP_MESSAGE_WINDOW_STEP
     private val hostThumbCache = object : LruCache<String, ByteArray>(8 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ByteArray): Int = value.size
@@ -544,15 +532,6 @@ class QueueViewModel(
         }
     }
 
-    private fun refreshHerdrPanesAsync() {
-        if (!settings.hostLinkEnabled.value) return
-        if (hostLinkManager == null) return
-        if (herdrRefreshJob?.isActive == true) return
-        herdrRefreshJob = viewModelScope.launch {
-            refreshHerdrPanesSuspended()
-        }
-    }
-
     fun setPortsSheetOpen(open: Boolean) {
         portsWatchJob?.cancel()
         portsWatchJob = null
@@ -885,70 +864,6 @@ class QueueViewModel(
         }
     }
 
-    fun followTerminalLog(
-        path: String,
-        from: Long = 0L,
-        tailBytes: Long = 65536L,
-    ): Flow<FollowRecord> = flow {
-        if (path.isBlank() || !settings.hostLinkEnabled.value) return@flow
-        val link = hostLinkManager?.ensureConnected() ?: return@flow
-        HostKeeperFollowService(link).follow(path, from, tailBytes).collect { emit(it) }
-    }.flowOn(Dispatchers.IO)
-
-    suspend fun fetchTerminalBlob(path: String, start: Long, hash: String): ByteArray? {
-        if (path.isBlank() || start < 0L || hash.isBlank() || !settings.hostLinkEnabled.value) return null
-        val mgr = hostLinkManager ?: return null
-        return withContext(Dispatchers.IO) {
-            try {
-                mgr.withLink { link -> HostKeeperFollowService(link).blob(path, start, hash) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                null
-            }
-        }
-    }
-
-    suspend fun resolveChatFilePath(rawPath: String, cwd: String): List<String> {
-        if (!settings.hostLinkEnabled.value) return emptyList()
-        val mgr = hostLinkManager ?: return emptyList()
-        val cleaned = rawPath
-            .trim()
-            .trim('"', '\'', '`')
-            .replace(FILE_PATH_LINE_COL_SUFFIX, "")
-            .trim()
-        if (cleaned.isBlank()) return emptyList()
-        val candidates = buildList {
-            add(cleaned)
-            if (!cleaned.startsWith("/") && !cleaned.startsWith("~") && cwd.isNotBlank()) {
-                add("${cwd.trimEnd('/')}/$cleaned")
-            }
-        }.distinct()
-        return withContext(Dispatchers.IO) {
-            runCatching {
-                mgr.withLink { link ->
-                    val files = HostFilesService(link)
-                    val directHits = candidates.filter { candidate ->
-                        val st = runCatching { files.stat(candidate) }.getOrNull()
-                        st != null && st.kind != "dir" && st.kind != "directory"
-                    }
-                    if (directHits.isNotEmpty()) return@withLink directHits.distinct()
-                    val basename = cleaned.substringAfterLast('/')
-                    if (basename.isBlank()) return@withLink emptyList()
-                    val res = files.search(
-                        root = cwd.ifBlank { "~" },
-                        query = basename,
-                        kind = "file",
-                        maxResults = 10,
-                    )
-                    res.entries
-                        .mapNotNull { it.path.ifBlank { it.name }.takeIf(String::isNotBlank) }
-                        .distinct()
-                }
-            }.getOrDefault(emptyList())
-        }
-    }
-
     suspend fun searchHostFiles(
         root: String,
         query: String,
@@ -1092,94 +1007,6 @@ class QueueViewModel(
                 .onFailure { t ->
                     postFeedback(t.message.orEmpty(), "Cancel failed", QueueFeedbackTone.Error)
                 }
-        }
-    }
-
-    fun setAcpMode(modeId: String) {
-        val keeperId = keeperIdFromPane(_chat.value.pane) ?: return
-        val client = acpRepo?.clientFor(keeperId) ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                client.setMode(modeId)
-                postFeedback("mode → $modeId", "Mode updated", QueueFeedbackTone.Success)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                postFeedback(t.message.orEmpty(), "Mode switch failed", QueueFeedbackTone.Error)
-            }
-        }
-    }
-
-    fun setAcpConfigOption(configId: String, value: Any) {
-        val keeperId = keeperIdFromPane(_chat.value.pane) ?: return
-        val client = acpRepo?.clientFor(keeperId) ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                client.setConfigOption(configId, value)
-                postFeedback("$configId → $value", "Option updated", QueueFeedbackTone.Success)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                postFeedback(t.message.orEmpty(), "Option update failed", QueueFeedbackTone.Error)
-            }
-        }
-    }
-
-    fun forkAcpSession() {
-        if (forkJob?.isActive == true) return
-        val pane = _chat.value.pane ?: return
-        val keeperId = keeperIdFromPane(pane) ?: return
-        val repo = acpRepo ?: return
-        if (!acpAvailable()) {
-            postFeedback("", "Configure qsrv URL or enable HostLink in Settings", QueueFeedbackTone.Warning)
-            return
-        }
-        val viaHttp = httpConfig() != null
-        val client = repo.clientFor(keeperId) ?: run {
-            postFeedback("", "ACP session is not attached", QueueFeedbackTone.Error)
-            return
-        }
-        val keeper = repo.keepers.value.firstOrNull { it.id == keeperId }
-        val agentId = keeper?.agent.orEmpty()
-        if (agentId.isBlank()) {
-            postFeedback("", "Cannot fork: unknown agent", QueueFeedbackTone.Error)
-            return
-        }
-        val cwd = _chat.value.cwd.ifBlank { keeper?.cwd.orEmpty() }
-        forkJob = viewModelScope.launch {
-            try {
-                val newKeeper = withContext(Dispatchers.IO) {
-                    val newSid = client.forkSession(cwd)
-                    if (viaHttp) {
-                        val started = repo.startSession(agentId, cwd, sessionId = newSid)
-                        runCatching { repo.refreshKeepers() }
-                        started
-                    } else {
-                        val started = repo.startSession(agentId, cwd)
-                        try {
-                            repo.attachKeeper(started.id, sessionIdOverride = newSid)
-                        } catch (e: CancellationException) {
-                            withContext(NonCancellable + Dispatchers.IO) {
-                                runCatching { repo.killKeeper(started.id) }
-                            }
-                            throw e
-                        } catch (t: Throwable) {
-                            withContext(NonCancellable + Dispatchers.IO) {
-                                runCatching { repo.killKeeper(started.id) }
-                            }
-                            throw t
-                        }
-                        runCatching { repo.refreshKeepers() }
-                        started
-                    }
-                }
-                openChat(acpPaneId(newKeeper.id))
-                postFeedback("", "Session forked", QueueFeedbackTone.Success)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                postFeedback(t.message.orEmpty(), "Fork failed", QueueFeedbackTone.Error)
-            }
         }
     }
 
@@ -2686,180 +2513,6 @@ class QueueViewModel(
         }
     }
 
-    fun sendAcpWithImages(pane: String, text: String, imageUris: List<Uri>): Boolean {
-        if (pane.isBlank()) return false
-        val trimmed = text.trim()
-        val cappedUris = imageUris.take(MAX_ACP_IMAGES)
-        if (trimmed.isEmpty() && cappedUris.isEmpty()) return false
-        val keeperId = keeperIdFromPane(pane) ?: run {
-            if (trimmed.isNotEmpty()) {
-                if ("chat-send:$pane" in _ui.value.busyOps) return false
-                sendToPane(pane, trimmed, fromChat = _chat.value.pane == pane)
-                return true
-            }
-            return false
-        }
-        val repo = acpRepo ?: run {
-            postFeedback("", "HostLink is unavailable", QueueFeedbackTone.Error)
-            return false
-        }
-        val key = "chat-send:$pane"
-        if (key in _ui.value.busyOps || repo.clientFor(keeperId)?.state?.value?.turnActive == true) {
-            postFeedback("", "Agent is busy — tap STOP first", QueueFeedbackTone.Warning)
-            return false
-        }
-        if (cappedUris.isEmpty()) {
-            sendAcpChat(pane, keeperId, trimmed, fromChat = _chat.value.pane == pane)
-            return true
-        }
-        val app = application ?: run {
-            postFeedback("", "Context unavailable", QueueFeedbackTone.Error)
-            return false
-        }
-        val fromChat = _chat.value.pane == pane
-        _ui.update { it.copy(busyOps = it.busyOps + key) }
-        if (fromChat) _chat.update { it.copy(sending = true, error = null) }
-        viewModelScope.launch {
-            try {
-                val attachments = withContext(Dispatchers.IO) {
-                    cappedUris.mapIndexed { idx, uri -> encodeAcpImage(app, uri, idx) }
-                }
-                val client = withContext(Dispatchers.IO) {
-                    repo.clientFor(keeperId) ?: repo.attachKeeper(keeperId)
-                }
-                if (client.state.value.turnActive) {
-                    postFeedback("", "Agent is busy — tap STOP first", QueueFeedbackTone.Warning)
-                    return@launch
-                }
-                withContext(Dispatchers.IO) { client.prompt(trimmed, attachments) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                val msg = t.message ?: "ACP image send failed"
-                if (_chat.value.pane == pane) {
-                    _chat.update { it.copy(error = msg) }
-                }
-                postFeedback(msg, "Send failed", QueueFeedbackTone.Error)
-            } finally {
-                _ui.update { it.copy(busyOps = it.busyOps - key) }
-                if (fromChat && _chat.value.pane == pane) _chat.update { it.copy(sending = false) }
-            }
-        }
-        return true
-    }
-
-    private fun encodeAcpImage(app: Application, uri: Uri, index: Int): AcpImageAttachment {
-        val resolver = app.contentResolver
-        var displayName: String? = null
-        runCatching {
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val col = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (col >= 0 && !c.isNull(col)) displayName = c.getString(col)
-                }
-            }
-        }
-        val name = displayName?.takeIf { it.isNotBlank() }
-            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-            ?: "image_${index + 1}.jpg"
-
-        val orientation = runCatching {
-            resolver.openInputStream(uri)?.use { stream ->
-                ExifInterface(stream).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL,
-                )
-            }
-        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
-
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOpts)
-        } ?: throw IllegalStateException("Could not open $name")
-
-        val rawW = boundsOpts.outWidth
-        val rawH = boundsOpts.outHeight
-        if (rawW <= 0 || rawH <= 0) {
-            throw IllegalStateException("Could not decode $name")
-        }
-        var sampleSize = 1
-        while (maxOf(rawW / sampleSize, rawH / sampleSize) > ACP_IMAGE_MAX_DIM_PX * 2) {
-            sampleSize *= 2
-        }
-
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        val decoded = resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        } ?: throw IllegalStateException("Could not decode $name")
-
-        var scaled: Bitmap? = null
-        var rotated: Bitmap? = null
-        val jpegBytes = try {
-            val maxDim = maxOf(decoded.width, decoded.height)
-            val sizedBitmap = if (maxDim > ACP_IMAGE_MAX_DIM_PX) {
-                val scale = ACP_IMAGE_MAX_DIM_PX.toFloat() / maxDim.toFloat()
-                val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
-                val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
-                    if (it !== decoded) scaled = it
-                }
-            } else {
-                decoded
-            }
-            val matrix = exifOrientationMatrix(orientation)
-            val outputBitmap = if (matrix != null) {
-                Bitmap.createBitmap(
-                    sizedBitmap,
-                    0,
-                    0,
-                    sizedBitmap.width,
-                    sizedBitmap.height,
-                    matrix,
-                    true,
-                ).also {
-                    if (it !== sizedBitmap) rotated = it
-                }
-            } else {
-                sizedBitmap
-            }
-            ByteArrayOutputStream().use { out ->
-                // Re-encoding Bitmap as JPEG strips EXIF metadata.
-                if (!outputBitmap.compress(Bitmap.CompressFormat.JPEG, ACP_IMAGE_JPEG_QUALITY, out)) {
-                    throw IllegalStateException("Could not compress $name")
-                }
-                out.toByteArray()
-            }
-        } finally {
-            rotated?.recycle()
-            scaled?.recycle()
-            decoded.recycle()
-        }
-
-        val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-        return AcpImageAttachment(mimeType = "image/jpeg", base64Data = b64, name = name)
-    }
-
-    private fun exifOrientationMatrix(orientation: Int): Matrix? {
-        val m = Matrix()
-        when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
-            ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
-            ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
-            ExifInterface.ORIENTATION_TRANSPOSE -> {
-                m.postRotate(90f)
-                m.postScale(-1f, 1f)
-            }
-            ExifInterface.ORIENTATION_TRANSVERSE -> {
-                m.postRotate(270f)
-                m.postScale(-1f, 1f)
-            }
-            else -> return null
-        }
-        return m
-    }
-
     /** Keep polling off while the app is paused, regardless of the visible route. */
     fun setAppActive(active: Boolean) {
         val wasActive = isAppActive
@@ -3216,7 +2869,6 @@ class QueueViewModel(
         synchronized(this) { cachedClient = null }
         if (urlChanged) {
             acpChatJob?.cancel(); acpChatJob = null
-            forkJob?.cancel(); forkJob = null
             portsWatchJob?.cancel(); portsWatchJob = null
             queuedDispatchJobs.values.forEach { it.cancel() }
             queuedDispatchJobs.clear()
@@ -3318,10 +2970,6 @@ class QueueViewModel(
         private const val HOSTLINK_FOREGROUND_GAP_MS = 5_000L
         private const val ACP_MESSAGE_WINDOW_STEP = 80
         private const val MAX_ACP_RECONNECT_ATTEMPTS = 5
-        const val MAX_ACP_IMAGES = 6
-        private const val ACP_IMAGE_MAX_DIM_PX = 1600
-        private const val ACP_IMAGE_JPEG_QUALITY = 82
-        private val FILE_PATH_LINE_COL_SUFFIX = Regex(":\\d+(?::\\d+)?$")
 
         fun factory(application: Application): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {

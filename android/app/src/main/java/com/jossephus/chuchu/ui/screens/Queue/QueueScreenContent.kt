@@ -156,7 +156,10 @@ private fun QueueModeTab(
     val colors = ChuColors.current
     val type = ChuTypography.current
     Row(
-        modifier = Modifier.noRippleClickable(onClick = onClick),
+        modifier = Modifier
+            .defaultMinSize(minHeight = 36.dp)
+            .noRippleClickable(onClick = onClick)
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Tab to hơn labelSmall (user chốt 17/9: "tăng kích thước timeline vs
@@ -296,6 +299,7 @@ internal fun QueueConversationList(
 }
 
 /** Một phiên trong HỘI THOẠI: rãnh glyph trạng thái + khối tint màu agent (tên · giờ · câu cuối). */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationItem(
     agent: QueueAgent,
@@ -306,6 +310,7 @@ private fun ConversationItem(
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     // ③ Gutter Rail + Tint Strip (chốt 18/9): Cột gutter 22dp căn thẳng glyph;
     // thân phải là TintStrip bo 4dp (10% màu agent) đồng bộ với TintBox của Chat.
     // TUYỆT ĐỐI KHÔNG làm sáng vàng cho session đã truy cập và back ra.
@@ -313,7 +318,17 @@ private fun ConversationItem(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .noRippleClickable(onClick = onClick),
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+                onLongClick = if (onKill != null) {
+                    {
+                        haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        onKill()
+                    }
+                } else null,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Rãnh Gutter 22dp: căn giữa glyph runtime (●/○/▲), mắt quét thẳng trục
@@ -331,11 +346,6 @@ private fun ConversationItem(
                 .background(kColor.copy(alpha = 0.10f), BoxShape)
                 .padding(horizontal = 10.dp, vertical = 7.dp),
         ) {
-            // 28/10 (user): tên hai dòng + câu cuối một dòng, như rail khi chat ở màn gập.
-            // 1/11 (user: "tên 1 dòng thì trống ở giữa"): thẻ luôn đủ 3 dòng — tên ngắn
-            // thì câu cuối lấy dòng thứ hai. label và bodySmall cùng lineHeight 18sp nên
-            // mọi thẻ vẫn cao bằng nhau. Đo tên NGAY trong lượt dàn bố cục (subcompose)
-            // chứ không qua state — state trễ một frame, thẻ chớp 4 dòng rồi mới co lại.
             val preview = agent.preview.ifBlank {
                 if (agent.chatRev != null) "no messages yet" else "no transcript"
             }
@@ -345,7 +355,6 @@ private fun ConversationItem(
                 val head = subcompose("head") {
                     Row(verticalAlignment = Alignment.Top) {
                         ChuText(
-                            // 1B (duyệt preview 16/10): tên phiên sạch — hết "OC |" lặp.
                             cleanSessionName(agent.name),
                             style = type.label.copy(fontWeight = FontWeight.Bold),
                             color = kColor,
@@ -365,18 +374,6 @@ private fun ConversationItem(
                             color = colors.textSecondary,
                             maxLines = 1,
                         )
-                        if (onKill != null) {
-                            Spacer(Modifier.width(6.dp))
-                            ChuText(
-                                "×",
-                                style = type.label.copy(fontWeight = FontWeight.Bold),
-                                color = colors.textMuted,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .noRippleClickable(onClick = onKill)
-                                    .padding(horizontal = 4.dp),
-                            )
-                        }
                     }
                 }.map { it.measure(loose) }
                 val lines = 3 - titleLines
@@ -434,7 +431,7 @@ internal fun QueueComposer(
     val colors = ChuColors.current
     val type = ChuTypography.current
     val canSend = agent != null && (value.isNotBlank() || hasAttachments) && !sending
-    val inputShape = RoundedCornerShape(6.dp)
+    val inputShape = com.jossephus.chuchu.ui.theme.ChuShapes.Input
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
     // Màn CHAT bỏ "@agent": placeholder "Reply to <phiên>…" đã nói rõ người nhận,

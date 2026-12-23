@@ -10,22 +10,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,11 +32,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.font.FontFamily
 import com.jossephus.chuchu.service.acp.AcpElicitationRequest
 import com.jossephus.chuchu.service.acp.keeperIdFromPane
 import com.jossephus.chuchu.ui.components.KohiFeedbackBand
@@ -75,17 +73,19 @@ import com.jossephus.chuchu.ui.screens.Queue.QueueAgentRail
 import com.jossephus.chuchu.ui.screens.Queue.cleanSessionName
 import com.jossephus.chuchu.ui.screens.Queue.QueueComposer
 import com.jossephus.chuchu.ui.screens.Queue.QueueViewModel
+import com.jossephus.chuchu.ui.screens.Queue.runtimeDot
+import com.jossephus.chuchu.ui.screens.Queue.sessionStatusColor
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.screens.Queue.collapseAssistantTurns
 import com.jossephus.chuchu.ui.theme.AgentKind
 import com.jossephus.chuchu.ui.theme.CHU_HAIRLINE_ALPHA
 import com.jossephus.chuchu.ui.theme.ChuColors
+import com.jossephus.chuchu.ui.theme.ChuShapes
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import com.jossephus.chuchu.ui.theme.sessionColor
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Locale
-import kotlin.math.roundToInt
 
 /**
  * Bubble shell (Android 17 app-bubbles / cửa sổ đa nhiệm thấp) — bản gọn của app:
@@ -139,11 +139,13 @@ fun BubbleShell(
     }
     // Badge trên tab CHAT: số phiên có tin mới (cùng luật chấm "tin mới" của rail/roster).
     val unreadSessions = ui.state.agents.count { it.chatRev != null && it.chatRev != chatSeen[it.pane] }
-    val title = if (segment == SEG_MONEY) "Money"
+    val title = if (segment == SEG_MONEY) ""
     else chatAgent?.name?.let { cleanSessionName(it) }?.uppercase(Locale.US)
         ?.takeIf { it.isNotBlank() } ?: "KOHI"
-    val titleColor = if (segment == SEG_MONEY) colors.textPrimary
+    val titleColor = if (segment == SEG_MONEY) colors.textMuted
     else chatAgent?.let { AgentKind.of(it.agent).sessionColor(it.name) } ?: colors.textPrimary
+    val statusDot = if (segment == SEG_CHAT && chatAgent != null) runtimeDot(chatAgent) else null
+    val statusDotColor = if (segment == SEG_CHAT && chatAgent != null) sessionStatusColor(chatAgent) else titleColor
 
     if (manageQueueVisible) {
         LifecycleResumeEffect(queueVm) {
@@ -162,6 +164,8 @@ fun BubbleShell(
         BubbleBand(
             title = title,
             titleColor = titleColor,
+            statusDot = statusDot,
+            statusDotColor = statusDotColor,
             segment = segment,
             unreadSessions = unreadSessions,
             onSegment = { segment = it },
@@ -219,8 +223,9 @@ internal fun BubbleBand(
     unreadSessions: Int,
     onSegment: (String) -> Unit,
     onExpand: () -> Unit,
+    statusDot: String? = null,
+    statusDotColor: Color = titleColor,
 ) {
-    val colors = ChuColors.current
     val type = ChuTypography.current
     Row(
         modifier = Modifier
@@ -229,33 +234,32 @@ internal fun BubbleBand(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Nhóm trái co giãn: cửa sổ siêu hẹp (bubble ~267dp) title cắt ellipsis,
-        // segmented + ⤢ LUÔN giữ chỗ — trước đây title cứng 16 ký tự đẩy 2 thứ đó ra ngoài mép.
+        // segmented + ⤢ LUÔN giữ chỗ — không lặp tên tab đang mở (L1).
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            ChuText("●", style = type.labelSmall, color = titleColor)
-            Spacer(Modifier.width(5.dp))
-            ChuText(
-                title,
-                style = type.label.copy(fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 0.5.sp),
-                color = titleColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            // Tab MONEY: tiêu đề đã là "Money", hậu tố chỉ lặp lại (27/10).
-            if (segment != SEG_MONEY) {
+            if (statusDot != null) {
+                ChuText(statusDot, style = type.labelSmall, color = statusDotColor)
                 Spacer(Modifier.width(5.dp))
+            }
+            if (title.isNotBlank()) {
                 ChuText(
-                    "· CHAT",
-                    style = type.labelSmall,
-                    color = colors.textSecondary,
+                    title,
+                    style = type.label.copy(fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 0.5.sp),
+                    color = titleColor,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
             }
         }
         Spacer(Modifier.width(6.dp))
         BubbleSegment(segment, unreadSessions, onSegment)
         Spacer(Modifier.width(6.dp))
-        KohiCompactAction(label = "⤢", onClick = onExpand)
+        KohiCompactAction(
+            label = "⤢",
+            onClick = onExpand,
+            minHeight = 32.dp,
+            contentDescription = "Expand to full app",
+        )
     }
 }
 
@@ -263,9 +267,10 @@ internal fun BubbleBand(
 @Composable
 private fun BubbleSegment(segment: String, unreadSessions: Int, onSelect: (String) -> Unit) {
     val colors = ChuColors.current
-    val shape = RoundedCornerShape(6.dp)
+    val shape = ChuShapes.Input
     Row(
         Modifier
+            .clip(shape)
             .background(colors.surfaceVariant, shape)
             .border(1.dp, colors.border.copy(alpha = 0.7f), shape),
     ) {
@@ -280,6 +285,7 @@ private fun SegmentCell(label: String, active: Boolean, badge: Int?, onClick: ()
     val type = ChuTypography.current
     Row(
         modifier = Modifier
+            .defaultMinSize(minHeight = 32.dp)
             .noRippleClickable(onClick = onClick)
             .background(if (active) colors.surface else colors.surfaceVariant)
             .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -294,14 +300,16 @@ private fun SegmentCell(label: String, active: Boolean, badge: Int?, onClick: ()
         if (badge != null) {
             Spacer(Modifier.width(5.dp))
             Box(
-                Modifier
-                    .background(colors.error, CircleShape)
-                    .padding(horizontal = 4.dp),
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 14.dp, minHeight = 14.dp)
+                    .background(colors.accent, CircleShape)
+                    .padding(horizontal = 3.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 ChuText(
                     badge.toString(),
-                    style = type.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
-                    color = colors.onAccent,
+                    style = type.labelSmall.copy(fontSize = 8.sp, lineHeight = 10.sp, fontWeight = FontWeight.Bold),
+                    color = colors.onAccentFill,
                     maxLines = 1,
                 )
             }
@@ -352,6 +360,7 @@ private fun BubbleChatPane(
         listState = listState,
         feedback = feedback,
         error = ui.error,
+        everLoaded = ui.everLoaded,
         prompt = prompt,
         onPromptChange = onPromptChange,
         onSend = onSend,
@@ -403,6 +412,7 @@ internal fun BubbleChatLayout(
     onConsumeFeedback: (Long) -> Unit,
     composerFocus: FocusRequester,
     modifier: Modifier = Modifier,
+    everLoaded: Boolean = false,
     chatPending: List<PendingSend> = emptyList(),
     onRetryPending: (Long) -> Unit = {},
     onDismissPending: (Long) -> Unit = {},
@@ -472,29 +482,31 @@ internal fun BubbleChatLayout(
                     agent = chatAgent,
                     sending = chat.sending || (chat.isAcp && chat.turnActive),
                     onSend = onSend,
-                    placeholder = "Reply to ${chatAgent?.name?.let { cleanSessionName(it) } ?: "agent"}…",
+                    placeholder = "",
                     showAgentMention = false,
                     focusRequester = composerFocus,
                 )
             } else {
-                // Chưa có pane nào để mở: state đang nạp, hoặc qsrv không tới được. Bản
-                // cũ chỉ có chữ "connecting…" mờ treo vĩnh viễn — bubble mở ra mà không
-                // có gì bấm được, đúng kiểu "hiện lên xong bấm không ra cái gì".
+                val emptyText = when {
+                    error != null -> error
+                    everLoaded && agents.isEmpty() -> "No active sessions"
+                    else -> "connecting…"
+                }
                 Column(
                     modifier = Modifier.fillMaxSize().padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
                     ChuText(
-                        text = error ?: "connecting…",
+                        text = emptyText,
                         style = ChuTypography.current.labelSmall,
                         color = if (error != null) colors.textSecondary else colors.textMuted,
                         maxLines = if (error != null) 4 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (error != null) {
+                    if (error != null || (everLoaded && agents.isEmpty())) {
                         Spacer(Modifier.height(10.dp))
-                        KohiCompactAction("RETRY", onClick = onRetryState)
+                        KohiCompactAction(if (error != null) "RETRY" else "REFRESH", onClick = onRetryState)
                     }
                 }
             }
@@ -527,21 +539,55 @@ private fun BubbleMoneyPane(modifier: Modifier = Modifier) {
     // DbtopScreen: poll khi cửa sổ đang resumed.
     LifecycleResumeEffect(vm) {
         vm.startPolling()
-        onPauseOrDispose { vm.stopPolling() }
+        vm.setWatchVisible(true)
+        onPauseOrDispose {
+            vm.setWatchVisible(false)
+            vm.stopPolling()
+        }
     }
-    BubbleMoneyLayout(ui, modifier)
+    BubbleMoneyLayout(
+        ui = ui,
+        modifier = modifier,
+        onCycleMoney = vm::cycleMoneyDisplay,
+        onRefresh = vm::refreshNow,
+    )
+}
+
+private fun formatSignedMoneyBubble(
+    usd: Double,
+    mode: com.jossephus.chuchu.ui.screens.Dbtop.MoneyDisplay,
+    vndRate: Double,
+    colors: com.jossephus.chuchu.ui.theme.ChuColorPalette,
+): Pair<String, Color> {
+    if (mode == com.jossephus.chuchu.ui.screens.Dbtop.MoneyDisplay.HIDDEN) {
+        return formatMoney(usd, mode, vndRate) to colors.textMuted
+    }
+    val text = (if (usd >= 0) "+" else "") + formatMoney(usd, mode, vndRate)
+    return text to (if (usd >= 0) colors.success else colors.error)
 }
 
 /** Bố cục MONEY của bubble từ một [DbtopUiState] — không ViewModel, render test vẽ được. */
 @Composable
-internal fun BubbleMoneyLayout(ui: DbtopUiState, modifier: Modifier = Modifier) {
+internal fun BubbleMoneyLayout(
+    ui: DbtopUiState,
+    modifier: Modifier = Modifier,
+    onCycleMoney: () -> Unit = {},
+    onRefresh: () -> Unit = {},
+) {
     val vnd = ui.spending?.usdVnd ?: 0.0
     val perDay = ui.currentPerDay(ui.nowSec)
     val state = ui.state
-    val items = remember(state, ui.spending) { state.buildWatchlist(ui.spending?.px24 ?: emptyMap()) }
+    val items = remember(state, ui.spending, ui.cgQuotes) {
+        state.buildWatchlist(ui.spending?.px24 ?: emptyMap(), ui.cgQuotes)
+    }
     val lastDay = state.daily.lastOrNull()
     val utcToday = remember(ui.nowSec) { LocalDate.now(ZoneOffset.UTC).toString() }
     val today = lastDay?.takeIf { it.date == utcToday }
+    val modeLabel = when (ui.moneyDisplay) {
+        com.jossephus.chuchu.ui.screens.Dbtop.MoneyDisplay.USD -> "USD"
+        com.jossephus.chuchu.ui.screens.Dbtop.MoneyDisplay.VND -> "VND"
+        com.jossephus.chuchu.ui.screens.Dbtop.MoneyDisplay.HIDDEN -> "HIDE"
+    }
 
     // MONEY là mảnh của Dashboard → cùng màu nhuộm theme (user 27/10).
     DashboardTheme {
@@ -549,53 +595,76 @@ internal fun BubbleMoneyLayout(ui: DbtopUiState, modifier: Modifier = Modifier) 
         val colors = ChuColors.current
         val type = ChuTypography.current
         Spacer(Modifier.height(6.dp))
-        // 22/10 (user: "form đã đẹp, chỉ thừa chú thích — xoá càng nhiều càng tốt"):
-        // caption xuống DƯỚI số, ngắn còn "PER DAY". Bỏ hẳn câu "ước theo vị thế
-        // đang gửi" — nó giải thích cách tính cho chính người viết ra nó, và
-        // không ai cần đọc để hiểu con số. Màu xanh cũng đã nói là tăng.
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            ChuText(
-                perDay?.let { (if (it >= 0) "+" else "") + formatMoney(it, ui.moneyDisplay, vnd) } ?: "—",
-                style = type.label.copy(
-                    fontSize = 32.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    fontFeatureSettings = "tnum",
-                ),
-                color = if ((perDay ?: 0.0) >= 0) colors.success else colors.error,
-                maxLines = 1,
-            )
-            ChuText(
-                "PER DAY",
-                style = type.labelSmall.copy(letterSpacing = 0.9.sp),
-                color = colors.textMuted,
-            )
+        if (!ui.everLoaded && ui.error == null) {
+            Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
+                ChuText("LOADING…", style = type.labelSmall, color = colors.textMuted)
+            }
+        } else {
+            if (ui.error != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ChuText(
+                        ui.error,
+                        style = type.labelSmall,
+                        color = colors.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    KohiCompactAction("RETRY", onClick = onRefresh)
+                }
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .noRippleClickable(onClick = onCycleMoney),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                val (heroText, heroColor) = perDay?.let {
+                    formatSignedMoneyBubble(it, ui.moneyDisplay, vnd, colors)
+                } ?: ("—" to colors.textMuted)
+                ChuText(
+                    heroText,
+                    style = type.label.copy(
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = heroColor,
+                    maxLines = 1,
+                )
+                ChuText(
+                    "PER DAY · $modeLabel ⇄",
+                    style = type.labelSmall.copy(letterSpacing = 0.8.sp),
+                    color = colors.textMuted,
+                )
+            }
         }
         Spacer(Modifier.height(6.dp))
         Hairline()
         val dayPoint = today ?: lastDay
-        // Nhãn chỉ còn đúng từ cần đọc: TODAY/MONTH. "(đo 6h)" là chi tiết vận
-        // hành, "· đã kiếm" thừa vì đã có dấu +. Riêng ngày CŨ (không phải hôm
-        // nay) thì vẫn phải nói rõ nó cũ — giữ "LAST · <ngày>" để không nhầm là
-        // số hôm nay, đây là thông tin chứ không phải chú thích.
         val dayLabel = when {
             today != null -> "TODAY"
             lastDay != null -> "LAST · ${lastDay.date.drop(5)}"
             else -> "TODAY"
         }
-        MiniRow(
-            dayLabel,
-            dayPoint?.let { (if (it.yieldUsd >= 0) "+" else "") + formatMoney(it.yieldUsd, ui.moneyDisplay, vnd) } ?: "—",
-            if ((dayPoint?.yieldUsd ?: 0.0) >= 0.0) colors.success else colors.error,
-        )
+        val (dayText, dayColor) = dayPoint?.let {
+            formatSignedMoneyBubble(it.yieldUsd, ui.moneyDisplay, vnd, colors)
+        } ?: ("—" to colors.textMuted)
+        MiniRow(dayLabel, dayText, dayColor)
         state.mtd?.let { mtd ->
-            MiniRow(
-                "MONTH",
-                (if (mtd.usd >= 0) "+" else "") + formatMoney(mtd.usd, ui.moneyDisplay, vnd),
-                if (mtd.usd >= 0.0) colors.success else colors.error,
-            )
+            val (mtdText, mtdColor) = formatSignedMoneyBubble(mtd.usd, ui.moneyDisplay, vnd, colors)
+            MiniRow("MONTH", mtdText, mtdColor)
         }
-        MiniRow("NET WORTH", formatMoney(state.netWorth, ui.moneyDisplay, vnd), colors.accent)
+        MiniRow(
+            "NET WORTH · $modeLabel",
+            formatMoney(state.netWorth, ui.moneyDisplay, vnd),
+            if (ui.moneyDisplay == com.jossephus.chuchu.ui.screens.Dbtop.MoneyDisplay.HIDDEN) colors.textMuted else colors.accent,
+            onClick = onCycleMoney,
+        )
         Spacer(Modifier.height(4.dp))
         Hairline()
         Spacer(Modifier.height(4.dp))
@@ -616,11 +685,14 @@ internal fun BubbleMoneyLayout(ui: DbtopUiState, modifier: Modifier = Modifier) 
 }
 
 @Composable
-private fun MiniRow(label: String, value: String, valueColor: Color) {
+private fun MiniRow(label: String, value: String, valueColor: Color, onClick: (() -> Unit)? = null) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.noRippleClickable(onClick = onClick) else Modifier)
+            .padding(vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -629,7 +701,6 @@ private fun MiniRow(label: String, value: String, valueColor: Color) {
             value,
             style = type.label.copy(
                 fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
                 fontFeatureSettings = "tnum",
             ),
             color = valueColor,

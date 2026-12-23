@@ -2,17 +2,20 @@ package com.jossephus.chuchu.ui.screens.Queue
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -20,10 +23,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.jossephus.chuchu.ui.components.ChuText
 import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.components.KohiCompactAction
@@ -178,9 +181,10 @@ internal fun DiffPill(diff: WorkspaceDiff?, onClick: () -> Unit, modifier: Modif
     val type = ChuTypography.current
     Row(
         modifier = modifier
+            .defaultMinSize(minHeight = 32.dp)
             .border(1.dp, colors.border, BoxShape)
             .noRippleClickable(onClick = onClick)
-            .padding(horizontal = 7.dp, vertical = 2.dp),
+            .padding(horizontal = 7.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CountText(diff.add, diff.del)
@@ -203,13 +207,15 @@ internal fun DiffSheet(
     onAddComment: (ReviewComment) -> Unit = {},
     onRemoveComment: (ReviewComment) -> Unit = {},
     onSendReview: () -> Unit = {},
+    fontSizeSp: Float = 0f,
 ) {
     KohiBottomSheet(onDismiss = onDismiss) {
         // Back khi đang xem một file = về danh sách, không đóng cả sheet.
         androidx.activity.compose.BackHandler(enabled = open != null) { onOpenFile(null) }
         DiffSheetBody(diff, open, fileDiff, loadingFile, onOpenFile, onDismiss,
             fileError = fileError, onRetryFile = onRetryFile,
-            comments = comments, onAddComment = onAddComment, onRemoveComment = onRemoveComment, onSendReview = onSendReview)
+            comments = comments, onAddComment = onAddComment, onRemoveComment = onRemoveComment,
+            onSendReview = onSendReview, fontSizeSp = fontSizeSp)
     }
 }
 
@@ -231,23 +237,28 @@ internal fun DiffSheetBody(
     onSendReview: () -> Unit = {},
     /** Chỉ cho UiAuditRender: mở sẵn ô nhận xét ở dòng thứ n của patch. */
     initialPick: Int? = null,
+    fontSizeSp: Float = 0f,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     val commentsByFile = remember(comments) { comments.groupBy { it.path } }
+    var wrapLines by remember { mutableStateOf(true) }
     Column(
         modifier = modifier
             .fillMaxWidth()
             .imePadding()
-            .heightIn(max = 640.dp)
+            .fillMaxHeight(0.88f)
             .background(colors.surface)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             if (open == null) {
                 ChuText("CHANGES", style = type.title.copy(fontWeight = FontWeight.Bold), color = colors.accent)
-                Spacer(Modifier.width(8.dp))
                 ChuText(
                     diff.branch,
                     style = type.labelSmall,
@@ -257,10 +268,9 @@ internal fun DiffSheetBody(
                     modifier = Modifier.weight(1f),
                 )
                 if (comments.isNotEmpty()) ReviewSend(comments.size, onSendReview)
-                KohiCompactAction(label = "CLOSE", onClick = onDismiss)
+                KohiCompactAction(label = "CLOSE", onClick = onDismiss, minHeight = 32.dp)
             } else {
-                KohiCompactAction(label = "‹ BACK", onClick = { onOpenFile(null) })
-                Spacer(Modifier.width(8.dp))
+                KohiCompactAction(label = "‹ BACK", onClick = { onOpenFile(null) }, minHeight = 32.dp)
                 ChuText(
                     open.path.substringAfterLast('/'),
                     style = type.label.copy(fontWeight = FontWeight.Bold),
@@ -270,14 +280,17 @@ internal fun DiffSheetBody(
                     modifier = Modifier.weight(1f),
                 )
                 CountText(open.add, open.del)
-                if (comments.isNotEmpty()) {
-                    Spacer(Modifier.width(8.dp))
-                    ReviewSend(comments.size, onSendReview)
-                }
+                KohiCompactAction(
+                    label = if (wrapLines) "WRAP" else "SCROLL",
+                    onClick = { wrapLines = !wrapLines },
+                    minHeight = 32.dp,
+                )
+                if (comments.isNotEmpty()) ReviewSend(comments.size, onSendReview)
+                KohiCompactAction(label = "CLOSE", onClick = onDismiss, minHeight = 32.dp)
             }
         }
         if (open == null) {
-            LazyColumn(Modifier.fillMaxWidth()) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                 items(diff.files, key = { it.path }) { f ->
                     DiffFileRow(f, commentsByFile[f.path]?.size ?: 0, onClick = { onOpenFile(f) })
                 }
@@ -298,13 +311,16 @@ internal fun DiffSheetBody(
                 onAddComment,
                 onRemoveComment,
                 initialPick,
+                fontSizeSp = fontSizeSp,
+                wrapLines = wrapLines,
+                modifier = Modifier.fillMaxWidth().weight(1f),
             )
         }
     }
 }
 
 @Composable
-private fun CountText(add: Int, del: Int) {
+internal fun CountText(add: Int, del: Int) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     // Phần bằng 0 bỏ hẳn: "+30 −0" chỉ là chữ thừa.
@@ -322,25 +338,31 @@ private fun DiffFileRow(f: DiffFile, commentCount: Int, onClick: () -> Unit) {
     val dir = shortDir(f.path.substringBeforeLast('/', ""))
     val name = f.path.substringAfterLast('/')
     val statusColor = when (f.status) {
-        "A", "?" -> colors.success
+        "A" -> colors.success
+        "?" -> colors.accent
         "D" -> colors.error
         else -> colors.textMuted
+    }
+    val titleText = if (f.status == "R" && !f.old.isNullOrBlank()) {
+        "${f.old.substringAfterLast('/')} → $name"
+    } else {
+        name
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .noRippleClickable(onClick = onClick)
-            .padding(vertical = 7.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ChuText(
-            if (f.status == "?") "A" else f.status,
+            f.status,
             style = type.labelSmall,
             color = statusColor,
             modifier = Modifier.width(16.dp),
         )
         Column(Modifier.weight(1f)) {
-            ChuText(name, style = type.label, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            ChuText(titleText, style = type.label, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (dir.isNotEmpty()) {
                 ChuText(
                     dir,
@@ -371,6 +393,9 @@ private fun PatchView(
     onAddComment: (ReviewComment) -> Unit,
     onRemoveComment: (ReviewComment) -> Unit,
     initialPick: Int?,
+    fontSizeSp: Float = 0f,
+    wrapLines: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
@@ -378,24 +403,26 @@ private fun PatchView(
     var pick by remember(open.path) { mutableStateOf(initialPick) }
     var draft by remember(open.path) { mutableStateOf("") }
     when {
-        fileError && !loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+        fileError && !loading -> Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
             ChuText("Could not load file diff", style = type.labelSmall, color = colors.error)
             Spacer(Modifier.width(8.dp))
             KohiCompactAction(label = "RETRY", onClick = onRetry)
         }
         loading || fileDiff == null || fileDiff.path != open.path ->
-            ChuText("loading…", style = type.labelSmall, color = colors.textMuted)
+            ChuText("loading…", style = type.labelSmall, color = colors.textMuted, modifier = modifier)
         fileDiff.binary ->
-            ChuText("binary file", style = type.labelSmall, color = colors.textMuted)
+            ChuText("binary file", style = type.labelSmall, color = colors.textMuted, modifier = modifier)
         fileDiff.patch.isBlank() ->
-            ChuText("no text diff", style = type.labelSmall, color = colors.textMuted)
+            ChuText("no text diff", style = type.labelSmall, color = colors.textMuted, modifier = modifier)
         else -> {
-            val mono = type.labelSmall.copy(fontFamily = FontFamily.Monospace)
+            val codeSize = if (fontSizeSp > 0f) (fontSizeSp - 2f).coerceIn(11f, 16f).sp else type.labelSmall.fontSize
+            val mono = type.labelSmall.copy(fontSize = codeSize, fontFeatureSettings = "tnum")
             val rows = remember(fileDiff.patch) { parsePatch(fileDiff.patch) }
             val width = remember(rows) { (rows.maxOfOrNull { maxOf(it.old ?: 0, it.new ?: 0) } ?: 0).toString().length }
             val commentMap = remember(comments) { comments.groupBy { Triple(it.line, it.side, it.code) } }
+            val hScroll = rememberScrollState()
             // LazyColumn: patch 200KB là hàng nghìn dòng — dựng hết một lượt là giật.
-            LazyColumn(Modifier.fillMaxWidth()) {
+            LazyColumn(modifier) {
                 items(rows.size, key = { i -> i }) { i ->
                     val r = rows[i]
                     if (r.kind == '@') {
@@ -417,6 +444,11 @@ private fun PatchView(
                             '-' -> colors.error.copy(alpha = 0.14f)
                             else -> colors.surface
                         }
+                        val signColor = when (r.kind) {
+                            '+' -> colors.success
+                            '-' -> colors.error
+                            else -> colors.textMuted
+                        }
                         val lineNo = if (r.kind == '-') r.old else r.new
                         val here = commentMap[Triple(lineNo, r.kind, r.text)].orEmpty()
                         // Chạm dòng = mở ô nhận xét ngay dưới nó (chạm lại = đóng).
@@ -431,14 +463,35 @@ private fun PatchView(
                                 style = mono,
                                 color = colors.textMuted,
                                 maxLines = 1,
-                                modifier = Modifier.padding(end = 6.dp),
+                                modifier = Modifier.padding(end = 4.dp),
                             )
                             ChuText(
-                                r.text.ifEmpty { " " },
-                                style = mono,
-                                color = if (r.kind == ' ') colors.textSecondary else colors.textPrimary,
-                                modifier = Modifier.weight(1f),
+                                when (r.kind) {
+                                    '+' -> "+"
+                                    '-' -> "−"
+                                    else -> " "
+                                },
+                                style = mono.copy(fontWeight = FontWeight.Bold),
+                                color = signColor,
+                                maxLines = 1,
+                                modifier = Modifier.padding(end = 4.dp),
                             )
+                            if (wrapLines) {
+                                ChuText(
+                                    r.text.ifEmpty { " " },
+                                    style = mono,
+                                    color = if (r.kind == ' ') colors.textSecondary else colors.textPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                ChuText(
+                                    r.text.ifEmpty { " " },
+                                    style = mono,
+                                    color = if (r.kind == ' ') colors.textSecondary else colors.textPrimary,
+                                    softWrap = false,
+                                    modifier = Modifier.weight(1f).horizontalScroll(hScroll),
+                                )
+                            }
                         }
                         here.forEach { c -> CommentNote(c, onRemove = { onRemoveComment(c) }) }
                         if (pick == i) {
@@ -468,15 +521,14 @@ private fun ReviewSend(n: Int, onSend: () -> Unit) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     ChuText(
-        "SEND REVIEW · $n",
+        "SEND · $n",
         style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
-        color = colors.onAccent,
+        color = colors.onAccentFill,
         maxLines = 1,
         modifier = Modifier
-            .padding(end = 6.dp)
             .background(colors.accent, BoxShape)
             .noRippleClickable(onClick = onSend)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
     )
 }
 
@@ -490,10 +542,18 @@ private fun CommentNote(c: ReviewComment, onRemove: () -> Unit) {
             .fillMaxWidth()
             .padding(start = 18.dp, top = 3.dp, bottom = 3.dp)
             .background(colors.accent.copy(alpha = 0.12f), BoxShape)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .padding(start = 8.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         ChuText("✎ " + c.body, style = type.labelSmall, color = colors.textPrimary, modifier = Modifier.weight(1f))
-        ChuText("×", style = type.label, color = colors.textMuted, modifier = Modifier.padding(start = 8.dp).noRippleClickable(onClick = onRemove))
+        ChuText(
+            "×",
+            style = type.label,
+            color = colors.textMuted,
+            modifier = Modifier
+                .noRippleClickable(onClick = onRemove)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        )
     }
 }
 
@@ -518,9 +578,9 @@ private fun CommentEditor(line: Int?, draft: String, onDraft: (String) -> Unit, 
         )
         Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
             Spacer(Modifier.weight(1f))
-            KohiCompactAction(label = "CANCEL", onClick = onCancel)
+            KohiCompactAction(label = "CANCEL", onClick = onCancel, minHeight = 32.dp)
             Spacer(Modifier.width(6.dp))
-            KohiCompactAction(label = "ADD", onClick = onAdd)
+            KohiCompactAction(label = "ADD", onClick = onAdd, enabled = draft.isNotBlank(), minHeight = 32.dp)
         }
     }
 }

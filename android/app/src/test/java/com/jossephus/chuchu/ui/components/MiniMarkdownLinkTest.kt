@@ -4,6 +4,7 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -26,8 +27,26 @@ class MiniMarkdownLinkTest {
     )
 
     private fun links(md: String): List<String> {
-        val built = buildMiniMarkdown(md, styles)
-        return built.getLinkAnnotations(0, built.length).map { (it.item as LinkAnnotation.Url).url }
+        val out = mutableListOf<String>()
+        splitBlocks(md).forEach { block ->
+            if (block is MdBlock.Text) {
+                parseMdUnits(block.lines).forEach { unit ->
+                    val built = when (unit) {
+                        is MdUnit.Para -> inlineAnnotated(unit.text, styles)
+                        is MdUnit.Heading -> inlineAnnotated(unit.text, styles)
+                        is MdUnit.Bullet -> inlineAnnotated(unit.text, styles)
+                        is MdUnit.Numbered -> inlineAnnotated(unit.text, styles)
+                        is MdUnit.Quote -> inlineAnnotated(unit.text, styles)
+                        is MdUnit.Fence -> fenceAnnotated(unit.lines, styles)
+                        MdUnit.Rule -> return@forEach
+                    }
+                    built.getLinkAnnotations(0, built.length).forEach {
+                        out += (it.item as LinkAnnotation.Url).url
+                    }
+                }
+            }
+        }
+        return out
     }
 
     @Test
@@ -56,5 +75,24 @@ class MiniMarkdownLinkTest {
     @Test
     fun `dau cau duoi url khong bi nuot vao link`() {
         assertEquals(listOf("https://example.com/h"), links("xem https://example.com/h."))
+    }
+
+    @Test
+    fun `markdown link trong bold van bam duoc`() {
+        assertEquals(listOf("https://example.com/docs"), links("**[docs](https://example.com/docs)**"))
+    }
+
+    @Test
+    fun `include khong bi nhan la heading`() {
+        val units = parseMdUnits(listOf("#include <stdio.h>", "#123", "# Heading"))
+        assertTrue(units[0] is MdUnit.Para)
+        assertTrue(units[1] is MdUnit.Heading)
+        assertEquals(MdUnit.Heading(1, "Heading"), units[1])
+    }
+
+    @Test
+    fun `clampTableRow giu dung so cot header`() {
+        assertEquals(listOf("a", "b"), clampTableRow(listOf("a", "b", "c"), 2))
+        assertEquals(listOf("a", ""), clampTableRow(listOf("a"), 2))
     }
 }

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
@@ -22,21 +21,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import com.jossephus.chuchu.ui.components.BlockBar
+import com.jossephus.chuchu.ui.components.KohiCompactAction
 import com.jossephus.chuchu.ui.components.rememberTicking
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.State
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jossephus.chuchu.data.model.machine.MachineReadout
@@ -145,7 +143,7 @@ private fun glanceOf(readout: MachineReadout): Glance {
  * Bề rộng tối thiểu để USAGE và MACHINE nằm cạnh nhau: 2×240dp nội dung cộng toàn
  * bộ phần bao (gap 10 + vạch 1 + padding 20).
  */
-internal const val MACHINE_TWO_COL_MIN_DP = 511f
+internal const val MACHINE_TWO_COL_MIN_DP = 620f
 
 @Composable
 internal fun MachineStrip(
@@ -183,8 +181,12 @@ internal fun MachineStrip(
     }
     if (readout == null) {
         when {
-            asPage -> MachinePagePlaceholder(modifier)
-            preview -> PreviewPlaceholder(modifier)
+            asPage -> MachinePagePlaceholder(
+                error = state.error,
+                onRetry = onRefreshUsage,
+                modifier = modifier,
+            )
+            preview -> PreviewPlaceholder(cells = cells ?: StripCells.DEFAULT, modifier = modifier)
         }
         return
     }
@@ -195,7 +197,6 @@ internal fun MachineStrip(
             readout = readout,
             glance = glance,
             cells = strip,
-            onUsageVisible = onUsageVisible,
             onRefreshUsage = onRefreshUsage,
             onSwitchAgyAccount = onSwitchAgyAccount,
             modifier = modifier,
@@ -272,20 +273,14 @@ private fun MachineTabPage(
     readout: MachineReadout,
     glance: Glance,
     cells: List<StripCell>,
-    onUsageVisible: (Boolean) -> Unit,
     onRefreshUsage: () -> Unit,
     onSwitchAgyAccount: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = ChuColors.current
-    // Số quota chỉ làm mới khi CÓ AI NHÌN: tốn 5s + 380MB cho một tiến trình
-    // claude (user chốt 3/9). Tín hiệu nằm ở MachineStrip (kể cả lúc chưa có số).
+    val nowMs by rememberTicking()
+    val nowSec = nowMs / 1000L
     BoxWithConstraints(modifier.fillMaxSize().background(colors.background)) {
-        // 26/10: ngưỡng RIÊNG, không dùng chung với màn khác. Layout hai cột
-        // USAGE|MACHINE chỉ có nghĩa khi mỗi bên đủ 240dp.
-        // Phải cộng ĐỦ phần bao: 2×240 (cột) + 10 (gap) + 1 (vạch) + 20 (padding
-        // ngang của Row) = 511dp. 490 chỉ cho (490−31)/2 = 229,5dp mỗi bên — thiếu
-        // 10,5dp so với chính yêu cầu 240.
         val wide = maxWidth >= MACHINE_TWO_COL_MIN_DP.dp
         Column(Modifier.fillMaxSize()) {
             GlanceRow(glance = glance, cells = cells, topHairline = false)
@@ -304,7 +299,7 @@ private fun MachineTabPage(
                             .verticalScroll(rememberScrollState()),
                     ) {
                         SectionLabel("USAGE")
-                        UsagePage(readout, glance.alpha)
+                        UsagePage(readout, glance.alpha, nowSec)
                     }
                     // 30/9 (user): vạch mỏng ngăn USAGE | MACHINE.
                     Box(
@@ -332,18 +327,15 @@ private fun MachineTabPage(
                         .padding(horizontal = 10.dp, vertical = PAGE_PAD_DP.dp),
                 ) {
                     SectionLabel("USAGE")
-                    UsagePage(readout, glance.alpha)
+                    UsagePage(readout, glance.alpha, nowSec)
                     Spacer(Modifier.height(8.dp))
                     SectionLabel("MACHINE")
                     MachinePage(readout, glance.alpha)
                 }
             }
-            // 5/10 fix (user: "tab machine nội dung đè nhau"): chân trang nằm HẲN trong
-            // Column. Bản cũ để nó là Box con thứ hai của BoxWithConstraints mà không có
-            // align → Box con mặc định TopStart → footer đè lên dải liếc (RAM/CPU/OC·WK
-            // + tuổi số) ở mép phải. Giờ nó chiếm chỗ thật ở đáy, không đè gì.
             UsageFooterActions(
                 readout = readout,
+                nowSec = nowSec,
                 onRefreshUsage = onRefreshUsage,
                 onSwitchAgyAccount = onSwitchAgyAccount,
                 modifier = Modifier
@@ -370,19 +362,30 @@ private fun SectionLabel(text: String) {
     }
 }
 
-/** Chưa có số lúc vừa mở tab MACHINE: ghi rõ đang chờ thay vì màn trống. */
+/** Chưa có số lúc vừa mở tab MACHINE: ghi rõ lỗi/retry hoặc đang chờ thay vì màn trống. */
 @Composable
-private fun MachinePagePlaceholder(modifier: Modifier) {
+private fun MachinePagePlaceholder(error: String?, onRetry: () -> Unit, modifier: Modifier) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     Box(modifier.fillMaxSize().background(colors.background), contentAlignment = Alignment.Center) {
-        ChuText("LOADING MACHINE…", style = type.label, color = colors.textMuted)
+        if (!error.isNullOrBlank()) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(24.dp),
+            ) {
+                ChuText(error, style = type.bodySmall, color = colors.error, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                KohiCompactAction("RETRY", onClick = onRetry, minHeight = 36.dp)
+            }
+        } else {
+            ChuText("LOADING MACHINE…", style = type.label, color = colors.textMuted)
+        }
     }
 }
 
-/** Hàng gạch cùng cỡ với dải thật, để chỗ sẵn trong lúc chờ nhịp poll đầu. */
+/** Hàng gạch cùng cỡ với dải thật, đồng bộ theo stripCells để không nhảy nhãn khi số về. */
 @Composable
-private fun PreviewPlaceholder(modifier: Modifier) {
+private fun PreviewPlaceholder(cells: List<String>, modifier: Modifier) {
     val colors = ChuColors.current
     Row(
         modifier = modifier.fillMaxWidth().background(colors.background)
@@ -399,7 +402,7 @@ private fun PreviewPlaceholder(modifier: Modifier) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(2.dp).height(30.dp))
-        for (k in listOf("RAM", "CPU", "5H", "WEEK")) Cell(k, "—", colors.textMuted, 0.6f)
+        for (id in cells.ifEmpty { StripCells.DEFAULT }) Cell(StripCells.label(id), "—", colors.textMuted, 0.6f)
     }
 }
 
@@ -415,7 +418,7 @@ private fun Cell(label: String, value: String, valueColor: Color, alpha: Float) 
         ChuText(label, style = type.labelSmall, color = colors.textMuted.copy(alpha = alpha))
         ChuText(
             value,
-            style = type.labelSmall.copy(fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum"),
+            style = type.labelSmall.copy(fontFeatureSettings = "tnum"),
             color = valueColor.copy(alpha = alpha),
         )
     }
@@ -424,6 +427,7 @@ private fun Cell(label: String, value: String, valueColor: Color, alpha: Float) 
 @Composable
 private fun UsageFooterActions(
     readout: MachineReadout,
+    nowSec: Long,
     onRefreshUsage: () -> Unit,
     onSwitchAgyAccount: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -434,12 +438,10 @@ private fun UsageFooterActions(
     val agy = s.agy
     val configuredAccs = agy?.accounts?.filter { it.configured } ?: emptyList()
     val curAcc = configuredAccs.firstOrNull { it.id == agy?.current }
-    // Tài khoản đáng chuyển sang: quota khả dụng (min của 5h và tuần) cao hơn tài khoản hiện
-    // tại rõ rệt. Hoà hoặc hơn không đáng kể thì giữ nguyên — đổi tài khoản là reload phiên.
     val switchTo = betterAgyAccount(configuredAccs, curAcc)
 
     val qts = readout.snapshot.claude?.dataTs ?: 0L
-    val qAge = if (qts > 0) System.currentTimeMillis() / 1000 - qts else -1
+    val qAge = if (qts > 0) (nowSec - qts).coerceAtLeast(0L) else -1L
     var refreshTapped by remember { mutableStateOf(false) }
     var switchTapped by remember { mutableStateOf(false) }
 
@@ -457,7 +459,6 @@ private fun UsageFooterActions(
     }
 
     val monoStyle = type.labelSmall.copy(
-        fontFamily = FontFamily.Monospace,
         fontFeatureSettings = "tnum",
         fontSize = 11.sp,
     )
@@ -467,9 +468,6 @@ private fun UsageFooterActions(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        // Hai trạng thái rõ: tài khoản hiện tại đã tốt nhất → "acc2 ✓" mờ, KHÔNG bấm được
-        // (bản trước bấm vào là gửi toggle mù → nhảy sang tài khoản kém hơn); có tài khoản
-        // tốt hơn → "→ acc3 72%" vàng, bấm là chuyển đúng tới nó.
         if (curAcc != null || switchTo != null) {
             when {
                 switchTapped -> ChuText("switching…", style = monoStyle, color = colors.accent)
@@ -479,10 +477,12 @@ private fun UsageFooterActions(
                         text = if (pct != null && pct >= 0) "→ ${switchTo.id} $pct%" else "→ ${switchTo.id}",
                         style = monoStyle,
                         color = colors.accent,
-                        modifier = Modifier.noRippleClickable {
-                            switchTapped = true
-                            onSwitchAgyAccount(switchTo.id)
-                        },
+                        modifier = Modifier
+                            .noRippleClickable {
+                                switchTapped = true
+                                onSwitchAgyAccount(switchTo.id)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 9.dp),
                     )
                 }
                 else -> ChuText("${curAcc?.id ?: ""} ✓", style = monoStyle, color = colors.textMuted)
@@ -494,10 +494,12 @@ private fun UsageFooterActions(
             text = if (refreshTapped) "refreshing…" else "${quotaAge(qAge)} ⟳",
             style = monoStyle,
             color = colors.accent,
-            modifier = Modifier.noRippleClickable(enabled = !refreshTapped) {
-                refreshTapped = true
-                onRefreshUsage()
-            },
+            modifier = Modifier
+                .noRippleClickable(enabled = !refreshTapped) {
+                    refreshTapped = true
+                    onRefreshUsage()
+                }
+                .padding(horizontal = 8.dp, vertical = 9.dp),
         )
     }
 }
@@ -518,7 +520,7 @@ internal fun betterAgyAccount(configured: List<AgyAccount>, current: AgyAccount?
 
 @Composable
 private fun rowStyle() = ChuTypography.current.labelSmall.copy(
-    fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum",
+    fontFeatureSettings = "tnum",
     fontSize = PANEL_TEXT_SP.sp, lineHeight = (PANEL_TEXT_SP * 1.45f).sp)
 
 @Composable
@@ -531,7 +533,7 @@ private fun MachinePage(readout: MachineReadout, alpha: Float) {
         tail = "${g(s.memUsedKb)}/${g(s.memTotalKb)}G", alpha = alpha, labelWidth = PANEL_LABEL_W, reserveTail = true, modifier = rowMod(), fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP)
     s.gpu?.let {
         BlockBar("GPU", it.util / 100.0, "${it.util}%", colors.success, tail = "${it.temp}°C", alpha = alpha, labelWidth = PANEL_LABEL_W, reserveTail = true, modifier = rowMod(), fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP)
-        BlockBar("VRA", it.memPct / 100.0, pct(it.memPct), colors.success,
+        BlockBar("VRAM", it.memPct / 100.0, pct(it.memPct), colors.success,
             tail = "${gMb(it.memUsedMb)}/${gMb(it.memTotalMb)}G", alpha = alpha, labelWidth = PANEL_LABEL_W, reserveTail = true, modifier = rowMod(), fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP)
     }
     BlockBar("DSK", s.diskPct / 100.0, pct(s.diskPct), colors.warning,
@@ -539,14 +541,16 @@ private fun MachinePage(readout: MachineReadout, alpha: Float) {
     val load = s.load.firstOrNull() ?: 0.0
     BlockBar("LOAD", load / s.ncpu.coerceAtLeast(1), String.format(Locale.US, "%.2f", load),
         colors.accentSecondary, tail = "${s.ncpu} core", alpha = alpha, labelWidth = PANEL_LABEL_W, reserveTail = true, modifier = rowMod(), fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP)
-    // Tiến trình không có "phần trăm của cái gì" nên đừng ép vào khuôn bar —
-    // bản trước làm thế khiến tên bị cắt còn "clau". Nhưng vẫn phải NẰM TRONG LƯỚI
-    // của BlockBar: tên chiếm cột nhãn + thanh, số chiếm cột số + đuôi (đúng
-    // 6 + 46 + 4 + 92 dp), để mép phải và mép thanh thẳng với các dòng trên (13/9).
     readout.topRam.take(2).forEach { p ->
         Row(rowMod().fillMaxWidth().padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-            ChuText(p.comm, style = rowStyle(), color = colors.textSecondary.copy(alpha = alpha),
-                maxLines = 1, modifier = Modifier.weight(1f))
+            ChuText(
+                p.comm,
+                style = rowStyle(),
+                color = colors.textSecondary.copy(alpha = alpha),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
             ChuText("${g(p.rssKb)}G ×${p.n}", style = rowStyle().copy(textAlign = TextAlign.End),
                 color = colors.textMuted.copy(alpha = alpha), maxLines = 1,
                 modifier = Modifier.width(PANEL_RIGHT_W.dp))
@@ -555,64 +559,51 @@ private fun MachinePage(readout: MachineReadout, alpha: Float) {
 }
 
 @Composable
-private fun UsagePage(readout: MachineReadout, alpha: Float) {
+private fun UsagePage(readout: MachineReadout, alpha: Float, nowSec: Long) {
     val colors = ChuColors.current
-    val type = ChuTypography.current
     val s = readout.snapshot
     if (s.claude == null && s.agy == null && s.opencode == null) {
         ChuText("Loading quota…", style = rowStyle(), color = colors.textMuted)
         return
     }
-    // MỌI thanh đều đo phần CÒN LẠI: thanh đầy = còn nguyên credit, thanh cạn =
-    // đã tiêu hết (user chốt 3/9). Đọc như bình xăng, không phải như đồng hồ tải.
-    // Điều bắt buộc là mọi dòng đo CÙNG một thứ — bản trước Claude đếm "đã dùng"
-    // còn agy đếm "còn lại", hai thanh dài bằng nhau mà một cái là tin tốt một
-    // cái là báo động. Chú thích không cứu được khi hình vẽ đã nói ngược.
-    // Nhãn mang luôn tên nhà cung cấp — "cl·wk", "agy·2" tự nói nó của ai, nên
-    // không tốn dòng tiêu đề nào (user chốt phương án B, 3/9). Màu NHÃN phân
-    // nhóm, màu THANH vẫn theo mức cạn: hai màu hai việc, không chồng nghĩa.
     s.claude?.session?.let {
         val left = 100 - it.usedPct
         BlockBar("cl·5h", left / 100.0, "$left%", leftColor(left, colors),
-            tail = resetIn(it.resetsEpoch, it.resetsAt ?: ""),
+            tail = resetIn(it.resetsEpoch, it.resetsAt ?: "", nowSec),
             alpha = alpha, labelColor = colors.accent, labelWidth = PANEL_LABEL_W, reserveTail = true, modifier = rowMod(),
             fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP)
     }
     s.claude?.week?.let {
         val left = 100 - it.usedPct
-        BlockBar("cl·week", left / 100.0, "$left%", leftColor(left, colors),
-            tail = resetIn(it.resetsEpoch, it.resetsAt ?: ""),
+        BlockBar("cl·1w", left / 100.0, "$left%", leftColor(left, colors),
+            tail = resetIn(it.resetsEpoch, it.resetsAt ?: "", nowSec),
             alpha = alpha, labelColor = colors.accent, labelWidth = PANEL_LABEL_W, reserveTail = true, modifier = rowMod(),
             fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP)
     }
-    // Hiển thị CẢ hai cửa sổ 5h và 1w của mỗi tài khoản AGY (đúng phần CÒN LẠI).
     s.agy?.accounts?.filter { it.configured }?.forEach { a ->
         val num = a.id.removePrefix("acc")
         val mark = if (a.id == s.agy?.current) "▸" else " "
         a.pct5h?.let { pct5h ->
             BlockBar("${mark}agy$num·5h",
                 pct5h / 100.0, "${pct5h.toInt()}%", leftColor(pct5h.toInt(), colors),
-                tail = resetIn(a.reset5h, "5h"),
+                tail = resetIn(a.reset5h, "", nowSec),
                 alpha = alpha, labelColor = colors.success, labelWidth = PANEL_LABEL_W, reserveTail = true, modifier = rowMod(),
                 fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP)
         }
         a.pctWeek?.let { pctWeek ->
             BlockBar("${mark}agy$num·1w",
                 pctWeek / 100.0, "${pctWeek.toInt()}%", leftColor(pctWeek.toInt(), colors),
-                tail = resetIn(a.resetWeek, "1w"),
+                tail = resetIn(a.resetWeek, "", nowSec),
                 alpha = alpha, labelColor = colors.success, labelWidth = PANEL_LABEL_W, reserveTail = true, modifier = rowMod(),
                 fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP)
         }
     }
-    // opencode-go (28/9): subscription như Claude — percent ĐÃ DÙNG nên đổi ra CÒN
-    // LẠI trước khi vẽ (đúng luật thanh bình xăng). Nhãn accentSecondary = màu họ
-    // OPENCODE trong roster (AgentKind.OPENCODE), cùng cách đặt tên cl·/agy·.
     s.opencode?.takeIf { it.ok }?.let { oc ->
-        listOf("oc·5h" to oc.rolling, "oc·week" to oc.weekly).forEach { (name, w) ->
+        listOf("oc·5h" to oc.rolling, "oc·1w" to oc.weekly).forEach { (name, w) ->
             w?.let {
                 val left = (100 - it.usedPct).toInt()
                 BlockBar(name, left / 100.0, "$left%", leftColor(left, colors),
-                    tail = resetIn(it.resetsEpoch, it.resetsAt ?: ""),
+                    tail = resetIn(it.resetsEpoch, it.resetsAt ?: "", nowSec),
                     alpha = alpha, labelColor = colors.accentSecondary, labelWidth = PANEL_LABEL_W, reserveTail = true, modifier = rowMod(),
                     fontSize = PANEL_BAR_SP, textSize = PANEL_TEXT_SP)
             }
@@ -625,8 +616,8 @@ private fun UsagePage(readout: MachineReadout, alpha: Float) {
 private const val ROW_HEIGHT_DP = 22
 /** Đệm dọc quanh bảng trong tab MACHINE. */
 private const val PAGE_PAD_DP = 6
-/** Chân trang (nút làm mới / chuyển acc): labelSmall lineHeight 16 + đệm dọc 2×2. */
-private const val FOOTER_HEIGHT_DP = 20
+/** Chân trang (nút làm mới / chuyển acc): vùng chạm tối thiểu 36dp. */
+private const val FOOTER_HEIGHT_DP = 36
 /** Cột số + đuôi của BlockBar, tính cả hai khoảng đệm: 6 + 46 + 4 + 92. */
 private const val PANEL_RIGHT_W = 6 + 46 + 4 + 92
 
@@ -636,14 +627,9 @@ private const val PANEL_BAR_SP = 11
 /** Đủ cho nhãn dài nhất "▸agy1·5h" / "▸agy1·1w" (8 ô monospace ở 13sp). */
 private const val PANEL_LABEL_W = 64
 
-/**
- * Còn bao lâu nữa thì cửa sổ quota reset — thứ người dùng thật sự hỏi khi nhìn
- * bảng này ("bao giờ có credit lại"), chứ không phải mốc đồng hồ tuyệt đối:
- * "→ Sep 6" bắt tự trừ trong đầu, "2d4h" thì không.
- */
-private fun resetIn(epoch: Long?, fallback: String): String {
+private fun resetIn(epoch: Long?, fallback: String, nowSec: Long): String {
     if (epoch == null) return fallback
-    val left = epoch - System.currentTimeMillis() / 1000
+    val left = epoch - nowSec
     if (left <= 0) return "↺ now"
     val d = left / 86400
     val h = (left % 86400) / 3600
@@ -695,5 +681,9 @@ private fun g(kb: Long): String {
     val v = kb / 1048576.0
     return if (v >= 100) String.format(Locale.US, "%.0f", v) else String.format(Locale.US, "%.1f", v)
 }
-private fun age(s: Long): String = if (s < 3600) "${s / 60}m ago" else "${s / 3600}h ago"
+private fun age(s: Long): String = when {
+    s < 60 -> "${s}s"
+    s < 3600 -> "${s / 60}m ago"
+    else -> "${s / 3600}h ago"
+}
 

@@ -10,19 +10,25 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -34,9 +40,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -45,7 +55,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jossephus.chuchu.ui.components.ChuText
+import com.jossephus.chuchu.ui.components.KohiCompactAction
+import com.jossephus.chuchu.ui.components.noRippleClickable
 import com.jossephus.chuchu.ui.theme.ChuColors
+import com.jossephus.chuchu.ui.theme.ChuShapes
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -113,32 +126,49 @@ internal fun ChatMediaStrip(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+private sealed interface MediaLoadState {
+    data object Loading : MediaLoadState
+    data class Ready(val bitmap: ImageBitmap) : MediaLoadState
+    data object Failed : MediaLoadState
+}
+
 @Composable
 private fun ChatImageCard(link: ChatMediaLink, onOpen: () -> Unit) {
     val context = LocalContext.current
     val colors = ChuColors.current
-    val bitmap by produceState<ImageBitmap?>(null, link.url) {
-        value = loadChatImage(context, link.url)
+    var retrySeq by remember(link.url) { mutableIntStateOf(0) }
+    val state by produceState<MediaLoadState>(MediaLoadState.Loading, link.url, retrySeq) {
+        value = MediaLoadState.Loading
+        val bmp = loadChatImage(context, link.url)
+        value = if (bmp != null) MediaLoadState.Ready(bmp) else MediaLoadState.Failed
     }
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(180.dp)
+            .heightIn(min = 100.dp, max = 260.dp)
             .background(colors.surfaceVariant)
             .border(1.dp, colors.border)
-            .clickable(onClick = onOpen),
+            .clickable(
+                onClick = {
+                    if (state is MediaLoadState.Failed) retrySeq++ else onOpen()
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        val bmp = bitmap
-        if (bmp != null) {
-            Image(
-                bitmap = bmp,
+        when (val st = state) {
+            is MediaLoadState.Ready -> Image(
+                bitmap = st.bitmap,
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 260.dp),
             )
-        } else {
-            ChuText("IMAGE", style = ChuTypography.current.labelSmall, color = colors.textMuted)
+            MediaLoadState.Loading -> ChuText("loading…", style = ChuTypography.current.labelSmall, color = colors.textMuted)
+            MediaLoadState.Failed -> ChuText(
+                "Failed to load · tap to retry",
+                style = ChuTypography.current.labelSmall,
+                color = colors.error,
+                modifier = Modifier.padding(12.dp),
+            )
         }
     }
 }
@@ -147,6 +177,10 @@ private fun ChatImageCard(link: ChatMediaLink, onOpen: () -> Unit) {
 private fun ChatVideoCard(link: ChatMediaLink, onOpen: () -> Unit) {
     val colors = ChuColors.current
     val name = remember(link.url) { runCatching { URL(link.url).path.substringAfterLast('/') }.getOrDefault("video") }
+    val hasVideoExt = remember(name) {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        ext in VIDEO_EXT
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -156,56 +190,133 @@ private fun ChatVideoCard(link: ChatMediaLink, onOpen: () -> Unit) {
             .clickable(onClick = onOpen),
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 12.dp),
+        ) {
             ChuText("▶", style = ChuTypography.current.title, color = colors.accent)
-            ChuText("VIDEO · $name", style = ChuTypography.current.labelSmall,
-                color = colors.textMuted, maxLines = 1)
+            ChuText(
+                if (hasVideoExt) name else "VIDEO · $name",
+                style = ChuTypography.current.labelSmall,
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
+    }
+}
+
+@Composable
+private fun MediaCloseButton(onClose: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .noRippleClickable(onClick = onClose)
+            .background(Color.Black.copy(alpha = 0.6f), ChuShapes.Tag) // ui_slop:allow-color
+            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        ChuText(
+            "✕",
+            style = ChuTypography.current.title,
+            color = Color.White, // ui_slop:allow-color
+            contentDescription = "Close",
+        )
     }
 }
 
 @Composable
 private fun ChatImageViewer(link: ChatMediaLink, onClose: () -> Unit) {
     val context = LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(null, link.url) {
-        value = loadChatImage(context, link.url)
+    val uriHandler = LocalUriHandler.current
+    var retrySeq by remember(link.url) { mutableIntStateOf(0) }
+    val state by produceState<MediaLoadState>(MediaLoadState.Loading, link.url, retrySeq) {
+        value = MediaLoadState.Loading
+        val bmp = loadChatImage(context, link.url)
+        value = if (bmp != null) MediaLoadState.Ready(bmp) else MediaLoadState.Failed
     }
     var scale by remember(link.url) { mutableFloatStateOf(1f) }
     var offset by remember(link.url) { mutableStateOf(Offset.Zero) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
     )) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            val bmp = bitmap
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp,
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black) // ui_slop:allow-color
+                .onSizeChanged { containerSize = it },
+        ) {
+            when (val st = state) {
+                is MediaLoadState.Ready -> Image(
+                    bitmap = st.bitmap,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer(scaleX = scale, scaleY = scale,
-                            translationX = offset.x, translationY = offset.y)
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offset.x,
+                            translationY = offset.y,
+                        )
+                        .pointerInput(link.url) {
+                            detectTapGestures(
+                                onTap = { if (scale <= 1.01f) onClose() },
+                                onDoubleTap = {
+                                    if (scale > 1.05f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = 2.5f
+                                    }
+                                },
+                            )
+                        }
                         .transformable(rememberTransformableState { zoom, pan, _ ->
                             val nextScale = (scale * zoom).coerceIn(1f, 5f)
                             scale = nextScale
                             offset = if (nextScale <= 1.01f) {
                                 Offset.Zero
                             } else {
-                                val limit = (nextScale - 1f) * 600f
+                                val maxX = (containerSize.width * (nextScale - 1f)) / 2f
+                                val maxY = (containerSize.height * (nextScale - 1f)) / 2f
                                 Offset(
-                                    (offset.x + pan.x).coerceIn(-limit, limit),
-                                    (offset.y + pan.y).coerceIn(-limit, limit),
+                                    (offset.x + pan.x).coerceIn(-maxX, maxX),
+                                    (offset.y + pan.y).coerceIn(-maxY, maxY),
                                 )
                             }
                         }),
                 )
-            } else {
-                ChuText("loading image…", style = ChuTypography.current.label,
-                    color = Color.White, modifier = Modifier.align(Alignment.Center))
+                MediaLoadState.Loading -> ChuText(
+                    "loading image…",
+                    style = ChuTypography.current.label,
+                    color = Color.White, // ui_slop:allow-color
+                    modifier = Modifier.align(Alignment.Center),
+                )
+                MediaLoadState.Failed -> Column(
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ChuText(
+                        "Failed to load image",
+                        style = ChuTypography.current.body,
+                        color = Color.White, // ui_slop:allow-color
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        KohiCompactAction("RETRY", onClick = { retrySeq++ }, minHeight = 36.dp)
+                        KohiCompactAction("OPEN LINK", onClick = { runCatching { uriHandler.openUri(link.url) } }, minHeight = 36.dp)
+                    }
+                }
             }
-            ChuText("✕", style = ChuTypography.current.title, color = Color.White,
-                modifier = Modifier.align(Alignment.TopEnd).padding(20.dp).clickable(onClick = onClose))
+            MediaCloseButton(
+                onClose = onClose,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .safeDrawingPadding()
+                    .padding(12.dp),
+            )
         }
     }
 }
@@ -236,7 +347,7 @@ private fun ChatVideoViewer(link: ChatMediaLink, onClose: () -> Unit) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
     )) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) { // ui_slop:allow-color
             AndroidView(
                 factory = { ctx ->
                     val ctrl = MediaController(ctx)
@@ -267,16 +378,21 @@ private fun ChatVideoViewer(link: ChatMediaLink, onClose: () -> Unit) {
             if (failed) {
                 Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                     ChuText("Cannot play this video", style = ChuTypography.current.body,
-                        color = Color.White)
+                        color = Color.White) // ui_slop:allow-color
                     ChuText("OPEN LINK", style = ChuTypography.current.label,
                         color = ChuColors.current.accent,
-                        modifier = Modifier.padding(top = 12.dp).clickable {
+                        modifier = Modifier.padding(top = 12.dp).noRippleClickable {
                             runCatching { uriHandler.openUri(link.url) }
-                        })
+                        }.padding(horizontal = 10.dp, vertical = 6.dp))
                 }
             }
-            ChuText("✕", style = ChuTypography.current.title, color = Color.White,
-                modifier = Modifier.align(Alignment.TopEnd).padding(20.dp).clickable(onClick = onClose))
+            MediaCloseButton(
+                onClose = onClose,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .safeDrawingPadding()
+                    .padding(12.dp),
+            )
         }
     }
 }

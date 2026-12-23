@@ -1,87 +1,53 @@
 package com.jossephus.chuchu.ui.screens.Queue
 
-import androidx.compose.ui.text.font.FontWeight
-import com.jossephus.chuchu.ui.layout.windowSizeOf
-import androidx.compose.runtime.snapshotFlow
-import com.jossephus.chuchu.ui.components.ChuButtonVariant
-import com.jossephus.chuchu.ui.components.ChuButton
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.compose.rememberLauncherForActivityResult
-import android.net.Uri
-import android.provider.OpenableColumns
-import com.jossephus.chuchu.ui.screens.Files.shellQuotePath
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.foundation.layout.Row
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.flow.drop
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
-import com.jossephus.chuchu.ui.components.KohiBackHandler
-import android.Manifest
 import android.app.Activity
-import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
-import android.os.Build
-import android.provider.MediaStore
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
-import android.util.Size
 import android.webkit.MimeTypeMap
-import android.widget.Toast
-import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
-import java.io.File
-import kotlinx.coroutines.Job
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.foundation.Image
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items as gridItems
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
-import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.windowInsetsTopHeight
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.border
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -92,26 +58,31 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
-import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.layout.offset
+import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jossephus.chuchu.service.acp.AcpBackgroundTask
-import com.jossephus.chuchu.service.acp.AcpConfigOption
 import com.jossephus.chuchu.service.acp.AcpElicitationRequest
 import com.jossephus.chuchu.service.acp.AcpPastSession
 import com.jossephus.chuchu.service.acp.AcpSubagent
@@ -124,23 +95,35 @@ import com.jossephus.chuchu.service.hostwire.HostFileEntry
 import com.jossephus.chuchu.service.hostwire.HostLinkState
 import com.jossephus.chuchu.service.hostwire.HostPortListener
 import com.jossephus.chuchu.service.hostwire.VerifyResult
-import kotlinx.coroutines.flow.Flow
+import com.jossephus.chuchu.ui.components.ChuButton
+import com.jossephus.chuchu.ui.components.ChuButtonVariant
 import com.jossephus.chuchu.ui.components.ChuDialog
-import com.jossephus.chuchu.ui.components.ChuTextField
-import com.jossephus.chuchu.ui.components.noRippleClickable
+import com.jossephus.chuchu.ui.components.ChuText
+import com.jossephus.chuchu.ui.components.KohiBackHandler
+import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.components.KohiCommandBand
 import com.jossephus.chuchu.ui.components.KohiCompactAction
-import com.jossephus.chuchu.ui.components.KohiBottomSheet
 import com.jossephus.chuchu.ui.components.KohiFeedbackBand
 import com.jossephus.chuchu.ui.components.KohiNoticeBand
-import com.jossephus.chuchu.ui.components.ChuText
+import com.jossephus.chuchu.ui.components.noRippleClickable
+import com.jossephus.chuchu.ui.layout.windowSizeOf
 import com.jossephus.chuchu.ui.screens.Files.MachineUiState
+import com.jossephus.chuchu.ui.screens.Files.shellQuotePath
 import com.jossephus.chuchu.ui.theme.AgentKind
 import com.jossephus.chuchu.ui.theme.CHU_HAIRLINE_ALPHA
 import com.jossephus.chuchu.ui.theme.ChuColors
-import com.jossephus.chuchu.ui.theme.sessionColor
 import com.jossephus.chuchu.ui.theme.ChuTypography
+import com.jossephus.chuchu.ui.theme.sessionColor
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Tab CHAT: command band, danh sách hội thoại agent | FILES, mở một hội thoại thì
@@ -209,9 +192,6 @@ fun QueueScreen(
     chatFontSizeSp: Float = 0f,
     onCancelAcpTurn: (() -> Unit)? = null,
     onKillAcpSession: ((String) -> Unit)? = null,
-    onSetAcpMode: ((String) -> Unit)? = null,
-    onSetAcpConfigOption: ((String, Any) -> Unit)? = null,
-    onForkAcpSession: (() -> Unit)? = null,
     activeElicitation: AcpElicitationRequest? = null,
     onSubmitElicitation: (Map<String, Any>) -> Unit = {},
     onElicitationAction: (String) -> Unit = {},
@@ -232,12 +212,10 @@ fun QueueScreen(
     onHostReadFile: (suspend (String) -> ByteArray?)? = null,
     onFetchHostThumb: (suspend (String, Int) -> ByteArray?)? = null,
     onWatchHostFile: ((String) -> Flow<FileWatchEvent>)? = null,
-    onResolveChatPath: (suspend (String, String) -> List<String>)? = null,
     onVerifyMadeAssets: (suspend (List<MadeAsset>) -> Map<String, VerifyResult>)? = null,
     queuedMessages: Map<String, List<String>> = emptyMap(),
     onEnqueueMessage: ((String, String) -> Unit)? = null,
     onRemoveQueuedMessage: ((String, Int) -> Unit)? = null,
-    onSendAcpWithImages: ((String, String, List<Uri>) -> Boolean)? = null,
     hostCacheKey: String = "",
     modifier: Modifier = Modifier,
 ) {
@@ -297,6 +275,7 @@ fun QueueScreen(
                     diffOpen = false; diffFile = null; fileDiff = null; fileDiffError = false
                 }
             },
+            fontSizeSp = chatFontSizeSp,
         )
     }
     val chatScope = rememberCoroutineScope()
@@ -456,6 +435,7 @@ fun QueueScreen(
     }
     var prompt by rememberSaveable { mutableStateOf("") }
     var voiceLang by rememberSaveable { mutableStateOf("vi-VN") }
+    var composerFocused by remember { mutableStateOf(false) }
     var warnedUnknownCmd by remember(chat.pane) { mutableStateOf<String?>(null) }
     // ⊕ trong chat: chọn 1 hoặc nhiều file → tải lên ~/inbox qua dufs → dán đường dẫn vào ô gõ.
     val quickPhrases = remember(context) { QuickPhrasesStore.getInstance(context) }
@@ -771,7 +751,7 @@ fun QueueScreen(
                 if (!chatOpen) KohiCompactAction(label = "CFG", onClick = { configOpen = true })
             }
 
-            if (!chatOpen || chat.isAcp) {
+            if ((!chatOpen || chat.isAcp) && currentUrl.isBlank()) {
                 when (val hl = hostLinkState) {
                     is HostLinkState.Error -> Row(
                         modifier = Modifier
@@ -782,14 +762,14 @@ fun QueueScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         ChuText(
-                            "HostLink: ${hl.message.ifBlank { "disconnected" }}",
+                            "Host bridge: ${hl.message.ifBlank { "disconnected" }}",
                             style = ChuTypography.current.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = colors.error,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        KohiCompactAction(label = "RECONNECT", onClick = onReconnectHostLink)
+                        KohiCompactAction(label = "RECONNECT", minHeight = 32.dp, onClick = onReconnectHostLink)
                     }
                     is HostLinkState.Connecting -> KohiNoticeBand(
                         text = "Connecting to ${hl.hostLabel.ifBlank { "host" }}…",
@@ -811,9 +791,11 @@ fun QueueScreen(
                         .navigationBarsPadding()
                         .onSizeChanged { composerHeightPx = it.height },
                 ) {
-                MachineStrip(machine, preview = true, cells = stripCells)
                 val composerBusy = chat.sending || (chat.isAcp && chat.turnActive)
                 val paneQueued = chat.pane?.let { queuedMessages[it] }.orEmpty()
+                if (!composerFocused) {
+                    MachineStrip(machine, preview = true, cells = stripCells)
+                }
                 if (paneQueued.isNotEmpty() && chat.pane != null) {
                     val activePane = chat.pane
                     Column(
@@ -830,7 +812,7 @@ fun QueueScreen(
                                     .fillMaxWidth()
                                     .background(colors.surfaceVariant, BoxShape)
                                     .border(1.dp, colors.accent.copy(alpha = 0.35f), BoxShape)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    .padding(start = 8.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -851,7 +833,8 @@ fun QueueScreen(
                                         .noRippleClickable {
                                             prompt = qText
                                             onRemoveQueuedMessage?.invoke(activePane, idx)
-                                        },
+                                        }
+                                        .padding(vertical = 6.dp),
                                 )
                                 ChuText(
                                     "×",
@@ -859,7 +842,7 @@ fun QueueScreen(
                                     color = colors.textMuted,
                                     modifier = Modifier
                                         .noRippleClickable { onRemoveQueuedMessage?.invoke(activePane, idx) }
-                                        .padding(horizontal = 4.dp),
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
                                 )
                             }
                         }
@@ -933,7 +916,7 @@ fun QueueScreen(
                             }
                         }
                     }
-                } else if (prompt.isBlank() && (acpCommands.isNotEmpty() || learnedPhrases.isNotEmpty())) {
+                } else if (!composerFocused && paneQueued.isEmpty() && prompt.isBlank() && (acpCommands.isNotEmpty() || learnedPhrases.isNotEmpty())) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -954,7 +937,7 @@ fun QueueScreen(
                                         prompt = "/"
                                         warnedUnknownCmd = null
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                             )
                         }
                         learnedPhrases.forEach { phrase ->
@@ -968,11 +951,18 @@ fun QueueScreen(
                                     .widthIn(max = 180.dp)
                                     .background(colors.surfaceVariant, BoxShape)
                                     .border(1.dp, colors.border.copy(alpha = CHU_HAIRLINE_ALPHA), BoxShape)
-                                    .noRippleClickable {
-                                        prompt = phrase
-                                        warnedUnknownCmd = null
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    .combinedClickable(
+                                        onClick = {
+                                            prompt = phrase
+                                            warnedUnknownCmd = null
+                                        },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            quickPhrases.remove(phrase)
+                                            onShowFeedbackNow("Removed quick phrase", QueueFeedbackTone.Info)
+                                        },
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                             )
                         }
                     }
@@ -988,6 +978,7 @@ fun QueueScreen(
                     agent = chatAgent,
                     sending = if (canQueueNow) false else composerBusy,
                     focusRequester = composerFocus,
+                    onFocusChanged = { composerFocused = it },
                     placeholder = "",
                     sendLabel = if (canQueueNow) "[QUEUE ↵]" else "[SEND ↵]",
                     showAgentMention = false,
@@ -1219,6 +1210,11 @@ fun QueueScreen(
                 currentToken = currentToken,
                 stripCells = stripCells,
                 onToggleStripCell = onToggleStripCell,
+                quickPhraseCount = learnedPhrases.size,
+                onClearQuickPhrases = {
+                    quickPhrases.clear()
+                    onShowFeedback("Cleared quick phrases", QueueFeedbackTone.Info)
+                },
                 onSave = { url, token ->
                     onSaveConfig(url, token)
                     configOpen = false
@@ -1237,14 +1233,8 @@ fun QueueScreen(
         // vao/ra, khong anh huong layout; truot len tu duoi cho hop huong.
         androidx.compose.animation.AnimatedVisibility(
             visible = ui.feedback != null,
-            enter = androidx.compose.animation.fadeIn(
-                androidx.compose.animation.core.tween(150),
-            ) + androidx.compose.animation.slideInVertically(
-                androidx.compose.animation.core.tween(150),
-            ) { it / 3 },
-            exit = androidx.compose.animation.fadeOut(
-                androidx.compose.animation.core.tween(250),
-            ),
+            enter = fadeIn(tween(150)) + slideInVertically(tween(150)) { it / 3 },
+            exit = fadeOut(tween(250)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -1386,7 +1376,7 @@ private fun ChatMetaRow(
     val type = ChuTypography.current
     val cwd = chat.cwd.trim()
     val hasSessionChips = madeCount > 0 || swarmCount > 0
-    if (cwd.isBlank() && modelState == null && !hasSessionChips) return
+    if (cwd.isBlank() && modelState == null && !hasSessionChips && diff == null && chat.context == null) return
     val home = chat.home.trimEnd('/')
     val shortCwd = if (home.isNotBlank() && (cwd == home || cwd.startsWith("$home/"))) {
         "~" + cwd.removePrefix(home)
@@ -1470,11 +1460,11 @@ private fun ChatMetaRow(
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
                         .padding(top = 2.dp),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     sessionChips()
-                    DiffPill(diff, onClick = onOpenDiff, modifier = Modifier.padding(start = 8.dp))
+                    DiffPill(diff, onClick = onOpenDiff, modifier = Modifier.padding(start = 2.dp))
                     chip()
                 }
             }
@@ -1856,8 +1846,7 @@ private fun MadeAssetsSheetContent(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        KohiCompactAction(label = "OPEN", onClick = { onOpen(asset) })
-                        KohiCompactAction(label = "COPY", onClick = { onCopy(asset.pathOrUrl) })
+                        KohiCompactAction(label = "COPY", minHeight = 32.dp, onClick = { onCopy(asset.pathOrUrl) })
                     }
                 }
             }
@@ -1966,12 +1955,20 @@ private fun SubagentSwarmSheetContent(
                                     maxLines = 1,
                                 )
                             }
-                            ChuText(
-                                sa.status.uppercase(),
-                                style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = accentColor,
-                                maxLines = 1,
-                            )
+                            val groupName = header.substringBefore(" (").trim().lowercase()
+                            val redundantStatus = sa.status.trim().lowercase().let { st ->
+                                (groupName == "running" && st in setOf("running", "in_progress", "active")) ||
+                                    (groupName == "waiting" && st in setOf("waiting", "paused", "blocked", "idle", "queued")) ||
+                                    (groupName == "finished" && st in setOf("done", "completed", "finished", "stopped"))
+                            }
+                            if (!redundantStatus && sa.status.isNotBlank()) {
+                                ChuText(
+                                    sa.status.uppercase(),
+                                    style = type.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = accentColor,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                         if (expanded) {
                             if (sa.prompt.isNotBlank()) {
@@ -2047,42 +2044,6 @@ private fun SubagentSwarmSheetContent(
             }
         }
     }
-}
-
-private fun queryRecentPhotos(context: Context, limit: Int): List<Uri> {
-    val out = ArrayList<Uri>(limit)
-    val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-    val projection = arrayOf(MediaStore.Images.Media._ID)
-    val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
-    context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
-        val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-        while (cursor.moveToNext() && out.size < limit) {
-            val id = cursor.getLong(idCol)
-            out.add(ContentUris.withAppendedId(collection, id))
-        }
-    }
-    return out
-}
-
-private fun loadLocalPhotoThumb(context: Context, uri: Uri, px: Int): ImageBitmap? {
-    return runCatching {
-        if (Build.VERSION.SDK_INT >= 29) {
-            context.contentResolver.loadThumbnail(uri, Size(px, px), null).asImageBitmap()
-        } else {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, bounds)
-            }
-            var sample = 1
-            while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > px * 2) {
-                sample *= 2
-            }
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            context.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, opts)?.asImageBitmap()
-            }
-        }
-    }.getOrNull()
 }
 
 internal fun appendUploadedPaths(prompt: String, paths: List<String>): String {
