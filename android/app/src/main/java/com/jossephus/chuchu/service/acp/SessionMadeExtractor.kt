@@ -43,7 +43,12 @@ object SessionMadeExtractor {
         "kt", "py", "ts", "tsx", "js", "jsx", "md",
         "json", "yaml", "yml", "toml", "rs", "zig", "go", "sql", "sh", "css",
     )
-    private val EDIT_TOOL_KEYWORDS = listOf("write", "edit", "create", "patch", "file")
+    private val EDIT_TOOL_KEYWORDS = listOf("write", "edit", "create", "patch")
+    private val READ_ONLY_TOOL_KEYWORDS = setOf(
+        "read", "view", "cat", "stat", "list", "ls", "grep", "search", "find", "open",
+    )
+    private val CAMEL_BOUNDARY_REGEX = Regex("""([a-z0-9])([A-Z])""")
+    private val TOOL_TOKEN_SPLIT_REGEX = Regex("""[^a-z0-9]+""")
 
     private val TRAILING_PUNCT = charArrayOf('.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '`')
 
@@ -61,13 +66,16 @@ object SessionMadeExtractor {
                     extractFromText(msg.text, cwd, found)
                 }
                 "tool" -> {
+                    val isReadOnly = isReadOnlyTool(msg.toolName)
                     val toolNameLower = msg.toolName.lowercase()
-                    val isFileTool = EDIT_TOOL_KEYWORDS.any { toolNameLower.contains(it) }
+                    val isFileTool = !isReadOnly && EDIT_TOOL_KEYWORDS.any { toolNameLower.contains(it) }
                     if (isFileTool) {
-                        extractDirectToolPath(msg.desc, cwd)?.let { found.add(it) }
+                        extractDirectToolPath(msg.toolName, msg.desc, cwd)?.let { found.add(it) }
                     }
-                    extractFromText(msg.desc, cwd, found)
-                    msg.res?.let { extractFromText(it, cwd, found) }
+                    if (!isReadOnly) {
+                        extractFromText(msg.desc, cwd, found)
+                        msg.res?.let { extractFromText(it, cwd, found) }
+                    }
                 }
             }
 
@@ -167,7 +175,15 @@ object SessionMadeExtractor {
         }
     }
 
-    private fun extractDirectToolPath(desc: String, cwd: String): MadeAsset? {
+    private fun isReadOnlyTool(toolName: String): Boolean {
+        if (toolName.isBlank()) return false
+        val snake = CAMEL_BOUNDARY_REGEX.replace(toolName, "$1_$2").lowercase()
+        val tokens = snake.split(TOOL_TOKEN_SPLIT_REGEX)
+        return tokens.any { it in READ_ONLY_TOOL_KEYWORDS }
+    }
+
+    private fun extractDirectToolPath(toolName: String, desc: String, cwd: String): MadeAsset? {
+        if (isReadOnlyTool(toolName)) return null
         val trimmed = trimTrailingPunct(desc.trim())
         if (trimmed.isEmpty() || trimmed.contains('\n') || isPlaceholder(trimmed)) return null
         if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {

@@ -1,26 +1,35 @@
 package com.jossephus.chuchu.service.hostwire
 
 import java.io.ByteArrayOutputStream
+import java.util.Base64
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import org.json.JSONObject
 
+sealed interface FollowRecord {
+    data class Entry(val endOffset: Long, val json: String) : FollowRecord
+    data class Synced(val offset: Long) : FollowRecord
+    data class Reset(val offset: Long) : FollowRecord
+    data class Chunk(val offset: Long) : FollowRecord
+    data class Error(val message: String) : FollowRecord
+}
+
 /**
- * HostWire client for `keeper.follow` (streaming JSONL tail of a session transcript)
- * and `keeper.blob` (fetching content-addressed attachment blobs by digest).
+ * HostWire client for `keeper.follow` (streaming tab-delimited JSONL tail of a session transcript)
+ * and `keeper.blob` (fetching content-addressed attachment blobs by start offset and hash).
  */
 class HostKeeperFollowService(
     private val link: HostLink,
 ) {
     fun follow(
         path: String,
-        offset: Long = 0L,
+        from: Long = 0L,
         tailBytes: Long = DEFAULT_TAIL_BYTES,
-    ): Flow<String> = flow {
+    ): Flow<FollowRecord> = flow {
         val args = JSONObject()
             .put("path", path)
-            .put("offset", offset)
-            .put("tail", tailBytes)
+            .put("from", from)
+            .put("tail_bytes", tailBytes)
         val stream = link.openStream("keeper", "follow", args)
         val lineBuf = ByteArrayOutputStream(4096)
         var sawEnd = false
@@ -28,24 +37,17 @@ class HostKeeperFollowService(
             for (event in stream.incoming) {
                 when (event) {
                     is HostStreamEvent.Data -> {
-                        val bytes = event.bytes
-                        var start = 0
-                        for (i in bytes.indices) {
-                            if (bytes[i] == NEWLINE) {
-                                val len = i - start
-                                if (len > 0) lineBuf.write(bytes, start, len)
-                                emitBufferedLine(lineBuf)?.let { emit(it) }
-                                start = i + 1
-                            }
-                        }
-                        if (start < bytes.size) {
-                            lineBuf.write(bytes, start, bytes.size - start)
+                        val lines = drainLines(event.bytes, lineBuf)
+                        for (line in lines) {
+                            parseFollowLine(line)?.let { emit(it) }
                         }
                     }
                     is HostStreamEvent.End -> {
                         sawEnd = true
                         HostLink.checkEndError(event.json)
-                        emitBufferedLine(lineBuf)?.let { emit(it) }
+                        takeBufferedLine(lineBuf)?.let { line ->
+                            parseFollowLine(line)?.let { emit(it) }
+                        }
                     }
                     is HostStreamEvent.Msg, is HostStreamEvent.MsgArray -> Unit
                 }
@@ -62,23 +64,42 @@ class HostKeeperFollowService(
         }
     }
 
-    suspend fun blob(path: String, digest: String): ByteArray? {
+    suspend fun blob(path: String, start: Long, hash: String): ByteArray? {
         val args = JSONObject()
             .put("path", path)
-            .put("digest", digest)
+            .put("start", start)
+            .put("hash", hash)
         val stream = link.openStream("keeper", "blob", args)
+        val lineBuf = ByteArrayOutputStream(4096)
         val out = ByteArrayOutputStream(16 * 1024)
         var sawEnd = false
+        var sawDone = false
         try {
             for (event in stream.incoming) {
                 when (event) {
-                    is HostStreamEvent.Data -> out.write(event.bytes)
+                    is HostStreamEvent.Data -> {
+                        if (sawDone) continue
+                        val lines = drainLines(event.bytes, lineBuf)
+                        for (line in lines) {
+                            if (sawDone) break
+                            val result = handleBlobLine(line, out)
+                            if (result == BlobLineResult.NOT_FOUND) return null
+                            if (result == BlobLineResult.DONE) sawDone = true
+                        }
+                    }
                     is HostStreamEvent.End -> {
                         sawEnd = true
                         val err = HostLink.parseEndError(event.json)
                         if (err != null) {
                             if (err.code == "not_found") return null
                             throw err
+                        }
+                        if (!sawDone) {
+                            takeBufferedLine(lineBuf)?.let { line ->
+                                val result = handleBlobLine(line, out)
+                                if (result == BlobLineResult.NOT_FOUND) return null
+                                if (result == BlobLineResult.DONE) sawDone = true
+                            }
                         }
                     }
                     is HostStreamEvent.Msg, is HostStreamEvent.MsgArray -> Unit
@@ -97,7 +118,53 @@ class HostKeeperFollowService(
         }
     }
 
-    private fun emitBufferedLine(buf: ByteArrayOutputStream): String? {
+    private enum class BlobLineResult {
+        CONTINUE,
+        DONE,
+        NOT_FOUND,
+    }
+
+    private fun handleBlobLine(line: String, out: ByteArrayOutputStream): BlobLineResult {
+        val tab = line.indexOf('\t')
+        if (tab <= 0) return BlobLineResult.CONTINUE
+        val tag = line.substring(0, tab)
+        val payload = line.substring(tab + 1)
+        return when (tag) {
+            "B" -> {
+                val decoded = Base64.getDecoder().decode(payload.trim())
+                if (decoded.isNotEmpty()) out.write(decoded)
+                BlobLineResult.CONTINUE
+            }
+            "D" -> BlobLineResult.DONE
+            "E" -> {
+                if (payload.trim() == "not_found") {
+                    BlobLineResult.NOT_FOUND
+                } else {
+                    throw HostWireException(code = "keeper_error", message = payload)
+                }
+            }
+            else -> BlobLineResult.CONTINUE
+        }
+    }
+
+    private fun drainLines(bytes: ByteArray, lineBuf: ByteArrayOutputStream): List<String> {
+        val lines = ArrayList<String>()
+        var start = 0
+        for (i in bytes.indices) {
+            if (bytes[i] == NEWLINE) {
+                val len = i - start
+                if (len > 0) lineBuf.write(bytes, start, len)
+                takeBufferedLine(lineBuf)?.let { lines.add(it) }
+                start = i + 1
+            }
+        }
+        if (start < bytes.size) {
+            lineBuf.write(bytes, start, bytes.size - start)
+        }
+        return lines
+    }
+
+    private fun takeBufferedLine(buf: ByteArrayOutputStream): String? {
         if (buf.size() == 0) return null
         val raw = buf.toByteArray()
         buf.reset()
@@ -112,5 +179,19 @@ class HostKeeperFollowService(
         const val DEFAULT_TAIL_BYTES = 65536L
         private const val NEWLINE: Byte = 0x0A
         private const val CR: Byte = 0x0D
+
+        internal fun parseFollowLine(line: String): FollowRecord? {
+            val tab = line.indexOf('\t')
+            if (tab <= 0) return null
+            val tag = line.substring(0, tab)
+            val payload = line.substring(tab + 1)
+            return when (tag) {
+                "S" -> payload.trim().toLongOrNull()?.let { FollowRecord.Synced(it) }
+                "R" -> payload.trim().toLongOrNull()?.let { FollowRecord.Reset(it) }
+                "C" -> payload.trim().toLongOrNull()?.let { FollowRecord.Chunk(it) }
+                "E" -> FollowRecord.Error(payload)
+                else -> tag.trim().toLongOrNull()?.let { FollowRecord.Entry(it, payload) }
+            }
+        }
     }
 }

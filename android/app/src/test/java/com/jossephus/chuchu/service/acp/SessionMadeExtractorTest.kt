@@ -163,4 +163,36 @@ class SessionMadeExtractorTest {
         assertEquals("/proj/notes/report.md", assets[2].pathOrUrl)
         assertTrue(assets.all { it.title.isNotBlank() })
     }
+
+    @Test
+    fun doesNotClassifyReadOnlyFileToolsAsMadeDocs() {
+        val messages = listOf(
+            ChatMessage(
+                role = "tool",
+                uuid = "tr1",
+                ts = "1",
+                toolName = "read_file",
+                desc = "/proj/notes/report.md",
+                res = "Read /proj/src/Main.kt",
+            ),
+            ChatMessage(
+                role = "tool",
+                uuid = "tr2",
+                ts = "2",
+                toolName = "read_file",
+                desc = "/proj/Makefile",
+            ),
+            ChatMessage(
+                role = "tool",
+                uuid = "tr3",
+                ts = "3",
+                toolName = "view_file",
+                desc = "/proj/README.md",
+            ),
+        )
+
+        val assets = SessionMadeExtractor.extract(messages, cwd = "/proj")
+        assertTrue(assets.none { it.kind == MadeKind.DOC })
+        assertTrue(assets.isEmpty())
+    }
 }

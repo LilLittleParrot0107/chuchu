@@ -281,7 +281,7 @@ class AppUpdater(
             var bestAsset: JSONObject? = null
             var bestScore = Int.MAX_VALUE
             val universalScore = supportedAbis.size
-            val fallbackScore = supportedAbis.size + 1
+            val agnosticScore = supportedAbis.size + 1
 
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
@@ -294,7 +294,8 @@ class AppUpdater(
                 val score = when {
                     abiIdx >= 0 -> abiIdx
                     lowerName.contains("universal") -> universalScore
-                    else -> fallbackScore
+                    !mentionsKnownAbi(lowerName) -> agnosticScore
+                    else -> continue
                 }
                 if (score < bestScore) {
                     bestScore = score
@@ -304,7 +305,11 @@ class AppUpdater(
             return bestAsset
         }
 
+        private val KNOWN_ABIS = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
         private val X86_32_REGEX = Regex("""(^|[^a-z0-9])x86($|[^a-z0-9_])""")
+
+        private fun mentionsKnownAbi(lowerName: String): Boolean =
+            KNOWN_ABIS.any { abi -> apkMatchesAbi(lowerName, abi) }
 
         private fun apkMatchesAbi(lowerName: String, abi: String): Boolean {
             val lowerAbi = abi.lowercase().trim()

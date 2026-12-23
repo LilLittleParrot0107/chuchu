@@ -38,6 +38,7 @@ import com.jossephus.chuchu.service.acp.toChatUiState
 import com.jossephus.chuchu.service.acp.toModelsUiState
 import com.jossephus.chuchu.service.acp.toQueueAgent
 import com.jossephus.chuchu.service.hostwire.FileWatchEvent
+import com.jossephus.chuchu.service.hostwire.FollowRecord
 import com.jossephus.chuchu.service.hostwire.HerdrPane
 import com.jossephus.chuchu.service.hostwire.HostFileEntry
 import com.jossephus.chuchu.service.hostwire.HostFilesService
@@ -54,6 +55,7 @@ import com.jossephus.chuchu.service.hostwire.VerifyResult
 import com.jossephus.chuchu.service.hostwire.VerifyTarget
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -80,6 +82,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -264,7 +267,8 @@ class QueueViewModel(
 
     private val _queuedMessages = MutableStateFlow<Map<String, List<String>>>(emptyMap())
     val queuedMessages: StateFlow<Map<String, List<String>>> = _queuedMessages.asStateFlow()
-    private val prevAcpTurnActive = HashMap<String, Boolean>()
+    private val prevAcpTurnActive = ConcurrentHashMap<String, Boolean>()
+    private val queuedDispatchJobs = ConcurrentHashMap<String, Job>()
 
     fun enqueueMessage(pane: String, text: String) {
         val trimmed = text.trim()
@@ -756,25 +760,37 @@ class QueueViewModel(
         }
         if (targets.isEmpty()) return emptyMap()
         return withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 mgr.withLink { link -> HostVerifyService(link).verify(targets) }
-            }.getOrDefault(emptyMap())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyMap()
+            }
         }
     }
 
-    fun followTerminalLog(path: String): Flow<String> = flow {
+    fun followTerminalLog(
+        path: String,
+        from: Long = 0L,
+        tailBytes: Long = 65536L,
+    ): Flow<FollowRecord> = flow {
         if (path.isBlank() || !settings.hostLinkEnabled.value) return@flow
         val link = hostLinkManager?.ensureConnected() ?: return@flow
-        HostKeeperFollowService(link).follow(path).collect { emit(it) }
+        HostKeeperFollowService(link).follow(path, from, tailBytes).collect { emit(it) }
     }.flowOn(Dispatchers.IO)
 
-    suspend fun fetchTerminalBlob(path: String, digest: String): ByteArray? {
-        if (path.isBlank() || digest.isBlank() || !settings.hostLinkEnabled.value) return null
+    suspend fun fetchTerminalBlob(path: String, start: Long, hash: String): ByteArray? {
+        if (path.isBlank() || start < 0L || hash.isBlank() || !settings.hostLinkEnabled.value) return null
         val mgr = hostLinkManager ?: return null
         return withContext(Dispatchers.IO) {
-            runCatching {
-                mgr.withLink { link -> HostKeeperFollowService(link).blob(path, digest) }
-            }.getOrNull()
+            try {
+                mgr.withLink { link -> HostKeeperFollowService(link).blob(path, start, hash) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 
@@ -933,6 +949,7 @@ class QueueViewModel(
         val repo = acpRepo ?: return
         val pane = acpPaneId(keeperId)
         prevAcpTurnActive.remove(pane)
+        queuedDispatchJobs.remove(pane)?.cancel()
         clearQueuedMessages(pane)
         viewModelScope.launch {
             runCatching { withContext(Dispatchers.IO) { repo.killKeeper(keeperId) } }
@@ -1595,18 +1612,38 @@ class QueueViewModel(
 
     private fun dispatchQueuedIfIdle(pane: String, keeperId: String) {
         if (_queuedMessages.value[pane].orEmpty().isEmpty()) return
+        if (queuedDispatchJobs[pane]?.isActive == true) return
         val busyKey = "chat-send:$pane"
-        viewModelScope.launch {
-            val ready = withTimeoutOrNull(2_000L) {
-                _ui.first { busyKey !in it.busyOps }
-                true
-            } ?: false
-            if (!ready) return@launch
-            val client = acpRepo?.clientFor(keeperId) ?: return@launch
-            if (client.state.value.turnActive || client.state.value.error != null) return@launch
-            val next = popNextQueuedMessage(pane) ?: return@launch
-            sendAcpChat(pane, keeperId, next, fromChat = (_chat.value.pane == pane))
+        lateinit var job: Job
+        job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val ready = withTimeoutOrNull(2_000L) {
+                    _ui.first { busyKey !in it.busyOps }
+                    true
+                } ?: false
+                if (!ready) return@launch
+                val client = acpRepo?.clientFor(keeperId) ?: return@launch
+                if (client.state.value.turnActive || client.state.value.error != null) return@launch
+                val next = popNextQueuedMessage(pane) ?: return@launch
+                sendAcpChat(pane, keeperId, next, fromChat = (_chat.value.pane == pane))
+            } finally {
+                queuedDispatchJobs.remove(pane, job)
+            }
         }
+        val prev = queuedDispatchJobs.putIfAbsent(pane, job)
+        if (prev != null) {
+            if (prev.isActive) {
+                job.cancel()
+                return
+            }
+            queuedDispatchJobs.remove(pane, prev)
+            if (queuedDispatchJobs.putIfAbsent(pane, job) != null) {
+                job.cancel()
+                return
+            }
+        }
+        job.invokeOnCompletion { queuedDispatchJobs.remove(pane, job) }
+        job.start()
     }
 
     private fun maybeDispatchQueuedOnTurnEnd(

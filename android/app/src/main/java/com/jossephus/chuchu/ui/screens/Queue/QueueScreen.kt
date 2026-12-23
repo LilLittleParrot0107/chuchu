@@ -12,6 +12,7 @@ import android.provider.OpenableColumns
 import com.jossephus.chuchu.ui.screens.Files.shellQuotePath
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Row
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -89,6 +90,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -322,8 +324,24 @@ fun QueueScreen(
         madeSheetOpen = false
         swarmSheetOpen = false
     }
-    val madeAssets = remember(chatOpen, chat.messages, chat.cwd) {
-        if (chatOpen) SessionMadeExtractor.extract(chat.messages, chat.cwd) else emptyList()
+    val madeAssets by produceState(
+        initialValue = emptyList<MadeAsset>(),
+        chatOpen,
+        chat.pane,
+        chat.messages,
+        chat.cwd,
+        chat.turnActive,
+    ) {
+        if (!chatOpen || chat.messages.isEmpty()) {
+            value = emptyList()
+            return@produceState
+        }
+        if (chat.turnActive) {
+            delay(500L)
+        }
+        value = withContext(Dispatchers.Default) {
+            SessionMadeExtractor.extract(chat.messages, chat.cwd)
+        }
     }
     val swarmCount = if (chatOpen) chat.subagents.size + chat.backgroundTasks.size else 0
     var portsOpen by rememberSaveable { mutableStateOf(false) }
@@ -582,6 +600,21 @@ fun QueueScreen(
                 onOpen = { asset ->
                     val target = asset.pathOrUrl
                     when {
+                        asset.kind == MadeKind.APP || asset.port != null -> {
+                            val port = asset.port
+                            if (port != null && port > 0) {
+                                val url = "http://127.0.0.1:$port"
+                                clipboard.setText(AnnotatedString(url))
+                                madeSheetOpen = false
+                                portsOpen = true
+                                onShowFeedback("Copied localhost:$port — check host Ports", QueueFeedbackTone.Info)
+                            } else {
+                                clipboard.setText(AnnotatedString(target))
+                                madeSheetOpen = false
+                                portsOpen = true
+                                onShowFeedback("Check host Ports for $target", QueueFeedbackTone.Info)
+                            }
+                        }
                         asset.kind == MadeKind.LINK ||
                             target.startsWith("http://", ignoreCase = true) ||
                             target.startsWith("https://", ignoreCase = true) -> {
@@ -596,19 +629,6 @@ fun QueueScreen(
                                 onShowFeedback("Copied $target", QueueFeedbackTone.Info)
                             }
                         }
-                        asset.port != null && asset.port > 0 -> {
-                            val url = "http://127.0.0.1:${asset.port}"
-                            val opened = runCatching {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(intent)
-                            }.isSuccess
-                            if (!opened) {
-                                clipboard.setText(AnnotatedString(url))
-                                onShowFeedback("Copied $url", QueueFeedbackTone.Info)
-                            }
-                        }
                         onHostReadFile != null -> {
                             chatScope.launch {
                                 val savedFile = withContext(Dispatchers.IO) {
@@ -616,8 +636,15 @@ fun QueueScreen(
                                         val bytes = onHostReadFile(target) ?: return@runCatching null
                                         val dir = File(context.cacheDir, "made-assets")
                                         dir.mkdirs()
-                                        val safeName = target.substringAfterLast('/').ifBlank { "asset" }.replace('/', '_')
-                                        File(dir, safeName).also { it.writeBytes(bytes) }
+                                        val baseName = target.substringAfterLast('/').ifBlank { "asset" }.replace('/', '_')
+                                        val safeName = "${target.hashCode().toUInt().toString(16)}_$baseName"
+                                        val file = File(dir, safeName).also { it.writeBytes(bytes) }
+                                        dir.listFiles()
+                                            ?.filter { it.isFile }
+                                            ?.sortedByDescending { it.lastModified() }
+                                            ?.drop(16)
+                                            ?.forEach { runCatching { it.delete() } }
+                                        file
                                     }.getOrNull()
                                 }
                                 if (savedFile == null) {
@@ -637,7 +664,12 @@ fun QueueScreen(
                                         setDataAndType(uri, mime)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                                     }
-                                    context.startActivity(Intent.createChooser(intent, null))
+                                    val chooser = Intent.createChooser(intent, null).apply {
+                                        if (context !is Activity) {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    }
+                                    context.startActivity(chooser)
                                 }.isSuccess
                                 if (!opened) {
                                     clipboard.setText(AnnotatedString(target))
@@ -2609,38 +2641,57 @@ private fun MadeAssetsSheetContent(
     val type = ChuTypography.current
     val scope = rememberCoroutineScope()
     var filter by remember { mutableStateOf(MadeFilter.All) }
-    var verifyMap by remember(assets) { mutableStateOf<Map<String, VerifyResult>>(emptyMap()) }
+    val latestAssets by rememberUpdatedState(assets)
+    var verifyMap by remember { mutableStateOf<Map<String, VerifyResult>>(emptyMap()) }
     var verifying by remember { mutableStateOf(false) }
+    var verifyJob by remember { mutableStateOf<Job?>(null) }
 
-    fun runVerify() {
+    LaunchedEffect(assets) {
+        val ids = assets.mapTo(HashSet()) { it.id }
+        val pruned = verifyMap.filterKeys { it in ids }
+        if (pruned.size != verifyMap.size) verifyMap = pruned
+    }
+
+    fun runVerify(targetAssets: List<MadeAsset> = latestAssets) {
         val fn = onVerify ?: return
-        if (assets.isEmpty() || verifying) return
-        verifying = true
-        scope.launch {
+        if (targetAssets.isEmpty()) return
+        verifyJob?.cancel()
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
+            verifying = true
             try {
-                verifyMap = fn(assets)
+                val results = fn(targetAssets)
+                val activeIds = latestAssets.mapTo(HashSet()) { it.id }
+                verifyMap = (verifyMap + results).filterKeys { it in activeIds }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
                 // Keep prior results if verification fails transiently.
             } finally {
-                verifying = false
+                if (verifyJob === job) {
+                    verifying = false
+                    verifyJob = null
+                }
             }
         }
+        verifyJob = job
+        job.start()
     }
 
     LaunchedEffect(assets, onVerify) {
         if (onVerify != null && assets.isNotEmpty()) {
-            verifying = true
-            try {
-                verifyMap = onVerify(assets)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                verifyMap = emptyMap()
-            } finally {
-                verifying = false
-            }
+            runVerify(assets)
+        } else {
+            verifyJob?.cancel()
+            verifyJob = null
+            verifying = false
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            verifyJob?.cancel()
+            verifyJob = null
         }
     }
 
@@ -2671,7 +2722,7 @@ private fun MadeAssetsSheetContent(
             if (onVerify != null) {
                 KohiCompactAction(
                     label = if (verifying) "…" else "VERIFY",
-                    onClick = ::runVerify,
+                    onClick = { runVerify() },
                 )
             }
         }

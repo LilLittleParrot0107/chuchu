@@ -380,9 +380,13 @@ data class AcpSessionState(
     val pendingElicitation: AcpElicitationRequest?
         get() = pendingElicitations.firstOrNull()
 
-    fun applyUpdate(update: JSONObject, nowMs: Long = System.currentTimeMillis()): AcpSessionState {
+    fun applyUpdate(
+        update: JSONObject,
+        nowMs: Long = System.currentTimeMillis(),
+        ignoreParentToolUseId: Boolean = false,
+    ): AcpSessionState {
         val kind = update.optCleanString("sessionUpdate").ifBlank { update.optCleanString("type") }
-        val parentToolUseId = extractParentToolUseId(update)
+        val parentToolUseId = if (ignoreParentToolUseId) null else extractParentToolUseId(update)
         if (parentToolUseId != null && isSubagentChildUpdateKind(kind)) {
             val nextSubagents = upsertSubagentChildUpdate(
                 subagents = subagents,
@@ -937,9 +941,13 @@ internal class AcpTranscriptAccumulator(initial: AcpSessionState = AcpSessionSta
         backgroundTasks = backgroundTasks,
     )
 
-    fun applyUpdate(update: JSONObject, nowMs: Long = System.currentTimeMillis()): Boolean {
+    fun applyUpdate(
+        update: JSONObject,
+        nowMs: Long = System.currentTimeMillis(),
+        ignoreParentToolUseId: Boolean = false,
+    ): Boolean {
         val kind = update.optCleanString("sessionUpdate").ifBlank { update.optCleanString("type") }
-        val parentToolUseId = extractParentToolUseId(update)
+        val parentToolUseId = if (ignoreParentToolUseId) null else extractParentToolUseId(update)
         if (parentToolUseId != null && isSubagentChildUpdateKind(kind)) {
             val nextSubagents = upsertSubagentChildUpdate(
                 subagents = subagents,
@@ -1861,6 +1869,15 @@ private fun findOrCreateSubagent(
     return -1 to created
 }
 
+internal const val MAX_SUBAGENT_ITEMS = 200
+internal const val MAX_SUBAGENTS = 64
+
+private fun capSubagentItems(items: List<AcpTranscriptItem>): List<AcpTranscriptItem> =
+    if (items.size <= MAX_SUBAGENT_ITEMS) items else items.subList(items.size - MAX_SUBAGENT_ITEMS, items.size).toList()
+
+private fun capSubagents(subagents: List<AcpSubagent>): List<AcpSubagent> =
+    if (subagents.size <= MAX_SUBAGENTS) subagents else subagents.subList(subagents.size - MAX_SUBAGENTS, subagents.size).toList()
+
 private fun upsertSubagentChildUpdate(
     subagents: List<AcpSubagent>,
     items: List<AcpTranscriptItem>,
@@ -1871,22 +1888,11 @@ private fun upsertSubagentChildUpdate(
 ): List<AcpSubagent>? {
     val (idx, current) = findOrCreateSubagent(subagents, items, parentToolUseId, nowMs)
     val childState = AcpSessionState(items = current.items)
-        .applyUpdate(withoutParentToolUseId(update), nowMs = nowMs)
-    if (idx >= 0 && childState.items == current.items) return null
-    val updated = current.copy(items = childState.items)
-    return if (idx >= 0) subagents.replaceAt(idx, updated) else subagents + updated
-}
-
-private fun withoutParentToolUseId(update: JSONObject): JSONObject {
-    val copy = JSONObject(update.toString())
-    copy.remove("parentToolUseId")
-    copy.remove("parent_tool_use_id")
-    for (metaKey in listOf("_meta", "meta")) {
-        val meta = copy.optJSONObject(metaKey) ?: continue
-        meta.remove("parentToolUseId")
-        meta.remove("parent_tool_use_id")
-    }
-    return copy
+        .applyUpdate(update, nowMs = nowMs, ignoreParentToolUseId = true)
+    val nextItems = capSubagentItems(childState.items)
+    if (idx >= 0 && nextItems == current.items) return null
+    val updated = current.copy(items = nextItems)
+    return if (idx >= 0) subagents.replaceAt(idx, updated) else capSubagents(subagents + updated)
 }
 
 private fun unwrapSdkMessage(params: JSONObject): JSONObject? {
@@ -1994,8 +2000,8 @@ private fun upsertSubagentSdkMessage(
     }
 
     if (!changed) return null
-    val updated = current.copy(items = nextItems)
-    return if (idx >= 0) subagents.replaceAt(idx, updated) else subagents + updated
+    val updated = current.copy(items = capSubagentItems(nextItems))
+    return if (idx >= 0) subagents.replaceAt(idx, updated) else capSubagents(subagents + updated)
 }
 
 private fun parseBackgroundTasksChanged(params: JSONObject): List<AcpBackgroundTask>? {
