@@ -39,11 +39,11 @@ fun ChuColorPalette.tintedForDashboard(): ChuColorPalette {
     // Giữ nguyên sắc trung tính cho theme đen OLED / xám thuần (hsl[1] ~ 0 có hue = 0 đỏ -> ám nâu đỏ).
     val sat = if (hsl[1] < 0.03f) 0f else maxOf(hsl[1], 0.22f)
     val surface = Color(ColorUtils.HSLToColor(floatArrayOf(hsl[0], sat, (hsl[2] + 0.08f).coerceAtMost(1f))))
-    val primary = textPrimary.mix(Color.White, 0.5f)
+    val primary = textPrimary.mix(Color.White, 0.5f) // ui_slop:allow-color
     return copy(
         surface = surface,
         surfaceVariant = Color(ColorUtils.HSLToColor(floatArrayOf(hsl[0], sat, (hsl[2] + 0.04f).coerceAtMost(1f)))),
-        border = surface.mix(Color.White, 0.08f),
+        border = surface.mix(Color.White, 0.08f), // ui_slop:allow-color
         textPrimary = primary,
         textSecondary = ensureContrast(primary.mix(background, 0.22f), surface, 7f),
         textMuted = ensureContrast(primary.mix(background, 0.38f), surface, 5f),
