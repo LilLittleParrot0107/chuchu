@@ -28,7 +28,8 @@ class QueueTranscriptRulesTest {
         val withUser = collapseAssistantTurns(listOf(msg("assistant", 1), msg("user", 2), msg("assistant", 3)))
         assertEquals(3, withUser.size)
         val withTool = collapseAssistantTurns(listOf(msg("assistant", 1), msg("tool", 2, ""), msg("assistant", 3)))
-        assertEquals(listOf("assistant", "tool", "assistant"), withTool.map { it.role })
+        assertEquals(listOf("assistant", "summary", "assistant"), withTool.map { it.role })
+        assertEquals(1, withTool[1].children.size)
     }
 
     @Test

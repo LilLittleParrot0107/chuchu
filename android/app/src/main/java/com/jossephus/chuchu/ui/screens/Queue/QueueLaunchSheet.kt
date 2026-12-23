@@ -48,6 +48,7 @@ import com.jossephus.chuchu.ui.theme.ChuColors
 import com.jossephus.chuchu.ui.theme.ChuTypography
 import com.jossephus.chuchu.ui.theme.rosterColor
 import java.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -147,37 +148,45 @@ internal fun QueueLaunchSheet(
             onLoadModels(agent, cwd)
         }
     }
-    LaunchedEffect(mode, useAcp, resumeAcp, acpAgent, cwd, onLoadAcpHistory, acpHistoryReloadSeq) {
-        val wantAcpHistory = onLoadAcpHistory != null && ((mode == "new" && useAcp) || (mode == "resume" && resumeAcp))
-        if (!wantAcpHistory) return@LaunchedEffect
+    LaunchedEffect(mode, resumeAcp, acpAgent, onLoadAcpHistory, acpHistoryReloadSeq) {
+        val wantAcpHistory = onLoadAcpHistory != null && mode == "resume" && resumeAcp
+        if (!wantAcpHistory) {
+            acpHistoryLoading = false
+            return@LaunchedEffect
+        }
         if (lastHistoryAgent != acpAgent) {
             acpHistory = emptyList()
             acpHistoryError = null
             lastHistoryAgent = acpAgent
         }
-        delay(200)
         acpHistoryLoading = true
         acpHistoryError = null
-        val res = runCatching { onLoadAcpHistory!!(acpAgent, cwd.ifBlank { null }) }
-        res.onSuccess { list ->
+        try {
+            val list = onLoadAcpHistory(acpAgent, null)
             acpHistory = list
             acpHistoryError = null
-        }.onFailure { err ->
+            acpHistoryLoading = false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Throwable) {
             acpHistory = emptyList()
             acpHistoryError = err.message?.takeIf { it.isNotBlank() } ?: "Failed to load ACP history"
+            acpHistoryLoading = false
         }
-        acpHistoryLoading = false
     }
 
     if (pickerOpen && modelCapable) {
         // Scrim/back Ở ĐÂY chỉ quay lại tấm NEW SESSION (không đóng cả tấm);
         // đóng hẳn bằng CLOSE hoặc scrim ở tấm chính.
-        KohiBottomSheet(onDismiss = { pickerOpen = false }) {
+        KohiBottomSheet(
+            onDismiss = { pickerOpen = false },
+            containerColor = colors.background,
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight(0.86f)
-                    .background(colors.surface)
+                    .background(colors.background)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -535,7 +544,7 @@ internal fun QueueLaunchSheet(
                             .fillMaxWidth()
                             .background(if (on) colors.accent.copy(alpha = 0.08f) else Color.Transparent, chipShape)
                             .border(1.dp, if (on) colors.accent else hairlineBorder, chipShape)
-                            .noRippleClickable {
+                            .noRippleClickable(enabled = !acpBusy) {
                                 picked = d.path; other = ""
                                 // Hàng thư mục ghi tên agent đang chạy ở đó → chọn luôn chip đó (23/9: anh bấm hàng
                                 // "agy · aivid-main" rồi START mà chip vẫn claude mặc định → lòi phiên Claude thừa).
