@@ -1142,6 +1142,25 @@ internal class AcpTranscriptAccumulator(initial: AcpSessionState = AcpSessionSta
         lastActivityMs = nowMs
     }
 
+    fun appendStopNote(
+        message: String,
+        stopReason: String = "notice",
+        isError: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        if (message.isBlank()) return
+        appendItem(
+            AcpTranscriptItem.StopNote(
+                id = "stop:${nextSeq++}:$nowMs",
+                stopReason = stopReason,
+                message = message,
+                isError = isError,
+                tsMs = nowMs,
+            ),
+        )
+        lastActivityMs = nowMs
+    }
+
     fun markTurnEnded(
         stopReason: String,
         error: String? = null,

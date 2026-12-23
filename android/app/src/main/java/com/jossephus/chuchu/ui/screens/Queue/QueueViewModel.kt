@@ -1924,12 +1924,17 @@ class QueueViewModel(
                                         streamClosed = true
                                         this@coroutineScope.cancel()
                                     }
+                                    var sawInitialState = false
                                     client.state.collect { state ->
                                         if (_chat.value.pane != pane) {
                                             this@coroutineScope.cancel()
                                             return@collect
                                         }
-                                        attempt = 0
+                                        if (sawInitialState) {
+                                            attempt = 0
+                                        } else {
+                                            sawInitialState = true
+                                        }
                                         val k = repo.keepers.value.firstOrNull { it.id == keeperId } ?: fallbackKeeper
                                         applyAcpSessionState(pane, k, state)
                                     }
@@ -1942,8 +1947,9 @@ class QueueViewModel(
                         if (_chat.value.pane != pane) break
                         // Stream closed while viewing; detach stale client and retry while keeping existing messages visible.
                         repo.detachKeeper(keeperId)
+                        val permanentHttp = (closedCause as? com.jossephus.chuchu.service.acp.HttpAcpException)?.code in setOf(401, 403, 404)
                         attempt++
-                        if (attempt > MAX_ACP_RECONNECT_ATTEMPTS) {
+                        if (permanentHttp || attempt > MAX_ACP_RECONNECT_ATTEMPTS) {
                             if (_chat.value.pane == pane) {
                                 _chat.update {
                                     it.copy(
@@ -2043,8 +2049,6 @@ class QueueViewModel(
         val currentPane = _chat.value.pane
         if (currentPane != null && keeperIdFromPane(currentPane) == null) {
             chatSnapshots.store(currentPane, _chat.value)
-        } else if (currentPane != null) {
-            prevAcpTurnActive.remove(currentPane)
         }
         acpChatJob?.cancel(); acpChatJob = null
         chatJob?.cancel(); chatJob = null
@@ -3211,9 +3215,22 @@ class QueueViewModel(
         settings.setQueueToken(token)
         synchronized(this) { cachedClient = null }
         if (urlChanged) {
+            acpChatJob?.cancel(); acpChatJob = null
+            forkJob?.cancel(); forkJob = null
+            portsWatchJob?.cancel(); portsWatchJob = null
+            queuedDispatchJobs.values.forEach { it.cancel() }
+            queuedDispatchJobs.clear()
+            prevAcpTurnActive.clear()
+            _queuedMessages.value = emptyMap()
+            _activeElicitation.value = null
             acpRepo?.detachAll()
             _hostPorts.value = emptyList()
             _portProbeResults.value = emptyMap()
+            if (keeperIdFromPane(_chat.value.pane) != null) {
+                _chat.value = ChatUiState()
+                _chatModels.value = null
+                chatModelsSeq.incrementAndGet()
+            }
         }
         // Server mới: thử lại SSE từ đầu (server cũ 404 thì đã lùi long-poll) + cắt stream
         // đang mở của server cũ và khởi lại pollJob ngay.

@@ -95,6 +95,9 @@ object HttpAcpApi {
                 markNoTokenRecovered(endpoint, token)
             }
             resp = retry
+        } else if (resp.first == 401 && firstToken == null && token.trim().isNotEmpty()) {
+            noTokenRecovered.remove(authCacheKey(endpoint, token.trim()))
+            resp = executeOnce(url, reqBody, token.trim(), readTimeoutMs)
         }
 
         val (code, text) = resp
@@ -540,6 +543,7 @@ class HttpAcpClient(
                     // Transient network drop or read timeout; reconnect cleanly from lastSeq.
                     if (closed.get()) break
                 } finally {
+                    activeCall.set(null)
                     runCatching { response?.close() }
                 }
 
@@ -673,12 +677,18 @@ class HttpAcpClient(
             if (modeId != null) {
                 liveAccumulator.currentModeId = modeId
             }
-            if (!preserveTurnActive) {
-                when {
-                    summary.has("turn_active") && !summary.isNull("turn_active") ->
-                        liveAccumulator.turnActive = summary.optBoolean("turn_active")
-                    summary.has("turnActive") && !summary.isNull("turnActive") ->
-                        liveAccumulator.turnActive = summary.optBoolean("turnActive")
+            val summaryTurnActive = when {
+                summary.has("turn_active") && !summary.isNull("turn_active") ->
+                    summary.optBoolean("turn_active")
+                summary.has("turnActive") && !summary.isNull("turnActive") ->
+                    summary.optBoolean("turnActive")
+                else -> null
+            }
+            if (summaryTurnActive != null) {
+                if (!preserveTurnActive) {
+                    liveAccumulator.turnActive = summaryTurnActive
+                } else if (!summaryTurnActive && pendingEchoIds.isEmpty()) {
+                    liveAccumulator.turnActive = false
                 }
             }
             if (nowMs > liveAccumulator.lastActivityMs) {
@@ -721,7 +731,10 @@ class HttpAcpClient(
             "_hub/gap" -> {
                 val missedFrom = params.optLong("missed_from", 0L)
                 synchronized(stateLock) {
-                    liveAccumulator.error = "Some older events (#$missedFrom+) were missed during reconnect"
+                    liveAccumulator.appendStopNote(
+                        "Some older events (#$missedFrom+) were missed during reconnect",
+                        nowMs = ts,
+                    )
                     publishStateNowLocked()
                 }
             }
@@ -903,6 +916,15 @@ class HttpAcpClient(
             }
             resp.optCleanString("stopReason").ifBlank { "queued" }
         } catch (e: CancellationException) {
+            synchronized(stateLock) {
+                if (pendingEchoIds.remove(echoId)) {
+                    liveAccumulator.removeById(echoId)
+                    if (liveAccumulator.stopReason != "agent_exited") {
+                        liveAccumulator.turnActive = false
+                    }
+                    publishStateNowLocked()
+                }
+            }
             throw e
         } catch (e: HttpAcpException) {
             synchronized(stateLock) {
