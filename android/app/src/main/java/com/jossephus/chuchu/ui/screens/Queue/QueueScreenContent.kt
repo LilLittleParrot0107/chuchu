@@ -1,8 +1,11 @@
 package com.jossephus.chuchu.ui.screens.Queue
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import com.jossephus.chuchu.ui.layout.windowSizeOf
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -42,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -400,6 +404,7 @@ private fun ConversationItem(
  * CUNG khung, nut send o ben phai trong khung do — bo cuc rieng le lam input
  * cao loi, nut SEND chiem block rieng va dau '>' tach khoi input.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun QueueComposer(
     value: String,
@@ -420,10 +425,13 @@ internal fun QueueComposer(
     trailing: (@Composable () -> Unit)? = null,
     /** Cho phép bấm SEND khi không có chữ nhưng đã đính ảnh ACP. */
     hasAttachments: Boolean = false,
+    /** Nhấn giữ nút SEND (màn CHAT: kích hoạt nhập giọng nói). */
+    onLongClickSend: (() -> Unit)? = null,
 ) {
     val colors = ChuColors.current
     val type = ChuTypography.current
     val canSend = agent != null && (value.isNotBlank() || hasAttachments) && !sending
+    val inputShape = RoundedCornerShape(12.dp)
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
     // Màn CHAT bỏ "@agent": placeholder "Reply to <phiên>…" đã nói rõ người nhận,
@@ -458,8 +466,9 @@ internal fun QueueComposer(
                 // nút (34dp) để thành MỘT hàng thẳng; khi gõ nhiều dòng khung vẫn tự
                 // cao lên vì đây là defaultMinSize, không phải height cứng.
                 .defaultMinSize(minHeight = 34.dp)
-                .background(colors.surfaceVariant)
-                .border(1.dp, if (canSend) colors.accent.copy(alpha = 0.45f) else colors.border)
+                .clip(inputShape)
+                .background(colors.surfaceVariant, inputShape)
+                .border(1.dp, if (canSend) colors.accent.copy(alpha = 0.45f) else colors.border, inputShape)
                 .padding(horizontal = 10.dp, vertical = 2.dp),
             // 23/10 (user: "không thấy snippet" — ô soạn khuất chữ): CenterVertically
             // + maxLines=4 trong khung chỉ minHeight 56dp làm dòng 1 và 4 bị đẩy ra
@@ -526,12 +535,16 @@ internal fun QueueComposer(
         }
         // Send la hanh dong van ban trong terminal, KHONG phai block rieng;
         // disabled thi moi mo di chu khong bien thanh nut "co ve bi liet".
-        ChuButton(
-            onClick = onSend,
-            enabled = canSend,
-            variant = ChuButtonVariant.Ghost,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
-            minHeight = 34.dp,
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minHeight = 34.dp)
+                .combinedClickable(
+                    enabled = canSend || onLongClickSend != null,
+                    onClick = { if (canSend) onSend() },
+                    onLongClick = onLongClickSend,
+                )
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            contentAlignment = Alignment.Center,
         ) {
             ChuText(
                 if (sending) "[…]" else sendLabel,
